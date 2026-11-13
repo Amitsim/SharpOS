@@ -187,6 +187,16 @@ unsafe class Program
             Efi.Print("GOP init failed (BltOnly?)\n");
         }
 
+        if (Pmm.Init())
+        {
+            Efi.Print("  pmm arena : "); Efi.PrintHex(Pmm.ArenaBase);
+            Efi.Print("  "); Efi.PrintDec((uint)(Pmm.ArenaFrames / 256)); Efi.Print(" MiB\n");
+        }
+        else
+        {
+            Efi.Print("  pmm init FAILED\n");
+        }
+
         Shell.Run("clear"); // clear the screen before showing the shell prompt
 
         // --- keyboard via ConIn + WaitForEvent (tests ConIn / WaitForKey / ReadKeyStroke) ---
