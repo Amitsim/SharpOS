@@ -13,42 +13,9 @@ namespace System.Runtime.CompilerServices
     }
 }
 
-// ---- Minimal UEFI definitions (full versions come in step 2) ----
+// All UEFI struct/constant definitions live in Uefi.cs.
 
-unsafe struct EfiTableHeader
-{
-    public ulong Signature;
-    public uint Revision;
-    public uint HeaderSize;
-    public uint Crc32;
-    public uint Reserved;
-}
-
-unsafe struct EfiSimpleTextOutput
-{
-    public void* Reset;
-    public delegate* unmanaged<EfiSimpleTextOutput*, char*, ulong> OutputString;
-    // remaining fields omitted; we only access this struct through a pointer
-}
-
-unsafe struct EfiSystemTable
-{
-    public EfiTableHeader Hdr;          // offset 0
-    public char* FirmwareVendor;        // 24
-    public uint FirmwareRevision;       // 32 (+4 padding)
-    public void* ConsoleInHandle;       // 40
-    public void* ConIn;                 // 48
-    public void* ConsoleOutHandle;      // 56
-    public EfiSimpleTextOutput* ConOut; // 64
-    public void* StandardErrorHandle;   // 72
-    public void* StdErr;                // 80
-    public void* RuntimeServices;       // 88
-    public void* BootServices;          // 96
-    public ulong NumberOfTableEntries;  // 104
-    public void* ConfigurationTable;    // 112
-}
-
-// ---- Tiny output helpers ----
+// ---- Output helpers ----
 
 static unsafe class Efi
 {
@@ -93,6 +60,32 @@ static unsafe class Efi
     }
 
     public static void PrintRaw(char* utf16) => Write(utf16);
+
+    public static void PrintStatus(string label, ulong status)
+    {
+        Print(label);
+        PrintHex(status);
+        Print(EfiStatus.IsError(status) ? "  (ERROR)\n" : "  (ok)\n");
+    }
+
+    // Blocks until a key is pressed, then returns it (no busy loop).
+    public static EfiInputKey WaitKey()
+    {
+        EfiInputKey key = default;
+        void* ev = ST->ConIn->WaitForKey;
+        ulong idx;
+        while (true)
+        {
+            ST->BootServices->WaitForEvent(1, &ev, &idx);
+            ulong st = ST->ConIn->ReadKeyStroke(ST->ConIn, &key);
+            if (!EfiStatus.IsError(st)) return key;
+        }
+    }
+
+    public static void Halt()
+    {
+        while (true) { }
+    }
 }
 
 unsafe class Program
@@ -105,31 +98,79 @@ unsafe class Program
         Console.WriteLine("SharpKernel booted on bare metal!");
 
         void* raw = GetEfiSystemTable(null);
-
         if (raw == null)
         {
             Console.WriteLine("FAIL: system table pointer is NULL");
-            while (true) { }
+            Efi.Halt();
         }
 
         Efi.ST = (EfiSystemTable*)raw;
+        EfiSystemTable* st = Efi.ST;
 
-        Efi.Print("\n[step 1] EFI system table via ConOut\n");
+        // Firmware reboots us after ~5 minutes unless the watchdog is disabled.
+        st->BootServices->SetWatchdogTimer(0, 0, 0, null);
 
+        Efi.Print("\n[step 2] UEFI structs\n");
+
+        // --- system table header ---
         Efi.Print("  pointer   : "); Efi.PrintHex((ulong)raw); Efi.Print("\n");
 
-        Efi.Print("  signature : "); Efi.PrintHex(Efi.ST->Hdr.Signature);
-        Efi.Print(Efi.ST->Hdr.Signature == 0x5453595320494249UL ? "  (OK, 'IBI SYST')\n" : "  (BAD)\n");
+        Efi.Print("  signature : "); Efi.PrintHex(st->Hdr.Signature);
+        Efi.Print(st->Hdr.Signature == 0x5453595320494249UL ? "  (OK, 'IBI SYST')\n" : "  (BAD)\n");
 
         Efi.Print("  UEFI spec : ");
-        Efi.PrintDec(Efi.ST->Hdr.Revision >> 16); Efi.Print(".");
-        Efi.PrintDec(Efi.ST->Hdr.Revision & 0xFFFF); Efi.Print("\n");
+        Efi.PrintDec(st->Hdr.Revision >> 16); Efi.Print(".");
+        Efi.PrintDec(st->Hdr.Revision & 0xFFFF); Efi.Print("\n");
 
-        Efi.Print("  vendor    : "); Efi.PrintRaw(Efi.ST->FirmwareVendor); Efi.Print("\n");
+        Efi.Print("  vendor    : "); Efi.PrintRaw(st->FirmwareVendor); Efi.Print("\n");
 
-        Efi.Print("  config tbl: "); Efi.PrintDec((uint)Efi.ST->NumberOfTableEntries);
+        Efi.Print("  config tbl: "); Efi.PrintDec((uint)st->NumberOfTableEntries);
         Efi.Print(" entries\n");
 
-        while (true) { }
+        // --- verify the other service tables have sane headers ---
+        Efi.Print("  boot svc  : "); Efi.PrintHex(st->BootServices->Hdr.Signature);
+        Efi.Print(st->BootServices->Hdr.Signature == 0x56524553544F4F42UL ? "  (OK, 'BOOTSERV')\n" : "  (BAD)\n");
+
+        Efi.Print("  runtime   : "); Efi.PrintHex(st->RuntimeServices->Hdr.Signature);
+        Efi.Print(st->RuntimeServices->Hdr.Signature == 0x56524553544E5552UL ? "  (OK, 'RUNTSERV')\n" : "  (BAD)\n");
+
+        // --- text output mode ---
+        Efi.Print("  console   : mode ");
+        Efi.PrintDec((uint)st->ConOut->Mode->Mode);
+        Efi.Print(" of ");
+        Efi.PrintDec((uint)st->ConOut->Mode->MaxMode);
+        Efi.Print("\n");
+
+        // --- GOP via LocateProtocol (tests BootServices offsets) ---
+        EfiGuid gopGuid = EfiGuids.GraphicsOutput();
+        EfiGraphicsOutput* gop = null;
+        ulong status = st->BootServices->LocateProtocol(&gopGuid, null, (void**)&gop);
+        Efi.PrintStatus("  GOP status: ", status);
+
+        if (!EfiStatus.IsError(status))
+        {
+            EfiGopMode* mode = gop->Mode;
+            Efi.Print("  res       : ");
+            Efi.PrintDec(mode->Info->HorizontalResolution); Efi.Print("x");
+            Efi.PrintDec(mode->Info->VerticalResolution); Efi.Print("\n");
+
+            Efi.Print("  stride    : "); Efi.PrintDec(mode->Info->PixelsPerScanLine); Efi.Print(" px\n");
+            Efi.Print("  format    : "); Efi.PrintDec(mode->Info->PixelFormat);
+            Efi.Print(mode->Info->PixelFormat == EfiPixelFormat.BlueGreenRedReserved8 ? "  (BGRx)\n" :
+                      mode->Info->PixelFormat == EfiPixelFormat.RedGreenBlueReserved8 ? "  (RGBx)\n" :
+                      mode->Info->PixelFormat == EfiPixelFormat.BitMask ? "  (bitmask)\n" : "  (blt only)\n");
+
+            Efi.Print("  fb base   : "); Efi.PrintHex(mode->FrameBufferBase); Efi.Print("\n");
+            Efi.Print("  fb size   : "); Efi.PrintHex(mode->FrameBufferSize); Efi.Print("\n");
+        }
+
+        // --- keyboard via ConIn + WaitForEvent (tests ConIn / WaitForKey / ReadKeyStroke) ---
+        Efi.Print("\npress a key...\n");
+        EfiInputKey key = Efi.WaitKey();
+        Efi.Print("  scan code : "); Efi.PrintHex(key.ScanCode); Efi.Print("\n");
+        Efi.Print("  unicode   : "); Efi.PrintHex(key.UnicodeChar); Efi.Print("\n");
+
+        Efi.Print("\n[step 2] done\n");
+        Efi.Halt();
     }
 }
