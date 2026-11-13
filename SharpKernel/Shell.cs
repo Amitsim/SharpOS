@@ -102,7 +102,7 @@ static unsafe class Shell
         }
         else if (Eq(cmd, n, "clear"))
         {
-            Efi.ST->ConOut->ClearScreen(Efi.ST->ConOut);
+            Efi.Clear();
         }
         else if (Eq(cmd, n, "mem"))
         {

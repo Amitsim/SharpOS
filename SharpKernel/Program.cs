@@ -21,7 +21,17 @@ static unsafe class Efi
 {
     public static EfiSystemTable* ST;
 
-    static void Write(char* s) => ST->ConOut->OutputString(ST->ConOut, s);
+    static void Write(char* s)
+    {
+        if (Gfx.Enabled) Gfx.Write(s);
+        else ST->ConOut->OutputString(ST->ConOut, s);
+    }
+
+    public static void Clear()
+    {
+        if (Gfx.Enabled) Gfx.Clear();
+        else ST->ConOut->ClearScreen(ST->ConOut);
+    }
 
     public static void Print(string s)
     {
@@ -162,6 +172,19 @@ unsafe class Program
 
             Efi.Print("  fb base   : "); Efi.PrintHex(mode->FrameBufferBase); Efi.Print("\n");
             Efi.Print("  fb size   : "); Efi.PrintHex(mode->FrameBufferSize); Efi.Print("\n");
+        }
+
+        if (Gfx.Init())
+        {
+            Gfx.Print("Framebuffer console online.\n");
+            Gfx.Print("Color bars:\n");
+            Gfx.ColorBars();
+            Gfx.Print("Cols x Rows: ");
+            // use your own decimal printer, or reuse Efi.PrintDec for now
+        }
+        else
+        {
+            Efi.Print("GOP init failed (BltOnly?)\n");
         }
 
         Shell.Run("clear"); // clear the screen before showing the shell prompt
