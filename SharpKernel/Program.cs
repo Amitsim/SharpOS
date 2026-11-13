@@ -164,13 +164,10 @@ unsafe class Program
             Efi.Print("  fb size   : "); Efi.PrintHex(mode->FrameBufferSize); Efi.Print("\n");
         }
 
+        Shell.Run("clear"); // clear the screen before showing the shell prompt
+
         // --- keyboard via ConIn + WaitForEvent (tests ConIn / WaitForKey / ReadKeyStroke) ---
         Efi.Print("\npress a key...\n");
-        EfiInputKey key = Efi.WaitKey();
-        Efi.Print("  scan code : "); Efi.PrintHex(key.ScanCode); Efi.Print("\n");
-        Efi.Print("  unicode   : "); Efi.PrintHex(key.UnicodeChar); Efi.Print("\n");
-
-        Efi.Print("\n[step 2] done\n");
-        Efi.Halt();
+        Shell.Run();
     }
 }
