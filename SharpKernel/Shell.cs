@@ -133,6 +133,8 @@ static unsafe class Shell
 
     static void Gop()
     {
+        if (Efi.Exited) { Efi.Print("  (needs boot services)\n"); return; }
+
         EfiGuid g = EfiGuids.GraphicsOutput();
         EfiGraphicsOutput* gop = null;
         ulong st = Efi.ST->BootServices->LocateProtocol(&g, null, (void**)&gop);
@@ -172,8 +174,9 @@ static unsafe class Shell
     static void Mem()
     {
         ulong count = 0, descSize = 0;
-        EfiMemoryDescriptor* map = Pmm.LoadMap(&count, &descSize);
-        if (map == null) { Efi.Print("  GetMemoryMap failed\n"); return; }
+        EfiMemoryDescriptor* map;
+        if (Efi.Exited) { map = Boot.Map; count = Boot.MapCount; descSize = Boot.MapDescSize; }
+        else map = Pmm.LoadMap(&count, &descSize);
 
         ulong totalPages = 0, usablePages = 0, highest = 0;
 
@@ -202,18 +205,20 @@ static unsafe class Shell
         Efi.Print("  reusable    : "); Efi.PrintDec((uint)(usablePages / 256)); Efi.Print(" MiB (after ExitBootServices)\n");
         Efi.Print("  highest addr: "); Efi.PrintHex(highest); Efi.Print("\n");
 
-        Efi.ST->BootServices->FreePool(map);
+        if (!Efi.Exited)
+            Efi.ST->BootServices->FreePool(map);
     }
 
     static void MemMap()
     {
-        ulong count = 0, ds = 0;
-        EfiMemoryDescriptor* map = Pmm.LoadMap(&count, &ds);
-        if (map == null) { Efi.Print("  GetMemoryMap failed\n"); return; }
+        ulong count = 0, descSize = 0;
+        EfiMemoryDescriptor* map;
+        if (Efi.Exited) { map = Boot.Map; count = Boot.MapCount; descSize = Boot.MapDescSize; }
+        else map = Pmm.LoadMap(&count, &descSize);
 
         for (ulong i = 0; i < count; i++)
         {
-            EfiMemoryDescriptor* d = (EfiMemoryDescriptor*)((byte*)map + i * ds);
+            EfiMemoryDescriptor* d = (EfiMemoryDescriptor*)((byte*)map + i * descSize);
             string name = TypeName(d->Type);
 
             Efi.Print("  "); Efi.Print(name);
@@ -229,7 +234,8 @@ static unsafe class Shell
             }
         }
 
-        Efi.ST->BootServices->FreePool(map);
+        if (!Efi.Exited)
+            Efi.ST->BootServices->FreePool(map);
     }
 
     // ------------------------------------------------------------ page allocator

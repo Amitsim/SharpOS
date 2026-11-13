@@ -1,0 +1,255 @@
+﻿// Cpu.cs - step 7: hand-assembled stubs, GDT, IDT, PIC, PIT.
+//
+// All stubs use the MS x64 ABI (same as UEFI): args in rcx, rdx, r8; result in rax.
+// Layout of the code page:
+//   0x000..0x0FF  helpers (lgdt, lidt, cli, sti, hlt, int3, in/out, cr2/cr3)
+//   0x100..0x3FF  48 ISR entry stubs, 16 bytes each (vectors 0..47)
+//   0x400..       common ISR path: save regs, call Dispatch(frame), restore, iretq
+
+// Must match the push order in the common stub (r15 pushed last = lowest address).
+unsafe struct InterruptFrame
+{
+    public ulong R15, R14, R13, R12, R11, R10, R9, R8;
+    public ulong Rdi, Rsi, Rbp, Rbx, Rdx, Rcx, Rax;
+    public ulong Vector, ErrorCode;                 // pushed by our stubs / the CPU
+    public ulong Rip, Cs, Rflags, Rsp, Ss;          // pushed by the CPU
+}
+
+static unsafe class Cpu
+{
+    public static bool Ready;
+    public static ulong Ticks;                      // incremented at 100 Hz
+
+    static byte* code;
+    static ulong gdtPage, idtPage;
+
+    static void* Fn(int off) => code + off;
+
+    // ------------------------------------------------------------ wrappers
+
+    public static void Cli() => ((delegate* unmanaged<void>)Fn(0x50))();
+    public static void Sti() => ((delegate* unmanaged<void>)Fn(0x54))();
+    public static void Hlt() => ((delegate* unmanaged<void>)Fn(0x58))();
+    public static void Int3() => ((delegate* unmanaged<void>)Fn(0x5C))();
+    public static void Out(ushort port, byte v) => ((delegate* unmanaged<uint, uint, void>)Fn(0x60))(port, v);
+    public static byte In(ushort port) => ((delegate* unmanaged<uint, byte>)Fn(0x70))(port);
+    public static ulong Cr2() => ((delegate* unmanaged<ulong>)Fn(0x80))();
+    public static ulong Cr3() => ((delegate* unmanaged<ulong>)Fn(0x88))();
+    public static void WriteCr3(ulong v) => ((delegate* unmanaged<ulong, void>)Fn(0x90))(v);
+
+    // ------------------------------------------------------------ emit helpers
+
+    static int Hex(char c) => c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
+
+    // Writes a hex string ("FA 0F01 11") as bytes, spaces ignored. Returns the end pointer.
+    static byte* Put(byte* p, string hex)
+    {
+        int hi = -1;
+        for (int i = 0; i < hex.Length; i++)
+        {
+            char c = hex[i];
+            if (c == ' ') continue;
+            int v = Hex(c);
+            if (hi < 0) hi = v;
+            else { *p++ = (byte)((hi << 4) | v); hi = -1; }
+        }
+        return p;
+    }
+
+    // ------------------------------------------------------------ BEFORE ExitBootServices
+
+    // Needs boot services (AllocatePages) and Pmm.Init() done. Emits all code, allocates the
+    // tables. Nothing is installed yet: the firmware's GDT/IDT stay live until Install().
+    public static bool Prepare()
+    {
+        ulong a = 0;
+        if (EfiStatus.IsError(Efi.ST->BootServices->AllocatePages(
+                EfiAllocateType.AnyPages, EfiMemoryType.LoaderCode, 1, &a)))
+            return false;
+        Pmm.Zero(a, 1);
+        code = (byte*)a;
+        byte* p = code;
+
+        // lgdt(void* desc /*rcx*/, ushort cs /*dx*/, ushort ds /*r8w*/)
+        Put(p + 0x00,
+            "FA " +                  // cli
+            "0F0111 " +              // lgdt [rcx]
+            "418ED8 418EC0 418ED0 " +// mov ds/es/ss, r8d
+            "0FB7D2 " +              // movzx edx, dx
+            "52 " +                  // push rdx          (new CS)
+            "488D0503000000 " +      // lea rax,[rip+3]   (-> the ret below)
+            "50 " +                  // push rax          (new RIP)
+            "48CB " +                // retfq             (far return reloads CS)
+            "C3");                   // ret
+        Put(p + 0x40, "0F0119 C3");          // lidt [rcx]; ret
+        Put(p + 0x50, "FA C3");              // cli
+        Put(p + 0x54, "FB C3");              // sti
+        Put(p + 0x58, "F4 C3");              // hlt
+        Put(p + 0x5C, "CC C3");              // int3
+        Put(p + 0x60, "89D0 89CA EE C3");    // out(port=ecx, value=edx): mov eax,edx; mov edx,ecx; out dx,al
+        Put(p + 0x70, "89CA 31C0 EC C3");    // in(port=ecx): mov edx,ecx; xor eax,eax; in al,dx
+        Put(p + 0x80, "0F20D0 C3");          // mov rax, cr2
+        Put(p + 0x88, "0F20D8 C3");          // mov rax, cr3
+        Put(p + 0x90, "0F22D9 C3");          // mov cr3, rcx
+
+        // 48 entry stubs, 16 bytes each: [push 0 | nop nop] ; push vec ; jmp common
+        byte* common = p + 0x400;
+        for (int v = 0; v < 48; v++)
+        {
+            byte* s = p + 0x100 + v * 16;
+            bool hasErr = v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21 || v == 29 || v == 30;
+            s[0] = hasErr ? (byte)0x90 : (byte)0x6A;    // push 0 (fake error code)
+            s[1] = hasErr ? (byte)0x90 : (byte)0x00;
+            s[2] = 0x6A; s[3] = (byte)v;                // push vector
+            s[4] = 0xE9;                                // jmp rel32
+            *(int*)(s + 5) = (int)(common - (s + 9));
+            for (int i = 9; i < 16; i++) s[i] = 0xCC;
+        }
+
+        // Common path. rsp is 16-aligned here by construction, but we realign anyway.
+        void* handler = (void*)(delegate*<InterruptFrame*, void>)&Dispatch;
+        byte* q = Put(common,
+            "FC " +                                   // cld
+            "50 51 52 53 55 56 57 " +                 // push rax rcx rdx rbx rbp rsi rdi
+            "4150 4151 4152 4153 4154 4155 4156 4157 " + // push r8..r15
+            "4889E1 " +                               // mov rcx, rsp   (arg: InterruptFrame*)
+            "4889E5 " +                               // mov rbp, rsp   (rbp is callee-saved)
+            "4883E4F0 " +                             // and rsp, -16
+            "4883EC20 " +                             // sub rsp, 32    (shadow space)
+            "48B8");                                  // mov rax, imm64
+        *(ulong*)q = (ulong)handler;
+        q += 8;
+        Put(q,
+            "FFD0 " +                                 // call rax
+            "4889EC " +                               // mov rsp, rbp
+            "415F 415E 415D 415C 415B 415A 4159 4158 " + // pop r15..r8
+            "5F 5E 5D 5B 5A 59 58 " +                 // pop rdi rsi rbp rbx rdx rcx rax
+            "4883C410 " +                             // add rsp, 16 (vector + error code)
+            "48CF");                                  // iretq
+
+        gdtPage = Pmm.AllocPage();
+        idtPage = Pmm.AllocPage();
+        if (gdtPage == 0 || idtPage == 0 || !Keyboard.Init()) return false;
+        Pmm.Zero(gdtPage, 1);
+        Pmm.Zero(idtPage, 1);
+
+        Ready = true;
+        return true;
+    }
+
+    // ------------------------------------------------------------ AFTER ExitBootServices
+
+    static void SetGate(int v, ulong handler)
+    {
+        byte* e = (byte*)idtPage + v * 16;
+        *(ushort*)(e + 0) = (ushort)handler;
+        *(ushort*)(e + 2) = 0x08;                 // kernel code selector
+        e[4] = 0;                                 // IST = 0 (TSS/IST comes later)
+        e[5] = 0x8E;                              // present, ring 0, 64-bit interrupt gate
+        *(ushort*)(e + 6) = (ushort)(handler >> 16);
+        *(uint*)(e + 8) = (uint)(handler >> 32);
+        *(uint*)(e + 12) = 0;
+    }
+
+    // Interrupts stay disabled; call Sti() when you are ready.
+    public static void Install()
+    {
+        Cli();
+
+        // GDT: null, 0x08 = 64-bit code, 0x10 = data
+        ulong* g = (ulong*)gdtPage;
+        g[0] = 0;
+        g[1] = 0x00AF9A000000FFFFUL;
+        g[2] = 0x00CF92000000FFFFUL;
+        byte* gd = (byte*)gdtPage + 32;           // 10-byte descriptor, written unaligned on purpose
+        *(ushort*)gd = 3 * 8 - 1;
+        *(ulong*)(gd + 2) = gdtPage;
+        ((delegate* unmanaged<void*, ushort, ushort, void>)Fn(0x00))(gd, 0x08, 0x10);
+
+        // IDT
+        for (int v = 0; v < 48; v++)
+            SetGate(v, (ulong)(code + 0x100 + v * 16));
+        byte* idt = (byte*)gdtPage + 48;
+        *(ushort*)idt = 4095;
+        *(ulong*)(idt + 2) = idtPage;
+        ((delegate* unmanaged<void*, void>)Fn(0x40))(idt);
+
+        RemapPic();
+        StartPit(100);
+    }
+
+    static void IoWait() => Out(0x80, 0);
+
+    // IRQ 0-7 -> vectors 0x20-0x27, IRQ 8-15 -> 0x28-0x2F. Only IRQ0 (PIT) and IRQ1 (keyboard) unmasked.
+    static void RemapPic()
+    {
+        Out(0x20, 0x11); IoWait(); Out(0xA0, 0x11); IoWait();
+        Out(0x21, 0x20); IoWait(); Out(0xA1, 0x28); IoWait();
+        Out(0x21, 0x04); IoWait(); Out(0xA1, 0x02); IoWait();
+        Out(0x21, 0x01); IoWait(); Out(0xA1, 0x01); IoWait();
+        Out(0x21, 0xFC);
+        Out(0xA1, 0xFF);
+    }
+
+    static void StartPit(uint hz)
+    {
+        uint div = 1193182 / hz;
+        Out(0x43, 0x36);                          // channel 0, lo/hi byte, mode 3
+        Out(0x40, (byte)(div & 0xFF));
+        Out(0x40, (byte)(div >> 8));
+    }
+
+    // ------------------------------------------------------------ interrupt dispatch
+
+    // Called from the common stub. Keep IRQ paths tiny: no printing, no allocation.
+    static void Dispatch(InterruptFrame* f)
+    {
+        ulong v = f->Vector;
+        if (v < 32) { Exception(f); return; }
+
+        if (v == 39) return;                      // spurious IRQ7: no EOI
+        if (v == 32) Ticks++;
+        else if (v == 33) Keyboard.OnScanCode(In(0x60));
+
+        if (v >= 40) Out(0xA0, 0x20);             // slave EOI
+        Out(0x20, 0x20);                          // master EOI
+    }
+
+    static string ExcName(ulong v)
+    {
+        if (v == 0) return "#DE divide error";
+        if (v == 1) return "#DB debug";
+        if (v == 3) return "#BP breakpoint";
+        if (v == 6) return "#UD invalid opcode";
+        if (v == 8) return "#DF double fault";
+        if (v == 10) return "#TS invalid TSS";
+        if (v == 11) return "#NP segment not present";
+        if (v == 12) return "#SS stack fault";
+        if (v == 13) return "#GP general protection";
+        if (v == 14) return "#PF page fault";
+        if (v == 16) return "#MF x87 fault";
+        if (v == 17) return "#AC alignment check";
+        if (v == 19) return "#XM SIMD fault";
+        return "exception";
+    }
+
+    static void Exception(InterruptFrame* f)
+    {
+        if (f->Vector == 3)                       // breakpoint is a trap: report and resume
+        {
+            Efi.Print("  #BP at "); Efi.PrintHex(f->Rip); Efi.Print("\n");
+            return;
+        }
+
+        Gfx.Fg = Gfx.Color(255, 80, 80);
+        Efi.Print("\n*** CPU EXCEPTION ***\n");
+        Efi.Print("  "); Efi.Print(ExcName(f->Vector));
+        Efi.Print("  (vec "); Efi.PrintDec((uint)f->Vector); Efi.Print(")\n");
+        Efi.Print("  rip "); Efi.PrintHex(f->Rip); Efi.Print("\n");
+        Efi.Print("  err "); Efi.PrintHex(f->ErrorCode); Efi.Print("\n");
+        Efi.Print("  cr2 "); Efi.PrintHex(Cr2()); Efi.Print("\n");
+        Efi.Print("  rsp "); Efi.PrintHex(f->Rsp); Efi.Print("\n");
+        Efi.Print("  rax "); Efi.PrintHex(f->Rax); Efi.Print("\n");
+        Efi.Halt();
+    }
+}

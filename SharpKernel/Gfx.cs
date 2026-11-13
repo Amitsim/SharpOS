@@ -10,6 +10,8 @@ static unsafe class Gfx
     public const int SX = 1, SY = 2;
     public const int CellW = 8, CellH = 16;
 
+    public static ulong FbBase, FbSize;
+
     public static bool Enabled;
     public static int Cols, Rows, Col, Row;
     public static uint Fg, Bg;
@@ -32,6 +34,8 @@ static unsafe class Gfx
         if (m->Info->PixelFormat == EfiPixelFormat.BltOnly) return false;
 
         fb = (uint*)m->FrameBufferBase;
+        FbBase = m->FrameBufferBase;
+        FbSize = m->FrameBufferSize;
         stride = m->Info->PixelsPerScanLine;
         width = m->Info->HorizontalResolution;
         height = m->Info->VerticalResolution;

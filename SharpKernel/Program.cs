@@ -84,9 +84,17 @@ static unsafe class Efi
     // Blocks until a key is pressed, then returns it (no busy loop).
     public static EfiInputKey WaitKey()
     {
-        if (Exited) Halt();     // no keyboard until keyboard is loaded, so don't even try to wait for one
-
         EfiInputKey key = default;
+        if (Exited)
+        {
+            while (true)
+            {
+                int c = Keyboard.TryRead();
+                if (c >= 0) { key.UnicodeChar = (char)c; return key; }
+                Cpu.Hlt();                  // sleeps until the next interrupt (100 Hz timer at worst)
+            }
+        }
+
         void* ev = ST->ConIn->WaitForKey;
         ulong idx;
         while (true)
@@ -99,7 +107,7 @@ static unsafe class Efi
 
     public static void Halt()
     {
-        while (true) { }
+        while (true) { if (Cpu.Ready) Cpu.Hlt(); }
     }
 }
 
@@ -143,6 +151,8 @@ unsafe class Program
         Efi.Print("pmm arena: "); Efi.PrintHex(Pmm.ArenaBase); Efi.Print("\n");
         Efi.Print("free before exit: "); Efi.PrintDec((uint)(Pmm.FreeFrames / 256)); Efi.Print(" MiB\n");
 
+        if (!Cpu.Prepare()) { Efi.Print("cpu prepare FAILED\n"); Shell.Run(); }
+
         // ---- last chance to use the shell / keyboard ----
         Efi.Print("\nPress any key to ExitBootServices (Esc = shell instead)...\n");
         EfiInputKey k = Efi.WaitKey();
@@ -159,28 +169,19 @@ unsafe class Program
         // No ConOut, ConIn, AllocatePool, WaitForEvent, Stall. Only Gfx, Pmm, ResetSystem.
 
         ulong claimed = Boot.ClaimMemory();
+        Cpu.Install();
+        Efi.Print("GDT + IDT + PIC + PIT installed\n");
 
-        Gfx.Fg = Gfx.Color(0, 255, 0);                     // green text = "we are post-exit"
-        Efi.Print("\n*** BOOT SERVICES EXITED ***\n");
-        Efi.Print("Efi.Exited  : "); Efi.Print(Efi.Exited ? "true\n" : "false\n");
-        Efi.Print("map regions : "); Efi.PrintDec((uint)Boot.MapCount); Efi.Print("\n");
-        Efi.Print("claimed     : "); Efi.PrintDec((uint)(claimed / 256)); Efi.Print(" MiB\n");
-        Efi.Print("pmm free    : "); Efi.PrintDec((uint)(Pmm.FreeFrames / 256)); Efi.Print(" MiB\n");
+        Cpu.Sti();
+        Cpu.Int3();                                   // expect "#BP at 0x..." and execution continues
 
-        ulong p = Pmm.AllocPage();
-        Efi.Print("test page   : "); Efi.PrintHex(p); Efi.Print(p != 0 ? "  (OK)\n" : "  (FAIL)\n");
+        ulong t0 = Cpu.Ticks;
+        while (Cpu.Ticks - t0 < 100) Cpu.Hlt();       // ~1 second
+        Efi.Print("timer ok, ticks = "); Efi.PrintDec((uint)Cpu.Ticks); Efi.Print("\n");
 
-        Efi.Print("CPU alive   : ");                       // spinner goes on this row
-        int sx = Gfx.Col, sy = Gfx.Row;
+        if (!Paging.Init()) { Efi.Print("paging FAILED\n"); Efi.Halt(); }
+        Efi.Print("own page tables, cr3 = "); Efi.PrintHex(Cpu.Cr3()); Efi.Print("\n");
 
-        // Heartbeat: the CPU redraws a spinner with no firmware help. No timer exists yet,
-        // so we pace it by counting loop iterations.
-        for (ulong n = 0; ; n++)
-        {
-            if ((n & 0x3FFFFFF) != 0) continue;
-            ulong phase = (n >> 26) & 3;
-            char c = phase == 0 ? '|' : phase == 1 ? '/' : phase == 2 ? '-' : '\\';
-            Gfx.DrawChar(sx, sy, c);
-        }
+        Shell.Run();    // keyboard now works through IRQ1
     }
 }
