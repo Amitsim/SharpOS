@@ -1,0 +1,51 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<TargetFramework>net10.0</TargetFramework>
+		<ImplicitUsings>disable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+		<GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+
+		<NoWarn>$(NoWarn);CS0436</NoWarn>
+	</PropertyGroup>
+
+	<PropertyGroup>
+		<BflatArch Condition="'$(BflatArch)' == ''">x64</BflatArch>
+		<BflatOutDir>$(OutputPath)esp\efi\boot\</BflatOutDir>
+		<BflatOutFile Condition="'$(BflatArch)' == 'x64'">$(BflatOutDir)bootx64.efi</BflatOutFile>
+		<BflatOutFile Condition="'$(BflatArch)' == 'arm64'">$(BflatOutDir)bootaa64.efi</BflatOutFile>
+	</PropertyGroup>
+
+	<ItemGroup>
+	  <Folder Include="Properties\" />
+	</ItemGroup>
+
+	<Target Name="BuildWithBflat" AfterTargets="Build">
+		<PropertyGroup>
+			<BflatArch Condition="'$(BflatArch)' == ''">x64</BflatArch>
+			<BflatOutDir>$(OutDir)esp\efi\boot\</BflatOutDir>
+			<BflatOutFile Condition="'$(BflatArch)' == 'x64'">$(BflatOutDir)bootx64.efi</BflatOutFile>
+			<BflatOutFile Condition="'$(BflatArch)' == 'arm64'">$(BflatOutDir)bootaa64.efi</BflatOutFile>
+		</PropertyGroup>
+
+		<ItemGroup>
+			<_BflatSources Include="**\*.cs" Exclude="$(BaseIntermediateOutputPath)**;$(BaseOutputPath)**;bin\**;obj\**" />
+			<_BflatRspLines Include="--os:uefi" />
+			<_BflatRspLines Include="--stdlib:zero" />
+			<_BflatRspLines Include="--arch:$(BflatArch)" />
+			<_BflatRspLines Include="-Ot" Condition="'$(Configuration)' == 'Release'" />
+			<_BflatRspLines Include="-O0" Condition="'$(Configuration)' == 'Debug'" />
+			<_BflatRspLines Include="-o" />
+			<_BflatRspLines Include="&quot;$(BflatOutFile)&quot;" />
+			<_BflatRspLines Include="@(_BflatSources->'&quot;%(FullPath)&quot;')" />
+		</ItemGroup>
+
+		<MakeDir Directories="$(BflatOutDir)" />
+		<WriteLinesToFile File="$(IntermediateOutputPath)bflat.rsp" Lines="@(_BflatRspLines)" Overwrite="true" />
+		<Exec Command="bflat build @&quot;$(IntermediateOutputPath)bflat.rsp&quot;" />
+	</Target>
+
+</Project>
