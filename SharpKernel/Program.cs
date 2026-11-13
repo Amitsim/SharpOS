@@ -20,18 +20,21 @@ namespace System.Runtime.CompilerServices
 static unsafe class Efi
 {
     public static EfiSystemTable* ST;
+    public static bool Exited;
 
     static void Write(char* s)
     {
         if (Gfx.Enabled) Gfx.Write(s);
-        else ST->ConOut->OutputString(ST->ConOut, s);
+        else if (!Exited) ST->ConOut->OutputString(ST->ConOut, s);
+        // else: no console left, silently drop
     }
 
     public static void Clear()
     {
         if (Gfx.Enabled) Gfx.Clear();
-        else ST->ConOut->ClearScreen(ST->ConOut);
+        else if (!Exited) ST->ConOut->ClearScreen(ST->ConOut);
     }
+
 
     public static void Print(string s)
     {
@@ -81,6 +84,8 @@ static unsafe class Efi
     // Blocks until a key is pressed, then returns it (no busy loop).
     public static EfiInputKey WaitKey()
     {
+        if (Exited) Halt();     // no keyboard until keyboard is loaded, so don't even try to wait for one
+
         EfiInputKey key = default;
         void* ev = ST->ConIn->WaitForKey;
         ulong idx;
@@ -105,102 +110,77 @@ unsafe class Program
 
     static void Main()
     {
-        Console.WriteLine("SharpKernel booted on bare metal!");
-
         void* raw = GetEfiSystemTable(null);
-        if (raw == null)
-        {
-            Console.WriteLine("FAIL: system table pointer is NULL");
-            Efi.Halt();
-        }
+        if (raw == null) { Console.WriteLine("FAIL: system table pointer is NULL"); Efi.Halt(); }
 
         Efi.ST = (EfiSystemTable*)raw;
         EfiSystemTable* st = Efi.ST;
-
-        // Firmware reboots us after ~5 minutes unless the watchdog is disabled.
         st->BootServices->SetWatchdogTimer(0, 0, 0, null);
 
-        Efi.Print("\n[step 2] UEFI structs\n");
-
-        // --- system table header ---
-        Efi.Print("  pointer   : "); Efi.PrintHex((ulong)raw); Efi.Print("\n");
-
-        Efi.Print("  signature : "); Efi.PrintHex(st->Hdr.Signature);
-        Efi.Print(st->Hdr.Signature == 0x5453595320494249UL ? "  (OK, 'IBI SYST')\n" : "  (BAD)\n");
-
+        // ---- sanity checks (still using ConOut or the framebuffer) ----
+        Efi.Print("SharpKernel\n");
+        Efi.Print("  table sig : ");
+        Efi.Print(st->Hdr.Signature == 0x5453595320494249UL ? "OK\n" : "BAD\n");
         Efi.Print("  UEFI spec : ");
-        Efi.PrintDec(st->Hdr.Revision >> 16); Efi.Print(".");
-        Efi.PrintDec(st->Hdr.Revision & 0xFFFF); Efi.Print("\n");
-
-        Efi.Print("  vendor    : "); Efi.PrintRaw(st->FirmwareVendor); Efi.Print("\n");
-
-        Efi.Print("  config tbl: "); Efi.PrintDec((uint)st->NumberOfTableEntries);
-        Efi.Print(" entries\n");
-
-        // --- verify the other service tables have sane headers ---
-        Efi.Print("  boot svc  : "); Efi.PrintHex(st->BootServices->Hdr.Signature);
-        Efi.Print(st->BootServices->Hdr.Signature == 0x56524553544F4F42UL ? "  (OK, 'BOOTSERV')\n" : "  (BAD)\n");
-
-        Efi.Print("  runtime   : "); Efi.PrintHex(st->RuntimeServices->Hdr.Signature);
-        Efi.Print(st->RuntimeServices->Hdr.Signature == 0x56524553544E5552UL ? "  (OK, 'RUNTSERV')\n" : "  (BAD)\n");
-
-        // --- text output mode ---
-        Efi.Print("  console   : mode ");
-        Efi.PrintDec((uint)st->ConOut->Mode->Mode);
-        Efi.Print(" of ");
-        Efi.PrintDec((uint)st->ConOut->Mode->MaxMode);
+        Efi.PrintDec(st->Hdr.Revision >> 16); Efi.Print("."); Efi.PrintDec(st->Hdr.Revision & 0xFFFF);
         Efi.Print("\n");
 
-        // --- GOP via LocateProtocol (tests BootServices offsets) ---
-        EfiGuid gopGuid = EfiGuids.GraphicsOutput();
-        EfiGraphicsOutput* gop = null;
-        ulong status = st->BootServices->LocateProtocol(&gopGuid, null, (void**)&gop);
-        Efi.PrintStatus("  GOP status: ", status);
-
-        if (!EfiStatus.IsError(status))
+        // ---- framebuffer: mandatory, it's our only display after exit ----
+        if (!Gfx.Init())
         {
-            EfiGopMode* mode = gop->Mode;
-            Efi.Print("  res       : ");
-            Efi.PrintDec(mode->Info->HorizontalResolution); Efi.Print("x");
-            Efi.PrintDec(mode->Info->VerticalResolution); Efi.Print("\n");
+            Efi.Print("no usable GOP, refusing to exit boot services\n");
+            Shell.Run();                       // never returns
+        }
+        Gfx.Print("Framebuffer console online.\n");
+        Gfx.ColorBars();
 
-            Efi.Print("  stride    : "); Efi.PrintDec(mode->Info->PixelsPerScanLine); Efi.Print(" px\n");
-            Efi.Print("  format    : "); Efi.PrintDec(mode->Info->PixelFormat);
-            Efi.Print(mode->Info->PixelFormat == EfiPixelFormat.BlueGreenRedReserved8 ? "  (BGRx)\n" :
-                      mode->Info->PixelFormat == EfiPixelFormat.RedGreenBlueReserved8 ? "  (RGBx)\n" :
-                      mode->Info->PixelFormat == EfiPixelFormat.BitMask ? "  (bitmask)\n" : "  (blt only)\n");
+        // ---- page allocator (claims its arena from firmware, needs boot services) ----
+        if (!Pmm.Init())
+        {
+            Efi.Print("pmm init FAILED, refusing to exit\n");
+            Shell.Run();
+        }
+        Efi.Print("pmm arena: "); Efi.PrintHex(Pmm.ArenaBase); Efi.Print("\n");
+        Efi.Print("free before exit: "); Efi.PrintDec((uint)(Pmm.FreeFrames / 256)); Efi.Print(" MiB\n");
 
-            Efi.Print("  fb base   : "); Efi.PrintHex(mode->FrameBufferBase); Efi.Print("\n");
-            Efi.Print("  fb size   : "); Efi.PrintHex(mode->FrameBufferSize); Efi.Print("\n");
+        // ---- last chance to use the shell / keyboard ----
+        Efi.Print("\nPress any key to ExitBootServices (Esc = shell instead)...\n");
+        EfiInputKey k = Efi.WaitKey();
+        if (k.ScanCode == EfiScanCode.Escape) Shell.Run();   // never returns
+
+        Efi.Print("exiting boot services...\n");           // LAST print before Exit()
+        if (!Boot.Exit())
+        {
+            Efi.Print("ExitBootServices FAILED\n");
+            Shell.Run();                                   // still in boot services, so safe
         }
 
-        if (Gfx.Init())
-        {
-            Gfx.Print("Framebuffer console online.\n");
-            Gfx.Print("Color bars:\n");
-            Gfx.ColorBars();
-            Gfx.Print("Cols x Rows: ");
-            // use your own decimal printer, or reuse Efi.PrintDec for now
-        }
-        else
-        {
-            Efi.Print("GOP init failed (BltOnly?)\n");
-        }
+        // ================= boot services are gone from here =================
+        // No ConOut, ConIn, AllocatePool, WaitForEvent, Stall. Only Gfx, Pmm, ResetSystem.
 
-        if (Pmm.Init())
-        {
-            Efi.Print("  pmm arena : "); Efi.PrintHex(Pmm.ArenaBase);
-            Efi.Print("  "); Efi.PrintDec((uint)(Pmm.ArenaFrames / 256)); Efi.Print(" MiB\n");
-        }
-        else
-        {
-            Efi.Print("  pmm init FAILED\n");
-        }
+        ulong claimed = Boot.ClaimMemory();
 
-        Shell.Run("clear"); // clear the screen before showing the shell prompt
+        Gfx.Fg = Gfx.Color(0, 255, 0);                     // green text = "we are post-exit"
+        Efi.Print("\n*** BOOT SERVICES EXITED ***\n");
+        Efi.Print("Efi.Exited  : "); Efi.Print(Efi.Exited ? "true\n" : "false\n");
+        Efi.Print("map regions : "); Efi.PrintDec((uint)Boot.MapCount); Efi.Print("\n");
+        Efi.Print("claimed     : "); Efi.PrintDec((uint)(claimed / 256)); Efi.Print(" MiB\n");
+        Efi.Print("pmm free    : "); Efi.PrintDec((uint)(Pmm.FreeFrames / 256)); Efi.Print(" MiB\n");
 
-        // --- keyboard via ConIn + WaitForEvent (tests ConIn / WaitForKey / ReadKeyStroke) ---
-        Efi.Print("\npress a key...\n");
-        Shell.Run();
+        ulong p = Pmm.AllocPage();
+        Efi.Print("test page   : "); Efi.PrintHex(p); Efi.Print(p != 0 ? "  (OK)\n" : "  (FAIL)\n");
+
+        Efi.Print("CPU alive   : ");                       // spinner goes on this row
+        int sx = Gfx.Col, sy = Gfx.Row;
+
+        // Heartbeat: the CPU redraws a spinner with no firmware help. No timer exists yet,
+        // so we pace it by counting loop iterations.
+        for (ulong n = 0; ; n++)
+        {
+            if ((n & 0x3FFFFFF) != 0) continue;
+            ulong phase = (n >> 26) & 3;
+            char c = phase == 0 ? '|' : phase == 1 ? '/' : phase == 2 ? '-' : '\\';
+            Gfx.DrawChar(sx, sy, c);
+        }
     }
 }
