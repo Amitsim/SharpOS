@@ -228,6 +228,12 @@ unsafe class Program
         }
         else Efi.Print("apic init failed, staying on PIC\n");
 
+        Efi.Print("ps/2: i8042 "); Efi.Print(Keyboard.Present ? "present" : "absent");
+        Efi.Print(", FADT 8042 flag ");
+        Efi.Print(Acpi.HasBootArch ? ((Acpi.IapcBootArch & 2) != 0 ? "yes" : "NO") : "n/a");
+        Efi.Print("\n");
+        Xhci.AutoStart();
+        if (!Xhci.KbdActive) Keyboard.LiveTest(10);      // QEMU has a USB keyboard, so it skips this
         Shell.Run();
     }
 }

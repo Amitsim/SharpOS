@@ -237,14 +237,14 @@ static unsafe class Cpu
         {
             if (v == 47) return;                      // LAPIC spurious: no EOI
             if (v == 34) Ticks++;                     // LAPIC timer, 100 Hz
-            else if (v == 33) Keyboard.OnScanCode(In(0x60));
+            else if (v == 33) Keyboard.OnIrq();
             Apic.Eoi();
             return;
         }
 
         if (v == 39) return;                          // spurious IRQ7: no EOI
         if (v == 32) Ticks++;
-        else if (v == 33) Keyboard.OnScanCode(In(0x60));
+        else if (v == 33) Keyboard.OnIrq();
 
         if (v >= 40) Out(0xA0, 0x20);                 // slave EOI
         Out(0x20, 0x20);                              // master EOI

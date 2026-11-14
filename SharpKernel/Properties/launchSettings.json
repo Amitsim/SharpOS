@@ -4,7 +4,7 @@
     "QEMU (UEFI)": {
       "commandName": "Executable",
       "executablePath": "C:\\Program Files\\qemu\\qemu-system-x86_64.exe",
-      "commandLineArgs": "-machine q35 -drive if=pflash,format=raw,unit=0,readonly=on,file=\"C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd\" -drive if=none,id=esp,format=raw,file=\"fat:rw:C:\\Users\\Amit\\Documents\\Projects\\SharpKernel\\SharpKernel\\bin\\Debug\\net10.0\\esp\" -device ide-hd,drive=esp,bootindex=0 -net none -device qemu-xhci"
+      "commandLineArgs": "-machine q35 -drive if=pflash,format=raw,unit=0,readonly=on,file=\"C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd\" -drive if=none,id=esp,format=raw,file=\"fat:rw:C:\\Users\\Amit\\Documents\\Projects\\SharpKernel\\SharpKernel\\bin\\Debug\\net10.0\\esp\" -device ide-hd,drive=esp,bootindex=0 -net none -device qemu-xhci -device usb-kbd"
     }
   }
 }

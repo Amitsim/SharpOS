@@ -133,7 +133,7 @@ static unsafe class Pci
 
     // ------------------------------------------------------------ printing
 
-    static void HexN(uint v, int digits)
+    public static void HexN(uint v, int digits)
     {
         char* b = stackalloc char[10];
         for (int i = 0; i < digits; i++)
@@ -307,5 +307,26 @@ static unsafe class Pci
     {
         Walk(1, !Efi.Exited);
         if (UsbCount == 0) Efi.Print("  no USB controllers found\n");
+    }
+
+    // bus<<16 | dev<<8 | fn of the n-th xHCI controller, or 0xFFFFFFFF.
+    public static uint NthXhci(uint n)
+    {
+        uint seen = 0;
+        for (uint bus = 0; bus < 256; bus++)
+            for (uint dev = 0; dev < 32; dev++)
+            {
+                if ((Read32(bus, dev, 0, 0) & 0xFFFF) == 0xFFFF) continue;
+                uint ht = (Read32(bus, dev, 0, 0x0C) >> 16) & 0xFF;
+                uint nf = (ht & 0x80) != 0 ? 8u : 1u;
+                for (uint fn = 0; fn < nf; fn++)
+                {
+                    if ((Read32(bus, dev, fn, 0) & 0xFFFF) == 0xFFFF) continue;
+                    if ((Read32(bus, dev, fn, 8) >> 8) != 0x0C0330) continue;
+                    if (seen == n) return (bus << 16) | (dev << 8) | fn;
+                    seen++;
+                }
+            }
+        return 0xFFFFFFFF;
     }
 }

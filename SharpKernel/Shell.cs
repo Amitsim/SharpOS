@@ -1,4 +1,4 @@
-﻿// Shell.cs - line editor + command loop (step 3), memory commands (step 5).
+// Shell.cs - line editor + command loop (step 3), memory commands (step 5).
 
 static unsafe class Shell
 {
@@ -117,6 +117,7 @@ static unsafe class Shell
             Efi.Print("  pci       list PCI devices\n");
             Efi.Print("  pciusb    USB controllers: BAR, caps, IRQ\n");
             Efi.Print("  xhci      init + reset the xHCI controller\n");
+            Efi.Print("  xhcirun   start xHCI, No-Op command, scan ports (step 6b)\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -132,6 +133,7 @@ static unsafe class Shell
         else if (Eq(cmd, n, "pci")) { Pci.Dump(); }
         else if (Eq(cmd, n, "pciusb")) { Pci.DumpUsb(); }
         else if (Eq(cmd, n, "xhci")) { XhciCmd(); }
+        else if (Eq(cmd, n, "xhcirun")) { XhciRunCmd(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -446,6 +448,8 @@ static unsafe class Shell
 
     static void XhciCmd()
     {
+        if (Xhci.KbdActive) { Efi.Print("  (xHCI is running the USB keyboard; reboot to rerun)\n"); return; }
+
         if (!Efi.Exited) { Efi.Print("  (boot normally, not via Esc: needs our page tables)\n"); return; }
 
         Pci.Scan();
@@ -453,15 +457,47 @@ static unsafe class Shell
 
         if (!Xhci.Ready && !Xhci.Init(Pci.XhciBus, Pci.XhciDev, Pci.XhciFn))
         {
-            Efi.Print("  init failed: "); Efi.Print(Xhci.Error); Efi.Print("\n");
+            Efi.Print("  init failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n");
             return;
         }
 
         Xhci.DumpCaps();
 
         if (Xhci.Reset()) Efi.Print("  reset ok\n");
-        else { Efi.Print("  reset FAILED: "); Efi.Print(Xhci.Error); Efi.Print("\n"); }
+        else { Efi.Print("  reset FAILED: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); }
 
         Xhci.DumpOp();
+    }
+
+    static void XhciRunCmd()
+    {
+        if (Xhci.KbdActive) { Efi.Print("  (xHCI is running the USB keyboard; reboot to rerun)\n"); return; }
+
+        if (!Efi.Exited) { Efi.Print("  (boot normally, not via Esc)\n"); return; }
+
+        Pci.Scan();
+        if (!Pci.XhciFound) { Efi.Print("  no xHCI controller\n"); return; }
+
+        if (!Xhci.Ready && !Xhci.Init(Pci.XhciBus, Pci.XhciDev, Pci.XhciFn))
+        { Efi.Print("  init failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
+
+        if (!Xhci.ResetDone && !Xhci.Reset())
+        { Efi.Print("  reset failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
+
+        if (!Xhci.Start())
+        { Efi.Print("  start failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
+        Efi.Print("  controller running\n");
+        Xhci.DumpRings();
+
+        if (Xhci.NoOp())
+        {
+            Efi.Print("  No-Op completed, code "); Efi.PrintDec(Xhci.LastCode);
+            Efi.Print(Xhci.LastCode == 1 ? " (success)\n" : " (unexpected)\n");
+        }
+        else { Efi.Print("  No-Op FAILED: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
+
+        Xhci.ScanPorts();
+        Efi.Print("  events skipped/drained: "); Efi.PrintDec(Xhci.Skipped);
+        Efi.Print("/"); Efi.PrintDec(Xhci.Drain()); Efi.Print("\n");
     }
 }

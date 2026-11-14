@@ -14,6 +14,8 @@ static unsafe class Keyboard
     public static bool ResetOk;       // keyboard acked reset and returned 0xAA
     public static bool Translated;    // controller translates set 2 -> set 1 (our tables are set 1)
     public static bool IrqMode;       // false = TryRead() polls the ports itself, IRQ1 off at the controller
+    public static uint IrqBytes, PollBytes;    // bytes taken by the IRQ1 handler / by polling
+    public static byte LastScan;
 
     public static bool Init()
     {
@@ -103,6 +105,8 @@ static unsafe class Keyboard
         IrqMode = on;
     }
 
+    public static void OnIrq() { IrqBytes++; OnScanCode(Cpu.In(0x60)); }
+
     // ------------------------------------------------------------ scancode handling
 
     public static void Poll()
@@ -114,8 +118,21 @@ static unsafe class Keyboard
             if ((st & 1) == 0) return;
             byte sc = Cpu.In(0x60);
             if ((st & 0x20) != 0) continue;            // aux (mouse) byte: drop
+            PollBytes++;
             OnScanCode(sc);
         }
+    }
+
+    public static int TryRead()
+    {
+        Xhci.Poll();
+        Cpu.Cli();      // stops the IRQ1 handler from grabbing the byte between the status and data reads
+        Poll();         // always poll, even in IRQ mode: a dead IRQ1 can no longer kill the keyboard
+        Cpu.Sti();
+        if (head == tail) return -1;
+        byte c = buf[tail & 4095];
+        tail++;
+        return c;
     }
 
     public static void OnScanCode(byte sc)
@@ -136,12 +153,33 @@ static unsafe class Keyboard
         head++;
     }
 
-    public static int TryRead()
+    public static void Inject(char c) { buf[head & 4095] = (byte)c; head++; }
+
+    // Shows live counters for a few seconds so one photo tells which keyboard path works.
+    public static void LiveTest(uint seconds)
     {
-        if (!IrqMode) Poll();
-        if (head == tail) return -1;
-        byte c = buf[tail & 4095];
-        tail++;
-        return c;
+        Efi.Print("key test, press keys for "); Efi.PrintDec(seconds); Efi.Print(" s:\n");
+        ulong perMs = Apic.TscKhz != 0 ? Apic.TscKhz : 2000000UL;
+        ulong start = Cpu.Rdtsc(), next = 0, end = perMs * 1000 * seconds;
+        uint chars = 0;
+
+        while (true)
+        {
+            ulong now = Cpu.Rdtsc() - start;
+            if (now > end) break;
+            if (TryRead() >= 0) chars++;
+            if (now >= next)
+            {
+                next = now + perMs * 100;
+                Efi.Print("\r  irq1 "); Efi.PrintDec(IrqBytes);
+                Efi.Print("  poll "); Efi.PrintDec(PollBytes);
+                Efi.Print("  usb "); Efi.PrintDec(Xhci.KbdReports);
+                Efi.Print("  chars "); Efi.PrintDec(chars);
+                Efi.Print("  last "); Pci.HexN(LastScan, 2);
+                Efi.Print("  8042st "); Pci.HexN(Cpu.In(0x64), 2); Efi.Print("   ");
+            }
+            Cpu.Pause();
+        }
+        Efi.Print("\n");
     }
 }
