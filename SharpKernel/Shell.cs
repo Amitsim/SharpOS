@@ -119,6 +119,8 @@ static unsafe class Shell
             Efi.Print("  xhci      init + reset the xHCI controller\n");
             Efi.Print("  xhcirun   start xHCI, No-Op command, scan ports\n");
             Efi.Print("  stack     kernel stack info\n");
+            Efi.Print("  paging    page table stats\n");
+            Efi.Print("  pagetest  4 KiB map/unmap self-test\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -136,6 +138,8 @@ static unsafe class Shell
         else if (Eq(cmd, n, "xhci")) { XhciCmd(); }
         else if (Eq(cmd, n, "xhcirun")) { XhciRunCmd(); }
         else if (Eq(cmd, n, "stack")) { StackInfo(); }
+        else if (Eq(cmd, n, "paging")) { PagingInfo(); }
+        else if (Eq(cmd, n, "pagetest")) { PagingTest(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -508,9 +512,61 @@ static unsafe class Shell
         ulong here = 0;
         ulong sp = (ulong)&here;
         Efi.Print("  guard : "); Efi.PrintHex(KStack.Guard); Efi.Print("\n");
+        Efi.Print("  guard is: "); Efi.Print(Paging.IsMapped(KStack.Guard) ? "MAPPED (bad!)\n" : "unmapped\n");
         Efi.Print("  range : "); Efi.PrintHex(KStack.Base); Efi.Print(" - "); Efi.PrintHex(KStack.Top); Efi.Print("\n");
         Efi.Print("  sp    : "); Efi.PrintHex(sp);
         Efi.Print(sp >= KStack.Base && sp < KStack.Top ? "  (on kernel stack)\n" : "  (NOT on kernel stack!)\n");
         Efi.Print("  used  : "); Efi.PrintDec((uint)(KStack.Top - sp)); Efi.Print(" bytes\n");
+    }
+
+    static void PagingInfo()
+    {
+        ulong large = 0, pts = 0, small = 0;
+        Paging.Stats(&large, &pts, &small);
+        Efi.Print("  cr3         : "); Efi.PrintHex(Cpu.Cr3()); Efi.Print("\n");
+        Efi.Print("  2 MiB pages : "); Efi.PrintDec((uint)large); Efi.Print("\n");
+        Efi.Print("  4 KiB tables: "); Efi.PrintDec((uint)pts);
+        Efi.Print("  ("); Efi.PrintDec((uint)small); Efi.Print(" pages present)\n");
+        Efi.Print("  splits      : "); Efi.PrintDec((uint)Paging.Splits); Efi.Print("\n");
+        Efi.Print("  table pages : "); Efi.PrintDec((uint)Paging.Tables); Efi.Print(" allocated\n");
+    }
+
+    static void PagingTest()
+    {
+        const ulong A = 0x0000400000000000UL;          // far outside the identity map
+        const ulong B = A + 0x10000;
+
+        ulong p = Pmm.AllocPage();
+        if (p == 0) { Efi.Print("  out of pages\n"); return; }
+        Pmm.Zero(p, 1);
+
+        // 1) one frame, two non-identity addresses
+        bool ok1 = Paging.Map(A, p, Paging.Ram) == 0 && Paging.Map(B, p, Paging.Ram) == 0;
+        if (ok1)
+        {
+            *(ulong*)A = 0x1122334455667788UL;
+            ok1 = *(ulong*)B == 0x1122334455667788UL;
+        }
+        ulong ph = 0, fl = 0;
+        bool ok2 = Paging.Translate(B + 0x123, &ph, &fl) && ph == p + 0x123;
+        Efi.Print("  alias map/read  : "); Efi.Print(ok1 ? "OK\n" : "FAIL\n");
+        Efi.Print("  translate       : "); Efi.Print(ok2 ? "OK\n" : "FAIL\n");
+
+        // 2) unmap one alias, the other must survive
+        bool ok3 = Paging.Unmap(A) == 0 && !Paging.IsMapped(A) && *(ulong*)B == 0x1122334455667788UL;
+        bool ok4 = Paging.Unmap(B) == 0 && !Paging.IsMapped(B);
+        Efi.Print("  unmap           : "); Efi.Print(ok3 && ok4 ? "OK\n" : "FAIL\n");
+
+        // 3) punch a hole in the identity map (forces a 2 MiB split if there still is one), then restore it
+        ulong splits = Paging.Splits;
+        bool ok5 = Paging.Unmap(p) == 0 && !Paging.IsMapped(p)
+                && Paging.IsMapped(p + 4096) && Paging.IsMapped(p - 4096);
+        bool ok6 = Paging.Map(p, p, Paging.Ram) == 0 && Paging.IsMapped(p);
+        *(ulong*)p = 42;                                // must not fault
+        Efi.Print("  identity hole   : "); Efi.Print(ok5 && ok6 ? "OK" : "FAIL");
+        Efi.Print(Paging.Splits != splits ? " (split a 2 MiB page)\n" : " (already 4 KiB)\n");
+
+        Pmm.Free(p, 1);
+        Efi.Print(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 ? "  pagetest PASS\n" : "  pagetest FAIL\n");
     }
 }

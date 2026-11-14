@@ -10,6 +10,6 @@
         Guard = a;                         // lowest page: stays allocated but unmapped
         Base = a + Pmm.PageSize;
         Top = a + (Pages + 1) * Pmm.PageSize;
-        return Paging.Unmap4K(Guard) == 0;
+        return Paging.Unmap(Guard) == 0;
     }
 }

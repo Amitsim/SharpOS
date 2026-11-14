@@ -1,13 +1,32 @@
-﻿// Paging.cs - replaces the firmware's page tables with our own identity map.
-// 2 MiB pages, covers max(4 GiB, highest RAM, framebuffer end), capped at 512 GiB.
+﻿// Paging.cs - our own identity map, plus 4 KiB map / unmap / translate.
+//
+// Boot map: 2 MiB pages, covers max(4 GiB, highest RAM, framebuffer end), capped at 512 GiB.
 // RAM = write-back, framebuffer = write-through, everything else (MMIO, holes) = uncached.
+//
+// A 2 MiB page is split into 512 x 4 KiB pages (same attributes) the first time one of its
+// 4 KiB pages needs to change. Nothing is ever merged back; that is fine for now.
+//
+// Not multi-CPU safe, and Map/Unmap allocate (Pmm), so never call them from an IRQ handler.
 
 static unsafe class Paging
 {
     public static ulong Pml4;
+    public static ulong Tables;      // page-table pages allocated so far
+    public static ulong Splits;      // 2 MiB pages split into 4 KiB pages
     static ulong pdpt;
 
-    const ulong AddrMask = 0x000FFFFFFFFFF000UL; // mask for the address bits in a page table entry
+    const ulong Mask = 0x000FFFFFFFFFF000UL;      // physical address bits of a 4 KiB entry
+    const ulong Mask2M = 0x000FFFFFFFE00000UL;    // physical address bits of a 2 MiB entry
+    const ulong Large = 0x80;                     // PS bit in a PDE
+
+    // Flags for Map(). Present is always added.
+    public const ulong Write = 0x02;
+    public const ulong Pwt = 0x08;
+    public const ulong Pcd = 0x10;
+    public const ulong Ram = Write;               // write-back
+    public const ulong Mmio = Write | Pwt | Pcd;  // uncached
+
+    // ------------------------------------------------------------ boot map
 
     static bool IsRam(ulong addr)
     {
@@ -26,7 +45,7 @@ static unsafe class Paging
     static ulong NewTable()
     {
         ulong p = Pmm.AllocPage();
-        if (p != 0) Pmm.Zero(p, 1);
+        if (p != 0) { Pmm.Zero(p, 1); Tables++; }
         return p;
     }
 
@@ -72,93 +91,191 @@ static unsafe class Paging
         return true;
     }
 
-    // Identity-maps [phys, phys+size) as uncached 2 MiB pages. Only valid after Init().
+    // ------------------------------------------------------------ table walking
+
+    // Entry `index` of `table` as a pointer to the next-level table. Builds it if asked.
+    static ulong* Next(ulong* table, ulong index, bool create)
+    {
+        ulong e = table[index];
+        if ((e & 1) == 0)
+        {
+            if (!create) return null;
+            ulong t = NewTable();
+            if (t == 0) return null;
+            table[index] = t | 3;
+            return (ulong*)t;
+        }
+        return (ulong*)(e & Mask);
+    }
+
+    // Pointer to the page-directory entry (2 MiB granularity) covering addr, or null.
+    static ulong* Pde(ulong addr, bool create)
+    {
+        if (Pml4 == 0 || addr >= (1UL << 47)) return null;
+
+        ulong* pdp = Next((ulong*)Pml4, (addr >> 39) & 511, create);
+        if (pdp == null) return null;
+
+        ulong i3 = (addr >> 30) & 511;
+        if ((pdp[i3] & 0x81) == 0x81) return null;          // 1 GiB page: we never create these
+        ulong* pd = Next(pdp, i3, create);
+        if (pd == null) return null;
+
+        return pd + ((addr >> 21) & 511);
+    }
+
+    // The 4 KiB page table covering addr. Builds missing levels and splits a 2 MiB page
+    // (same attributes) as needed, so only call it when you are about to change an entry.
+    static ulong* Pt(ulong addr)
+    {
+        ulong* pde = Pde(addr, true);
+        if (pde == null) return null;
+
+        ulong e = *pde;
+        if ((e & 1) == 0)
+        {
+            ulong t = NewTable();
+            if (t == 0) return null;
+            *pde = t | 3;
+            return (ulong*)t;
+        }
+        if ((e & Large) == 0) return (ulong*)(e & Mask);
+
+        // split: build the complete table first, link it last
+        ulong pt = NewTable();
+        if (pt == 0) return null;
+        ulong b = e & Mask2M;
+        ulong attr = e & 0x18;                              // keep PWT / PCD
+        ulong* p = (ulong*)pt;
+        for (ulong i = 0; i < 512; i++) p[i] = (b + i * 4096) | 3 | attr;
+        *pde = pt | 3;
+        Splits++;
+        return p;
+    }
+
+    // ------------------------------------------------------------ public API
+
+    // Looks addr up. phys gets the physical address (with the page offset), flags the
+    // Write / Pwt / Pcd bits. False if not mapped.
+    public static bool Translate(ulong virt, ulong* phys, ulong* flags)
+    {
+        ulong* pde = Pde(virt, false);
+        if (pde == null) return false;
+        ulong e = *pde;
+        if ((e & 1) == 0) return false;
+
+        if ((e & Large) != 0)
+        {
+            *phys = (e & Mask2M) | (virt & 0x1FFFFF);
+            *flags = e & 0x1B;
+            return true;
+        }
+
+        ulong t = ((ulong*)(e & Mask))[(virt >> 12) & 511];
+        if ((t & 1) == 0) return false;
+        *phys = (t & Mask) | (virt & 0xFFF);
+        *flags = t & 0x1B;
+        return true;
+    }
+
+    public static bool IsMapped(ulong virt)
+    {
+        ulong p = 0, f = 0;
+        return Translate(virt, &p, &f);
+    }
+
+    // Maps one 4 KiB page: virt -> phys. Replaces whatever was there.
+    // 0 = ok, 1 = not ready, 2 = out of range, 3 = out of pages, 4 = not page aligned
+    public static int Map(ulong virt, ulong phys, ulong flags)
+    {
+        if (Pml4 == 0) return 1;
+        if (((virt | phys) & 0xFFF) != 0) return 4;
+        if (virt >= (1UL << 47) || phys >= (1UL << 52)) return 2;
+
+        ulong* pt = Pt(virt);
+        if (pt == null) return 3;
+        pt[(virt >> 12) & 511] = phys | (flags & (Write | Pwt | Pcd)) | 1;
+        Cpu.Invlpg(virt);
+        return 0;
+    }
+
+    // Unmaps one 4 KiB page (splitting a 2 MiB page if needed). The frame is NOT freed.
+    // 0 = ok, 1 = not mapped / not ready, 3 = out of pages
+    public static int Unmap(ulong virt)
+    {
+        if (!IsMapped(virt)) return 1;
+        ulong* pt = Pt(virt);
+        if (pt == null) return 3;
+        pt[(virt >> 12) & 511] = 0;
+        Cpu.Invlpg(virt);
+        return 0;
+    }
+
+    static bool AlreadyMmio(ulong a)
+    {
+        ulong p = 0, f = 0;
+        return Translate(a, &p, &f) && (p & ~0xFFFUL) == a && (f & 0x18) == 0x18;
+    }
+
+    // Identity-maps [phys, phys+size) as uncached. Whole free 2 MiB chunks get one large page,
+    // everything else is done per 4 KiB page, so neighbouring mappings (stack guard, RAM) survive.
     // 0 = ok, 1 = not ready, 2 = out of range, 3 = out of pages
     public static int MapMmio(ulong phys, ulong size)
     {
         if (Pml4 == 0) return 1;
-        if (phys + size > (1UL << 47)) return 2;          // stay in the canonical lower half
+        if (size == 0 || phys + size > (1UL << 47)) return 2;
 
-        const ulong Mask = 0x000FFFFFFFFFF000UL;
-        ulong* pml = (ulong*)Pml4;
+        ulong a = phys & ~0xFFFUL;
+        ulong end = (phys + size + 0xFFF) & ~0xFFFUL;
 
-        ulong first = phys & ~0x1FFFFFUL;
-        ulong end = (phys + size + 0x1FFFFF) & ~0x1FFFFFUL;
-
-        for (ulong a = first; a < end; a += 0x200000)
+        while (a < end)
         {
-            ulong i4 = (a >> 39) & 511;
-            if (pml[i4] == 0)
+            if ((a & 0x1FFFFF) == 0 && a + 0x200000 <= end)
             {
-                ulong t = NewTable();
-                if (t == 0) return 3;
-                pml[i4] = t | 3;
+                ulong* pde = Pde(a, true);
+                if (pde == null) return 3;
+                ulong e = *pde;
+                if ((e & 1) == 0) { *pde = a | 0x83 | 0x18; a += 0x200000; continue; }
+                if ((e & Large) != 0 && (e & 0x18) == 0x18) { a += 0x200000; continue; }   // already uncached
             }
-            ulong* pdp = (ulong*)(pml[i4] & Mask);
 
-            ulong i3 = (a >> 30) & 511;
-            if (pdp[i3] == 0)
+            if (!AlreadyMmio(a))
             {
-                ulong t = NewTable();
-                if (t == 0) return 3;
-                pdp[i3] = t | 3;
+                int rc = Map(a, a, Mmio);
+                if (rc != 0) return rc;
             }
-            ulong* pdt = (ulong*)(pdp[i3] & Mask);
-
-            pdt[(a >> 21) & 511] = a | 0x83 | 0x18;       // present | writable | 2 MiB | PCD | PWT
+            a += 4096;
         }
-        Cpu.WriteCr3(Pml4);                               // flush the TLB
+        Cpu.WriteCr3(Pml4);                                 // flush everything (large pages changed)
         return 0;
     }
 
-    // Returns the page directory entry for addr, or null if not mapped / not ready. Does not split 2 MiB pages.
-    static ulong* PdEntry(ulong addr) 
+    // Counts what is mapped: 2 MiB pages, 4 KiB page tables, and present 4 KiB pages in them.
+    public static void Stats(ulong* large, ulong* pts, ulong* small)
     {
-        if (Pml4 == 0) return null;
-        ulong e4 = ((ulong*)Pml4)[(addr >> 39) & 511];
-        if ((e4 & 1) == 0) return null;
-        ulong* pdp = (ulong*)(e4 & AddrMask);
-        ulong e3 = pdp[(addr >> 30) & 511];
-        if ((e3 & 1) == 0 || (e3 & 0x80) != 0) return null;     // we never use 1 GiB pages
-        return (ulong*)(e3 & AddrMask) + ((addr >> 21) & 511);
-    }
+        *large = 0; *pts = 0; *small = 0;
+        if (Pml4 == 0) return;
 
-    // Page table covering addr; splits the 2 MiB page first if needed (same attributes).
-    static ulong* PtFor(ulong addr)
-    {
-        ulong* pde = PdEntry(addr);
-        if (pde == null || (*pde & 1) == 0) return null;
-        if ((*pde & 0x80) == 0) return (ulong*)(*pde & AddrMask);
-
-        ulong pt = NewTable();
-        if (pt == 0) return null;
-        ulong b = *pde & 0x000FFFFFFFE00000UL;
-        ulong attr = *pde & 0x18;                                // keep PWT/PCD
-        for (ulong i = 0; i < 512; i++)
-            ((ulong*)pt)[i] = (b + i * 4096) | 3 | attr;
-        *pde = pt | 3;                                           // table is complete before it is linked
-        return (ulong*)pt;
-    }
-
-    // 0 = ok, 1 = not mapped / not ready, 2 = out of pages
-    public static int Unmap4K(ulong addr)
-    {
-        ulong* pde = PdEntry(addr);
-        if (pde == null || (*pde & 1) == 0) return 1;
-        ulong* pt = PtFor(addr);
-        if (pt == null) return 2;
-        pt[(addr >> 12) & 511] = 0;
-        Cpu.WriteCr3(Pml4);                                      // flush TLB
-        return 0;
-    }
-
-    // Maps one 4 KiB page of RAM back (write-back, identity). RAM only, not MMIO.
-    public static int Map4K(ulong addr)
-    {
-        ulong* pt = PtFor(addr);
-        if (pt == null) return 1;
-        pt[(addr >> 12) & 511] = (addr & AddrMask) | 3;
-        Cpu.WriteCr3(Pml4);
-        return 0;
+        ulong* l4 = (ulong*)Pml4;
+        for (ulong a = 0; a < 512; a++)
+        {
+            if ((l4[a] & 1) == 0) continue;
+            ulong* l3 = (ulong*)(l4[a] & Mask);
+            for (ulong b = 0; b < 512; b++)
+            {
+                if ((l3[b] & 1) == 0 || (l3[b] & Large) != 0) continue;
+                ulong* l2 = (ulong*)(l3[b] & Mask);
+                for (ulong c = 0; c < 512; c++)
+                {
+                    ulong e = l2[c];
+                    if ((e & 1) == 0) continue;
+                    if ((e & Large) != 0) { (*large)++; continue; }
+                    (*pts)++;
+                    ulong* l1 = (ulong*)(e & Mask);
+                    for (ulong d = 0; d < 512; d++)
+                        if ((l1[d] & 1) != 0) (*small)++;
+                }
+            }
+        }
     }
 }
