@@ -113,6 +113,7 @@ static unsafe class Shell
             Efi.Print("  heaptest  heap self-test\n");
             Efi.Print("  acpi      ACPI table summary\n");
             Efi.Print("  madt      CPUs, IOAPICs, IRQ overrides\n");
+            Efi.Print("  apic      APIC / timer status\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -124,6 +125,7 @@ static unsafe class Shell
         else if (Eq(cmd, n, "heaptest")) { HeapTest(); }
         else if (Eq(cmd, n, "acpi")) { Acpi.Dump(); }
         else if (Eq(cmd, n, "madt")) { Acpi.DumpMadt(); }
+        else if (Eq(cmd, n, "apic")) { ApicInfo(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -423,5 +425,16 @@ static unsafe class Shell
         bool ok5 = Heap.Check() && Heap.Used == 0 && Heap.Blocks == 1 && Heap.BadFrees == 0;
         Efi.Print("  all freed: "); Efi.Print(ok5 ? "OK (1 block)\n" : "LEAK/CORRUPT\n");
         Efi.Print(ok && ok2 && ok3 && ok5 ? "  heaptest PASS\n" : "  heaptest FAIL\n");
+    }
+
+    static void ApicInfo()
+    {
+        Efi.Print("  mode    : "); Efi.Print(Apic.Active ? "APIC (8259 masked)\n" : "legacy PIC\n");
+        if (!Apic.Active) return;
+        Efi.Print("  lapic   : "); Efi.PrintHex(Apic.Base); Efi.Print("  id "); Efi.PrintDec(Apic.Id); Efi.Print("\n");
+        Efi.Print("  timer   : "); Efi.PrintDec((uint)Apic.TimerPerMs); Efi.Print(" counts/ms (divide 16)\n");
+        Efi.Print("  tsc     : "); Efi.PrintDec((uint)(Apic.TscKhz / 1000)); Efi.Print(" MHz\n");
+        Efi.Print("  kbd irq : "); Efi.Print(Apic.KbdIrq ? "via IOAPIC, on\n" : "off (polling)\n");
+        Efi.Print("  ticks   : "); Efi.PrintDec((uint)Cpu.Ticks); Efi.Print("\n");
     }
 }

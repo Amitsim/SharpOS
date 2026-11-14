@@ -212,6 +212,17 @@ unsafe class Program
 
         if (!Paging.Init()) { Efi.Print("paging FAILED\n"); Efi.Halt(); }
         Efi.Print("own page tables, cr3 = "); Efi.PrintHex(Cpu.Cr3()); Efi.Print("\n");
-        Shell.Run();    // keyboard now works through IRQ1
+
+        if (Apic.Init())
+        {
+            Cpu.TimerDead = false;
+            Efi.Print("apic: lapic "); Efi.PrintHex(Apic.Base);
+            Efi.Print(", tsc "); Efi.PrintDec((uint)(Apic.TscKhz / 1000)); Efi.Print(" MHz\n");
+            if (Cpu.CheckTimer()) { Efi.Print("lapic timer ok, ticks = "); Efi.PrintDec((uint)Cpu.Ticks); Efi.Print("\n"); }
+            else Efi.Print("WARNING: LAPIC timer interrupt not arriving\n");
+        }
+        else Efi.Print("apic init failed, staying on PIC\n");
+
+        Shell.Run();
     }
 }

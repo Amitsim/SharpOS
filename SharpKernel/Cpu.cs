@@ -41,6 +41,11 @@ static unsafe class Cpu
     public static void Pause() => ((delegate* unmanaged<void>)Fn(0x98))();
     public static ulong Rdtsc() => ((delegate* unmanaged<ulong>)Fn(0xA0))();
 
+    public static ulong Rdmsr(uint msr) => ((delegate* unmanaged<uint, ulong>)Fn(0xB0))(msr);
+    public static void Wrmsr(uint msr, ulong v) => ((delegate* unmanaged<uint, ulong, void>)Fn(0xC0))(msr, v);
+    public static uint In32(ushort port) => ((delegate* unmanaged<uint, uint>)Fn(0xD0))(port);
+    public static void Out32(ushort port, uint v) => ((delegate* unmanaged<uint, uint, void>)Fn(0xE0))(port, v);
+
     // True if the PIT interrupt arrives within roughly half a second. Needs Sti().
     // Never uses Hlt, so a dead timer can't hang the machine.
     public static bool CheckTimer()
@@ -108,6 +113,10 @@ static unsafe class Cpu
         Put(p + 0x90, "0F22D9 C3");          // mov cr3, rcx
         Put(p + 0x98, "F390 C3");                    // pause
         Put(p + 0xA0, "0F31 48C1E220 4809D0 C3");    // rdtsc; shl rdx,32; or rax,rdx
+        Put(p + 0xB0, "0F32 48C1E220 4809D0 C3");     // rdmsr(ecx) -> rax
+        Put(p + 0xC0, "4889D0 48C1EA20 0F30 C3");     // wrmsr(ecx = msr, rdx = value): mov rax,rdx; shr rdx,32; wrmsr
+        Put(p + 0xD0, "89CA ED C3");                  // in32(port = ecx): mov edx,ecx; in eax,dx
+        Put(p + 0xE0, "89D0 89CA EF C3");     // out32(port = ecx, value = edx): mov eax,edx; mov edx,ecx; out dx,eax
 
         // 48 entry stubs, 16 bytes each: [push 0 | nop nop] ; push vec ; jmp common
         byte* common = p + 0x400;
@@ -224,12 +233,21 @@ static unsafe class Cpu
         ulong v = f->Vector;
         if (v < 32) { Exception(f); return; }
 
-        if (v == 39) return;                      // spurious IRQ7: no EOI
+        if (Apic.Active)
+        {
+            if (v == 47) return;                      // LAPIC spurious: no EOI
+            if (v == 34) Ticks++;                     // LAPIC timer, 100 Hz
+            else if (v == 33) Keyboard.OnScanCode(In(0x60));
+            Apic.Eoi();
+            return;
+        }
+
+        if (v == 39) return;                          // spurious IRQ7: no EOI
         if (v == 32) Ticks++;
         else if (v == 33) Keyboard.OnScanCode(In(0x60));
 
-        if (v >= 40) Out(0xA0, 0x20);             // slave EOI
-        Out(0x20, 0x20);                          // master EOI
+        if (v >= 40) Out(0xA0, 0x20);                 // slave EOI
+        Out(0x20, 0x20);                              // master EOI
     }
 
     static string ExcName(ulong v)
