@@ -129,14 +129,40 @@ static unsafe class Pmm
         ArenaBase = bestStart;
         ArenaFrames = bestPages;
         hint = (bestStart / PageSize) / 64;
-        Free(bestStart, bestPages);
+        FreeLocked(bestStart, bestPages);
         return true;
+    }
+
+    public static ulong AllocPage()
+    {
+        Mutex* m = Locks.PmmMutex();
+        Mutex.Acquire(m);
+        ulong r = AllocPageLocked();
+        Mutex.Release(m);
+        return r;
+    }
+
+    public static ulong AllocPages(ulong n)
+    {
+        Mutex* m = Locks.PmmMutex();
+        Mutex.Acquire(m);
+        ulong r = AllocPagesLocked(n);
+        Mutex.Release(m);
+        return r;
+    }
+
+    public static void Free(ulong addr, ulong pages)
+    {
+        Mutex* m = Locks.PmmMutex();
+        Mutex.Acquire(m);
+        FreeLocked(addr, pages);
+        Mutex.Release(m);
     }
 
     // ------------------------------------------------------------ alloc / free
 
     // Returns the physical address of one free page, or 0 if out of memory.
-    public static ulong AllocPage()
+    private static ulong AllocPageLocked()
     {
         if (FreeFrames == 0) return 0;
         for (ulong k = 0; k < words; k++)
@@ -158,10 +184,10 @@ static unsafe class Pmm
     }
 
     // Returns the address of n physically contiguous pages, or 0. First fit.
-    public static ulong AllocPages(ulong n)
+    private static ulong AllocPagesLocked(ulong n)
     {
         if (n == 0 || n > FreeFrames) return 0;
-        if (n == 1) return AllocPage();
+        if (n == 1) return AllocPageLocked();
 
         ulong run = 0;
         for (ulong f = 0; f < TotalFrames; f++)
@@ -188,7 +214,7 @@ static unsafe class Pmm
 
     // Marks pages free. Also used to add regions (step 6). Frame 0 and anything outside
     // the bitmap is ignored; freeing an already-free page is a harmless no-op.
-    public static void Free(ulong addr, ulong pages)
+    private static void FreeLocked(ulong addr, ulong pages)
     {
         ulong f = addr / PageSize;
         for (ulong i = 0; i < pages; i++)

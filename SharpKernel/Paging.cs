@@ -196,8 +196,35 @@ static unsafe class Paging
         return Translate(virt, &p, &f);
     }
 
+        public static PageResult Map(ulong virt, ulong phys, PageFlags flags)
+    {
+        Mutex* m = Locks.PagingMutex();
+        Mutex.Acquire(m);
+        PageResult r = MapLocked(virt, phys, flags);
+        Mutex.Release(m);
+        return r;
+    }
+
+    public static PageResult Unmap(ulong virt)
+    {
+        Mutex* m = Locks.PagingMutex();
+        Mutex.Acquire(m);
+        PageResult r = UnmapLocked(virt);
+        Mutex.Release(m);
+        return r;
+    }
+
+    public static PageResult MapMmio(ulong phys, ulong size)
+    {
+        Mutex* m = Locks.PagingMutex();
+        Mutex.Acquire(m);
+        PageResult r = MapMmioLocked(phys, size);
+        Mutex.Release(m);
+        return r;
+    }
+
     // Maps one 4 KiB page. phys must be page-aligned. Returns false if out of pages or not ready.
-    public static PageResult Map(ulong virt, ulong phys, PageFlags flags)
+    private static PageResult MapLocked(ulong virt, ulong phys, PageFlags flags)
     {
         if (Pml4 == 0) return PageResult.NotReady;
         if (((virt | phys) & 0xFFF) != 0) return PageResult.Misaligned;
@@ -211,7 +238,7 @@ static unsafe class Paging
     }
 
     // Unmaps one 4 KiB page. The frame is NOT freed. NotReady also covers "was not mapped".
-    public static PageResult Unmap(ulong virt)
+    private static PageResult UnmapLocked(ulong virt)
     {
         if (!IsMapped(virt)) return PageResult.NotReady;
         ulong* pt = Pt(virt);
@@ -222,7 +249,7 @@ static unsafe class Paging
     }
 
     // Unmaps a range of 4 KiB pages. The frames are NOT freed. Returns the first error.
-    public static PageResult MapMmio(ulong phys, ulong size)
+    private static PageResult MapMmioLocked(ulong phys, ulong size)
     {
         if (Pml4 == 0) return PageResult.NotReady;
         if (size == 0 || phys + size > (1UL << 47)) return PageResult.OutOfRange;
@@ -243,7 +270,7 @@ static unsafe class Paging
 
             if (!AlreadyMmio(a))
             {
-                PageResult rc = Map(a, a, PageFlags.Mmio);
+                PageResult rc = MapLocked(a, a, PageFlags.Mmio);
                 if (rc != PageResult.Ok) return rc;
             }
             a += 4096;

@@ -24,17 +24,21 @@ static unsafe class Efi
 
     static void Write(char* s)
     {
+        Mutex* m = Locks.ConsoleMutex();
+        Mutex.Acquire(m);
         if (Gfx.Enabled) Gfx.Write(s);
         else if (!Exited) ST->ConOut->OutputString(ST->ConOut, s);
-        // else: no console left, silently drop
+        Mutex.Release(m);
     }
 
     public static void Clear()
     {
+        Mutex* m = Locks.ConsoleMutex();
+        Mutex.Acquire(m);
         if (Gfx.Enabled) Gfx.Clear();
         else if (!Exited) ST->ConOut->ClearScreen(ST->ConOut);
+        Mutex.Release(m);
     }
-
 
     public static void Print(string s)
     {
@@ -87,19 +91,8 @@ static unsafe class Efi
         EfiInputKey key = default;
         if (Exited)
         {
-            while (true)
-            {
-                int c = Keyboard.TryRead();
-                if (c >= 0) {
-                    key.UnicodeChar = (char)c;
-                    return key;
-                }
-
-                if (Keyboard.IrqMode && !Cpu.TimerDead)
-                    Cpu.Hlt();
-                else 
-                    Cpu.Pause();
-            }
+            key.UnicodeChar = (char)Keyboard.ReadBlocking();
+            return key;
         }
 
         void* ev = ST->ConIn->WaitForKey;
@@ -108,7 +101,7 @@ static unsafe class Efi
         {
             ST->BootServices->WaitForEvent(1, &ev, &idx);
             ulong st = ST->ConIn->ReadKeyStroke(ST->ConIn, &key);
-            if (!EfiStatus.IsError(st)) 
+            if (!EfiStatus.IsError(st))
                 return key;
         }
     }
@@ -158,6 +151,8 @@ unsafe class Program
         }
         Efi.Print("pmm arena: "); Efi.PrintHex(Pmm.ArenaBase); Efi.Print("\n");
         Efi.Print("free before exit: "); Efi.PrintDec((uint)(Pmm.FreeFrames / 256)); Efi.Print(" MiB\n");
+
+        if (!Locks.Init()) { Efi.Print("locks init FAILED\n"); Shell.Run(); }
 
         if (!Cpu.Prepare()) { Efi.Print("cpu prepare FAILED\n"); Shell.Run(); }
 
@@ -248,6 +243,11 @@ unsafe class Program
         Efi.Print("\n");
 
         Xhci.AutoStart();
+
+        if (!Sched.Init()) { Efi.Print("scheduler init FAILED\n"); Efi.Halt(); }
+        Sched.Create((void*)(delegate*<ulong, void>)&Keyboard.InputThread, 0);
+        Efi.Print("scheduler: running, input thread started\n");
+
         if (!Xhci.KbdActive) Keyboard.LiveTest(10);      // QEMU has a USB keyboard, so it skips this
         Shell.Run();                                     // never returns
     }

@@ -47,7 +47,24 @@ static unsafe class Heap
         return true;
     }
 
-    public static void* Alloc(ulong size)
+        public static void* Alloc(ulong size)
+    {
+        Mutex* m = Locks.HeapMutex();
+        Mutex.Acquire(m);
+        void* r = AllocLocked(size);
+        Mutex.Release(m);
+        return r;
+    }
+
+    public static void Free(void* ptr)
+    {
+        Mutex* m = Locks.HeapMutex();
+        Mutex.Acquire(m);
+        FreeLocked(ptr);
+        Mutex.Release(m);
+    }
+
+    private static void* AllocLocked(ulong size)
     {
         if (start == null || size > Total) return null;
         if (size == 0) size = 1;
@@ -89,7 +106,7 @@ static unsafe class Heap
         return p;
     }
 
-    public static void Free(void* ptr)
+    private static void FreeLocked(void* ptr)
     {
         if (ptr == null) return;
         byte* p = (byte*)ptr - Hdr;

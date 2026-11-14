@@ -105,38 +105,48 @@ static unsafe class Keyboard
         IrqMode = on;
     }
 
-    public static void OnIrq() { IrqBytes++; OnScanCode(Cpu.In(0x60)); }
-
-    // ------------------------------------------------------------ scancode handling
-
-    public static void Poll()
+    public static void LiveTest(uint ticks)
     {
-        if (!Present) return;
-        for (int i = 0; i < 16; i++)
+        ulong t0 = Cpu.Ticks;
+        while (Cpu.Ticks - t0 < ticks)
         {
-            byte st = Cpu.In(0x64);
-            if ((st & 1) == 0) return;
-            byte sc = Cpu.In(0x60);
-            if ((st & 0x20) != 0) continue;            // aux (mouse) byte: drop
-            PollBytes++;
-            OnScanCode(sc);
+            Poll();
+            Cpu.Pause();
         }
     }
 
-    public static int TryRead()
+    // ---- Ring buffer. head/tail, shift, ext and the i8042 data port are protected by
+    // ---- Locks.KeyboardQueue()->Guard. Producers: IRQ1, the input thread. Consumers: readers.
+
+    // Caller holds the guard. Pushes one char and wakes the sleeping reader.
+    static void PushLocked(byte c)
     {
-        Xhci.Poll();
-        Cpu.Cli();      // stops the IRQ1 handler from grabbing the byte between the status and data reads
-        Poll();         // always poll, even in IRQ mode: a dead IRQ1 can no longer kill the keyboard
-        Cpu.Sti();
-        if (head == tail) return -1;
-        byte c = buf[tail & 4095];
-        tail++;
-        return c;
+        buf[head & 4095] = c;
+        head++;
+        Sched.WakeAllLocked(Locks.KeyboardQueue());
     }
 
+    public static void Inject(char c)
+    {
+        SpinLock* l = &Locks.KeyboardQueue()->Guard;
+        ulong f = Lock.Acquire(l);
+        PushLocked((byte)c);
+        Lock.Release(l, f);
+    }
+
+    public static void OnIrq()
+    {
+        SpinLock* l = &Locks.KeyboardQueue()->Guard;
+        ulong f = Lock.Acquire(l);
+        IrqBytes++;
+        OnScanCode(Cpu.In(0x60));
+        Lock.Release(l, f);
+    }
+
+    // Caller holds the guard.
     public static void OnScanCode(byte sc)
     {
+        LastScan = sc;
         if (sc == 0xE0) { ext = true; return; }
         if (ext) { ext = false; return; }
 
@@ -148,38 +158,75 @@ static unsafe class Keyboard
 
         char c = shift ? Upper[code] : Lower[code];
         if (c == '\0') return;
-
-        buf[head & 4095] = (byte)c;
-        head++;
+        PushLocked((byte)c);
     }
 
-    public static void Inject(char c) { buf[head & 4095] = (byte)c; head++; }
-
-    // Shows live counters for a few seconds so one photo tells which keyboard path works.
-    public static void LiveTest(uint seconds)
+    // Polls the i8042 data port. Always allowed: a dead IRQ1 can no longer kill the keyboard.
+    public static void Poll()
     {
-        Efi.Print("key test, press keys for "); Efi.PrintDec(seconds); Efi.Print(" s:\n");
-        ulong perMs = Apic.TscKhz != 0 ? Apic.TscKhz : 2000000UL;
-        ulong start = Cpu.Rdtsc(), next = 0, end = perMs * 1000 * seconds;
-        uint chars = 0;
+        if (!Present) return;
+        SpinLock* l = &Locks.KeyboardQueue()->Guard;
+        ulong f = Lock.Acquire(l);
+        for (int i = 0; i < 16; i++)
+        {
+            byte st = Cpu.In(0x64);
+            if ((st & 1) == 0) break;
+            byte sc = Cpu.In(0x60);
+            if ((st & 0x20) != 0) continue;            // aux (mouse) byte: drop
+            PollBytes++;
+            OnScanCode(sc);
+        }
+        Lock.Release(l, f);
+    }
 
+    // Non-blocking. Before the scheduler runs nobody else polls, so do it here.
+    public static int TryRead()
+    {
+        if (!Sched.Ready) { Xhci.Poll(); Poll(); }
+
+        SpinLock* l = &Locks.KeyboardQueue()->Guard;
+        ulong f = Lock.Acquire(l);
+        int r = -1;
+        if (head != tail) { r = buf[tail & 4095]; tail++; }
+        Lock.Release(l, f);
+        return r;
+    }
+
+    // Sleeps until a key arrives.
+    public static int ReadBlocking()
+    {
         while (true)
         {
-            ulong now = Cpu.Rdtsc() - start;
-            if (now > end) break;
-            if (TryRead() >= 0) chars++;
-            if (now >= next)
+            if (!Sched.Ready)
             {
-                next = now + perMs * 100;
-                Efi.Print("\r  irq1 "); Efi.PrintDec(IrqBytes);
-                Efi.Print("  poll "); Efi.PrintDec(PollBytes);
-                Efi.Print("  usb "); Efi.PrintDec(Xhci.KbdReports);
-                Efi.Print("  chars "); Efi.PrintDec(chars);
-                Efi.Print("  last "); Pci.HexN(LastScan, 2);
-                Efi.Print("  8042st "); Pci.HexN(Cpu.In(0x64), 2); Efi.Print("   ");
+                int r = TryRead();
+                if (r >= 0) return r;
+                Cpu.Pause();
+                continue;
             }
-            Cpu.Pause();
+
+            WaitQueue* q = Locks.KeyboardQueue();
+            ulong f = Lock.Acquire(&q->Guard);
+            if (head != tail)
+            {
+                byte c = buf[tail & 4095];
+                tail++;
+                Lock.Release(&q->Guard, f);
+                return c;
+            }
+            Sched.Wait(q, f);                          // drops the guard, sleeps until PushLocked()
         }
-        Efi.Print("\n");
+    }
+
+    // Background poller for the USB keyboard and the PS/2 port. Sole owner of Xhci.Poll()
+    // once the scheduler runs.
+    public static void InputThread(ulong arg)
+    {
+        while (true)
+        {
+            Xhci.Poll();
+            Poll();
+            Sched.SleepTicks(1);
+        }
     }
 }

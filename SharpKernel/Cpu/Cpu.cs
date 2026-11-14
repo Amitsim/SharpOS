@@ -26,7 +26,8 @@ static unsafe class Cpu
     static void* Fn(int off) => code + off;
 
     public static bool TimerDead;
- 
+    public static uint IrqDepth;                    // > 0 while inside Dispatch (interrupt context)
+
     // ------------------------------------------------------------ wrappers
 
     public static void Cli() => ((delegate* unmanaged<void>)Fn(0x50))();
@@ -51,6 +52,11 @@ static unsafe class Cpu
         ((delegate* unmanaged<ulong, void*, void>)Fn(0xF0))(top, fn);
 
     public static void Invlpg(ulong addr) => ((delegate* unmanaged<ulong, void>)Fn(0x48))(addr);
+
+    public static ulong SaveFlags() => ((delegate* unmanaged<ulong>)Fn(0x20))();
+    public static void RestoreFlags(ulong f) => ((delegate* unmanaged<ulong, void>)Fn(0x28))(f);
+    public static uint Xchg(uint* p, uint v) => ((delegate* unmanaged<uint*, uint, uint>)Fn(0x30))(p, v);
+    public static void SoftYield() => ((delegate* unmanaged<void>)Fn(0x38))();
 
     // True if the PIT interrupt arrives within roughly half a second. Needs Sti().
     // Never uses Hlt, so a dead timer can't hang the machine.
@@ -125,10 +131,14 @@ static unsafe class Cpu
         Put(p + 0xE0, "89D0 89CA EF C3");     // out32(port = ecx, value = edx): mov eax,edx; mov edx,ecx; out dx,eax
         Put(p + 0xF0, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD");  // mov rsp,rcx; xor ebp; sub rsp,32; call rdx; hlt; jmp
         Put(p + 0x48, "0F0139 C3");          // invlpg [rcx]; ret
+        Put(p + 0x20, "9C 58 C3");             // pushfq; pop rax; ret                 -> SaveFlags()
+        Put(p + 0x28, "51 9D C3");             // push rcx; popfq; ret                 -> RestoreFlags(f)
+        Put(p + 0x30, "89D0 8701 C3");         // mov eax,edx; xchg [rcx],eax; ret     -> Xchg(ptr, value)
+        Put(p + 0x38, "CD30 C3");              // int 0x30; ret                        -> SoftYield()
 
-        // 48 entry stubs, 16 bytes each: [push 0 | nop nop] ; push vec ; jmp common
-        byte* common = p + 0x400;
-        for (int v = 0; v < 48; v++)
+        // 49 entry stubs, 16 bytes each: [push 0 | nop nop] ; push vec ; jmp common
+        byte* common = p + 0x500;
+        for (int v = 0; v < 49; v++)
         {
             byte* s = p + 0x100 + v * 16;
             bool hasErr = v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21 || v == 29 || v == 30;
@@ -140,26 +150,32 @@ static unsafe class Cpu
             for (int i = 9; i < 16; i++) s[i] = 0xCC;
         }
 
-        // Common path. rsp is 16-aligned here by construction, but we realign anyway.
-        void* handler = (void*)(delegate*<InterruptFrame*, void>)&Dispatch;
+        // Common path: save GPRs + FPU/SSE state, call Dispatch(frame) which returns the frame
+        // to resume (the same one, or another thread's), restore from THAT frame, iretq.
+        // The FPU area sits at align16(frame - 512), both when saving and when restoring.
+        void* handler = (void*)(delegate*<InterruptFrame*, ulong>)&Dispatch;
         byte* q = Put(common,
-            "FC " +                                   // cld
-            "50 51 52 53 55 56 57 " +                 // push rax rcx rdx rbx rbp rsi rdi
-            "4150 4151 4152 4153 4154 4155 4156 4157 " + // push r8..r15
-            "4889E1 " +                               // mov rcx, rsp   (arg: InterruptFrame*)
-            "4889E5 " +                               // mov rbp, rsp   (rbp is callee-saved)
-            "4883E4F0 " +                             // and rsp, -16
-            "4883EC20 " +                             // sub rsp, 32    (shadow space)
-            "48B8");                                  // mov rax, imm64
+            "FC " +                                       // cld
+            "50 51 52 53 55 56 57 " +                     // push rax rcx rdx rbx rbp rsi rdi
+            "4150 4151 4152 4153 4154 4155 4156 4157 " +  // push r8..r15
+            "4889E1 " +                                   // mov rcx, rsp        (arg: InterruptFrame*)
+            "4881EC00020000 " +                           // sub rsp, 512
+            "4883E4F0 " +                                 // and rsp, -16
+            "0FAE0424 " +                                 // fxsave [rsp]
+            "4883EC20 " +                                 // sub rsp, 32         (shadow space)
+            "48B8");                                      // mov rax, imm64
         *(ulong*)q = (ulong)handler;
         q += 8;
         Put(q,
-            "FFD0 " +                                 // call rax
-            "4889EC " +                               // mov rsp, rbp
-            "415F 415E 415D 415C 415B 415A 4159 4158 " + // pop r15..r8
-            "5F 5E 5D 5B 5A 59 58 " +                 // pop rdi rsi rbp rbx rdx rcx rax
-            "4883C410 " +                             // add rsp, 16 (vector + error code)
-            "48CF");                                  // iretq
+            "FFD0 " +                                     // call rax            (rax = frame to resume)
+            "488DA000FEFFFF " +                           // lea rsp, [rax-512]
+            "4883E4F0 " +                                 // and rsp, -16
+            "0FAE0C24 " +                                 // fxrstor [rsp]
+            "4889C4 " +                                   // mov rsp, rax
+            "415F 415E 415D 415C 415B 415A 4159 4158 " +  // pop r15..r8
+            "5F 5E 5D 5B 5A 59 58 " +                     // pop rdi rsi rbp rbx rdx rcx rax
+            "4883C410 " +                                 // add rsp, 16 (vector + error code)
+            "48CF");                                      // iretq
 
         gdtPage = Pmm.AllocPage();
         idtPage = Pmm.AllocPage();
@@ -201,7 +217,7 @@ static unsafe class Cpu
         ((delegate* unmanaged<void*, ushort, ushort, void>)Fn(0x00))(gd, 0x08, 0x10);
 
         // IDT
-        for (int v = 0; v < 48; v++)
+        for (int v = 0; v < 49; v++)
             SetGate(v, (ulong)(code + 0x100 + v * 16));
         byte* idt = (byte*)gdtPage + 48;
         *(ushort*)idt = 4095;
@@ -235,27 +251,41 @@ static unsafe class Cpu
 
     // ------------------------------------------------------------ interrupt dispatch
 
-    // Called from the common stub. Keep IRQ paths tiny: no printing, no allocation.
-    static void Dispatch(InterruptFrame* f)
+    // Called from the common stub. Returns the frame to resume. Interrupt context: no Heap/Pmm/
+    // Paging, no mutexes, no printing (except panic). All thread switches happen at the end, after EOI.
+    static ulong Dispatch(InterruptFrame* f)
     {
+        IrqDepth++;
         ulong v = f->Vector;
-        if (v < 32) { Exception(f); return; }
 
-        if (Apic.Active)
+        if (v < 32)
         {
-            if (v == 47) return;                      // LAPIC spurious: no EOI
-            if (v == 34) Ticks++;                     // LAPIC timer, 100 Hz
-            else if (v == 33) Keyboard.OnIrq();
-            Apic.Eoi();
-            return;
+            Exception(f);                               // fatal ones never return
+            IrqDepth--;
+            return (ulong)f;
         }
 
-        if (v == 39) return;                          // spurious IRQ7: no EOI
-        if (v == 32) Ticks++;
-        else if (v == 33) Keyboard.OnIrq();
+        bool tick = false;
+        if (v == 48) tick = true;                       // Sched.Yield(): software interrupt, no EOI
+        else if (Apic.Active)
+        {
+            if (v == 47) { IrqDepth--; return (ulong)f; }          // LAPIC spurious: no EOI
+            if (v == 34) { Ticks++; tick = true; }
+            else if (v == 33) Keyboard.OnIrq();
+            Apic.Eoi();
+        }
+        else
+        {
+            if (v == 39) { IrqDepth--; return (ulong)f; }          // spurious IRQ7: no EOI
+            if (v == 32) { Ticks++; tick = true; }
+            else if (v == 33) Keyboard.OnIrq();
+            if (v >= 40) Out(0xA0, 0x20);                           // slave EOI
+            Out(0x20, 0x20);                                        // master EOI
+        }
 
-        if (v >= 40) Out(0xA0, 0x20);                 // slave EOI
-        Out(0x20, 0x20);                              // master EOI
+        IrqDepth--;
+        if (Sched.Ready && (tick || Sched.NeedResched)) return Sched.Schedule(f);
+        return (ulong)f;
     }
 
     static string ExcName(ulong v)
