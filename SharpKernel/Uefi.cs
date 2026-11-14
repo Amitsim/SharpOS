@@ -46,6 +46,9 @@ static class EfiGuids
 
     public static EfiGuid Acpi10() =>
         new EfiGuid(0xEB9D2D30, 0x2D88, 0x11D3, 0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D);
+
+    public static EfiGuid LoadedImage() =>
+        new EfiGuid(0x5B1B31A1, 0x9562, 0x11D2, 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B);
 }
 
 static class EfiStatus
@@ -170,6 +173,28 @@ unsafe struct EfiSimpleTextOutput
     public EfiSimpleTextOutputMode* Mode;
 }
 
+// ---------------------------------------------------------------- protocols
+static class EfiLocateSearchType
+{
+    public const uint AllHandles = 0;
+    public const uint ByRegisterNotify = 1;
+    public const uint ByProtocol = 2;
+}
+
+unsafe struct EfiLoadedImage
+{
+    public uint Revision;          // 0 (+4 padding)
+    public void* ParentHandle;     // 8
+    public void* SystemTable;      // 16
+    public void* DeviceHandle;     // 24
+    public void* FilePath;         // 32
+    public void* Reserved;         // 40
+    public uint LoadOptionsSize;   // 48 (+4 padding)
+    public void* LoadOptions;      // 56
+    public void* ImageBase;        // 64
+    public ulong ImageSize;        // 72
+}
+
 // ---------------------------------------------------------------- boot services
 
 unsafe struct EfiBootServices
@@ -239,9 +264,13 @@ unsafe struct EfiBootServices
 
     // Library
     public void* ProtocolsPerHandle;
-    public void* LocateHandleBuffer;
+
+    // LocateHandleBuffer(uint searchType, EfiGuid* protocol, void* searchKey, UINTN* noHandles, void*** buffer)
+    public delegate* unmanaged<uint, EfiGuid*, void*, ulong*, void***, ulong> LocateHandleBuffer;
+    
     // LocateProtocol(EfiGuid* protocol, void* registration, void** interface)
     public delegate* unmanaged<EfiGuid*, void*, void**, ulong> LocateProtocol;
+
     public void* InstallMultipleProtocolInterfaces;
     public void* UninstallMultipleProtocolInterfaces;
 

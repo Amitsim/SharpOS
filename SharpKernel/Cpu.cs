@@ -25,6 +25,8 @@ static unsafe class Cpu
 
     static void* Fn(int off) => code + off;
 
+    public static bool TimerDead;
+ 
     // ------------------------------------------------------------ wrappers
 
     public static void Cli() => ((delegate* unmanaged<void>)Fn(0x50))();
@@ -36,6 +38,19 @@ static unsafe class Cpu
     public static ulong Cr2() => ((delegate* unmanaged<ulong>)Fn(0x80))();
     public static ulong Cr3() => ((delegate* unmanaged<ulong>)Fn(0x88))();
     public static void WriteCr3(ulong v) => ((delegate* unmanaged<ulong, void>)Fn(0x90))(v);
+    public static void Pause() => ((delegate* unmanaged<void>)Fn(0x98))();
+    public static ulong Rdtsc() => ((delegate* unmanaged<ulong>)Fn(0xA0))();
+
+    // True if the PIT interrupt arrives within roughly half a second. Needs Sti().
+    // Never uses Hlt, so a dead timer can't hang the machine.
+    public static bool CheckTimer()
+    {
+        ulong t0 = Ticks;
+        ulong s = Rdtsc();
+        while (Ticks == t0)
+            if (Rdtsc() - s > 1500000000UL) { TimerDead = true; return false; }
+        return true;
+    }
 
     // ------------------------------------------------------------ emit helpers
 
@@ -91,6 +106,8 @@ static unsafe class Cpu
         Put(p + 0x80, "0F20D0 C3");          // mov rax, cr2
         Put(p + 0x88, "0F20D8 C3");          // mov rax, cr3
         Put(p + 0x90, "0F22D9 C3");          // mov cr3, rcx
+        Put(p + 0x98, "F390 C3");                    // pause
+        Put(p + 0xA0, "0F31 48C1E220 4809D0 C3");    // rdtsc; shl rdx,32; or rax,rdx
 
         // 48 entry stubs, 16 bytes each: [push 0 | nop nop] ; push vec ; jmp common
         byte* common = p + 0x400;

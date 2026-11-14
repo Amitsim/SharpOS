@@ -106,6 +106,7 @@ static unsafe class Shell
             Efi.Print("  pmm       page allocator stats\n");
             Efi.Print("  pmmtest   allocator self-test\n");
             Efi.Print("  gop       framebuffer info\n");
+            Efi.Print("  scan      raw scancodes (polling mode only)\n");
             Efi.Print("  reboot    cold reset\n");
             Efi.Print("  shutdown  power off\n");
         }
@@ -123,6 +124,7 @@ static unsafe class Shell
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
         }
+        else if (Eq(cmd, n, "scan")) { Scan(); }
         else
         {
             Efi.Print("  unknown command (try 'help')\n");
@@ -304,5 +306,20 @@ static unsafe class Shell
         ulong after = Pmm.FreeFrames;
         Efi.Print("  free before/after: "); Efi.PrintDec((uint)before); Efi.Print(" / ");
         Efi.PrintDec((uint)after); Efi.Print(after == before ? "  (PASS)\n" : "  (LEAK!)\n");
+    }
+
+    // Raw scancodes straight from the i8042, Esc (0x01) to quit. Polling mode only.
+    static void Scan()
+    {
+        if (!Efi.Exited || Keyboard.IrqMode) { Efi.Print("  (needs polling mode after exit)\n"); return; }
+        Efi.Print("  raw scancodes, Esc to quit\n");
+        while (true)
+        {
+            byte st = Cpu.In(0x64);
+            if ((st & 1) == 0) { Cpu.Pause(); continue; }
+            byte b = Cpu.In(0x60);
+            Efi.Print("  "); Efi.PrintHex(b); Efi.Print((st & 0x20) != 0 ? "  (aux)\n" : "\n");
+            if (b == 0x01) return;
+        }
     }
 }

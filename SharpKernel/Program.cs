@@ -90,8 +90,15 @@ static unsafe class Efi
             while (true)
             {
                 int c = Keyboard.TryRead();
-                if (c >= 0) { key.UnicodeChar = (char)c; return key; }
-                Cpu.Hlt();                  // sleeps until the next interrupt (100 Hz timer at worst)
+                if (c >= 0) {
+                    key.UnicodeChar = (char)c;
+                    return key;
+                }
+
+                if (Keyboard.IrqMode && !Cpu.TimerDead)
+                    Cpu.Hlt();
+                else 
+                    Cpu.Pause();
             }
         }
 
@@ -101,7 +108,8 @@ static unsafe class Efi
         {
             ST->BootServices->WaitForEvent(1, &ev, &idx);
             ulong st = ST->ConIn->ReadKeyStroke(ST->ConIn, &key);
-            if (!EfiStatus.IsError(st)) return key;
+            if (!EfiStatus.IsError(st)) 
+                return key;
         }
     }
 
@@ -172,16 +180,28 @@ unsafe class Program
         Cpu.Install();
         Efi.Print("GDT + IDT + PIC + PIT installed\n");
 
+        Keyboard.InitHw();
+        Efi.Print("i8042: ctrl="); Efi.Print(Keyboard.Present ? "yes" : "NO");
+        Efi.Print(" reset="); Efi.Print(Keyboard.ResetOk ? "ok" : "fail");
+        Efi.Print(" translated="); Efi.Print(Keyboard.Translated ? "yes" : "NO");
+        Efi.Print("\n");
+
         Cpu.Sti();
         Cpu.Int3();                                   // expect "#BP at 0x..." and execution continues
 
-        ulong t0 = Cpu.Ticks;
-        while (Cpu.Ticks - t0 < 100) Cpu.Hlt();       // ~1 second
-        Efi.Print("timer ok, ticks = "); Efi.PrintDec((uint)Cpu.Ticks); Efi.Print("\n");
+        if (Cpu.CheckTimer())
+        {
+            ulong t0 = Cpu.Ticks;
+            while (Cpu.Ticks - t0 < 100) Cpu.Hlt();   // ~1 second
+            Efi.Print("timer ok, ticks = "); Efi.PrintDec((uint)Cpu.Ticks); Efi.Print("\n");
+        }
+        else
+        {
+            Efi.Print("WARNING: PIT IRQ0 never arrived (PIC not wired to CPU) - APIC needed\n");
+        }
 
         if (!Paging.Init()) { Efi.Print("paging FAILED\n"); Efi.Halt(); }
         Efi.Print("own page tables, cr3 = "); Efi.PrintHex(Cpu.Cr3()); Efi.Print("\n");
-
         Shell.Run();    // keyboard now works through IRQ1
     }
 }

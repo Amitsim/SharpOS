@@ -19,6 +19,7 @@ static unsafe class Boot
     public static bool Exit()
     {
         EfiBootServices* bs = Efi.ST->BootServices;
+        void* image = FindImageHandle();
 
         ulong size = 0, key = 0, ds = 0;
         uint ver = 0;
@@ -39,8 +40,8 @@ static unsafe class Boot
                 return false;
 
             // The image handle is only used to notify exit-boot-services events; EDK2/OVMF
-            // does not validate it. Pass the real one if you can get it from zerolib.
-            if (!EfiStatus.IsError(bs->ExitBootServices(null, key)))
+            // does not validate it.
+            if (!EfiStatus.IsError(bs->ExitBootServices(image, key)))
             {
                 Efi.Exited = true;       // from here on Efi.Write must not touch ConOut
                 Map = map;
@@ -80,5 +81,31 @@ static unsafe class Boot
             Pmm.Free(start, pages);
         }
         return Pmm.FreeFrames - before;
+    }
+
+    /// <summary>
+    /// Finds the UEFI image handle for this running image. This is used to call ExitBootServices.
+    /// </summary>
+    /// <returns></returns>
+    static void* FindImageHandle()
+    {
+        EfiBootServices* bs = Efi.ST->BootServices;
+        EfiGuid g = EfiGuids.LoadedImage();
+        ulong n = 0;
+        void** handles = null;
+        if (EfiStatus.IsError(bs->LocateHandleBuffer(EfiLocateSearchType.ByProtocol, &g, null, &n, &handles)))
+            return null;
+
+        ulong me = (ulong)(void*)(delegate*<bool>)&Exit;
+        void* found = null;
+        for (ulong i = 0; i < n && found == null; i++)
+        {
+            EfiLoadedImage* li = null;
+            if (EfiStatus.IsError(bs->HandleProtocol(handles[i], &g, (void**)&li)) || li == null) continue;
+            ulong b = (ulong)li->ImageBase;
+            if (me >= b && me < b + li->ImageSize) found = handles[i];
+        }
+        bs->FreePool(handles);
+        return found;
     }
 }
