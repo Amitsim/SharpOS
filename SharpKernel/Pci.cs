@@ -201,8 +201,8 @@ static unsafe class Pci
             Efi.Print("    dbg  : exited="); Efi.Print(Efi.Exited ? "yes" : "NO");
             Efi.Print(" pml4="); Efi.PrintHex(Paging.Pml4); Efi.Print("\n");
 
-            int rc = Efi.Exited ? Paging.MapMmio(bar, 0x10000) : 99;
-            if (rc == 0)
+            PageResult rc = Efi.Exited ? Paging.MapMmio(bar, 0x10000) : PageResult.NotReady;
+            if (rc == PageResult.Ok)
             {
                 byte* x = (byte*)bar;
                 uint cap0 = *(uint*)x;

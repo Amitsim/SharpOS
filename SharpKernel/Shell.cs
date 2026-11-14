@@ -541,7 +541,7 @@ static unsafe class Shell
         Pmm.Zero(p, 1);
 
         // 1) one frame, two non-identity addresses
-        bool ok1 = Paging.Map(A, p, Paging.Ram) == 0 && Paging.Map(B, p, Paging.Ram) == 0;
+        bool ok1 = Paging.Map(A, p, PageFlags.Ram) == PageResult.Ok && Paging.Map(B, p, PageFlags.Ram) == PageResult.Ok;
         if (ok1)
         {
             *(ulong*)A = 0x1122334455667788UL;
@@ -553,15 +553,15 @@ static unsafe class Shell
         Efi.Print("  translate       : "); Efi.Print(ok2 ? "OK\n" : "FAIL\n");
 
         // 2) unmap one alias, the other must survive
-        bool ok3 = Paging.Unmap(A) == 0 && !Paging.IsMapped(A) && *(ulong*)B == 0x1122334455667788UL;
-        bool ok4 = Paging.Unmap(B) == 0 && !Paging.IsMapped(B);
+        bool ok3 = Paging.Unmap(A) == PageResult.Ok && !Paging.IsMapped(A) && *(ulong*)B == 0x1122334455667788UL;
+        bool ok4 = Paging.Unmap(B) == PageResult.Ok && !Paging.IsMapped(B);
         Efi.Print("  unmap           : "); Efi.Print(ok3 && ok4 ? "OK\n" : "FAIL\n");
 
         // 3) punch a hole in the identity map (forces a 2 MiB split if there still is one), then restore it
         ulong splits = Paging.Splits;
-        bool ok5 = Paging.Unmap(p) == 0 && !Paging.IsMapped(p)
-                && Paging.IsMapped(p + 4096) && Paging.IsMapped(p - 4096);
-        bool ok6 = Paging.Map(p, p, Paging.Ram) == 0 && Paging.IsMapped(p);
+        bool ok5 = Paging.Unmap(p) == PageResult.Ok && !Paging.IsMapped(p)
+          && Paging.IsMapped(p + 4096) && Paging.IsMapped(p - 4096);
+        bool ok6 = Paging.Map(p, p, PageFlags.Ram) == PageResult.Ok && Paging.IsMapped(p);
         *(ulong*)p = 42;                                // must not fault
         Efi.Print("  identity hole   : "); Efi.Print(ok5 && ok6 ? "OK" : "FAIL");
         Efi.Print(Paging.Splits != splits ? " (split a 2 MiB page)\n" : " (already 4 KiB)\n");

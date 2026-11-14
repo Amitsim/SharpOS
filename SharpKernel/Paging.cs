@@ -8,6 +8,18 @@
 //
 // Not multi-CPU safe, and Map/Unmap allocate (Pmm), so never call them from an IRQ handler.
 
+enum PageResult { Ok, NotReady, OutOfRange, OutOfPages, Misaligned }
+
+enum PageFlags : ulong
+{
+    None = 0,
+    Write = 0x02,
+    Pwt = 0x08,
+    Pcd = 0x10,
+    Ram = Write,                    // write-back
+    Mmio = Write | Pwt | Pcd,       // uncached
+}
+
 static unsafe class Paging
 {
     public static ulong Pml4;
@@ -184,46 +196,36 @@ static unsafe class Paging
         return Translate(virt, &p, &f);
     }
 
-    // Maps one 4 KiB page: virt -> phys. Replaces whatever was there.
-    // 0 = ok, 1 = not ready, 2 = out of range, 3 = out of pages, 4 = not page aligned
-    public static int Map(ulong virt, ulong phys, ulong flags)
+    // Maps one 4 KiB page. phys must be page-aligned. Returns false if out of pages or not ready.
+    public static PageResult Map(ulong virt, ulong phys, PageFlags flags)
     {
-        if (Pml4 == 0) return 1;
-        if (((virt | phys) & 0xFFF) != 0) return 4;
-        if (virt >= (1UL << 47) || phys >= (1UL << 52)) return 2;
+        if (Pml4 == 0) return PageResult.NotReady;
+        if (((virt | phys) & 0xFFF) != 0) return PageResult.Misaligned;
+        if (virt >= (1UL << 47) || phys >= (1UL << 52)) return PageResult.OutOfRange;
 
         ulong* pt = Pt(virt);
-        if (pt == null) return 3;
-        pt[(virt >> 12) & 511] = phys | (flags & (Write | Pwt | Pcd)) | 1;
+        if (pt == null) return PageResult.OutOfPages;
+        pt[(virt >> 12) & 511] = phys | ((ulong)flags & 0x1A) | 1;
         Cpu.Invlpg(virt);
-        return 0;
+        return PageResult.Ok;
     }
 
-    // Unmaps one 4 KiB page (splitting a 2 MiB page if needed). The frame is NOT freed.
-    // 0 = ok, 1 = not mapped / not ready, 3 = out of pages
-    public static int Unmap(ulong virt)
+    // Unmaps one 4 KiB page. The frame is NOT freed. NotReady also covers "was not mapped".
+    public static PageResult Unmap(ulong virt)
     {
-        if (!IsMapped(virt)) return 1;
+        if (!IsMapped(virt)) return PageResult.NotReady;
         ulong* pt = Pt(virt);
-        if (pt == null) return 3;
+        if (pt == null) return PageResult.OutOfPages;
         pt[(virt >> 12) & 511] = 0;
         Cpu.Invlpg(virt);
-        return 0;
+        return PageResult.Ok;
     }
 
-    static bool AlreadyMmio(ulong a)
+    // Unmaps a range of 4 KiB pages. The frames are NOT freed. Returns the first error.
+    public static PageResult MapMmio(ulong phys, ulong size)
     {
-        ulong p = 0, f = 0;
-        return Translate(a, &p, &f) && (p & ~0xFFFUL) == a && (f & 0x18) == 0x18;
-    }
-
-    // Identity-maps [phys, phys+size) as uncached. Whole free 2 MiB chunks get one large page,
-    // everything else is done per 4 KiB page, so neighbouring mappings (stack guard, RAM) survive.
-    // 0 = ok, 1 = not ready, 2 = out of range, 3 = out of pages
-    public static int MapMmio(ulong phys, ulong size)
-    {
-        if (Pml4 == 0) return 1;
-        if (size == 0 || phys + size > (1UL << 47)) return 2;
+        if (Pml4 == 0) return PageResult.NotReady;
+        if (size == 0 || phys + size > (1UL << 47)) return PageResult.OutOfRange;
 
         ulong a = phys & ~0xFFFUL;
         ulong end = (phys + size + 0xFFF) & ~0xFFFUL;
@@ -233,21 +235,27 @@ static unsafe class Paging
             if ((a & 0x1FFFFF) == 0 && a + 0x200000 <= end)
             {
                 ulong* pde = Pde(a, true);
-                if (pde == null) return 3;
+                if (pde == null) return PageResult.OutOfPages;
                 ulong e = *pde;
                 if ((e & 1) == 0) { *pde = a | 0x83 | 0x18; a += 0x200000; continue; }
-                if ((e & Large) != 0 && (e & 0x18) == 0x18) { a += 0x200000; continue; }   // already uncached
+                if ((e & Large) != 0 && (e & 0x18) == 0x18) { a += 0x200000; continue; }
             }
 
             if (!AlreadyMmio(a))
             {
-                int rc = Map(a, a, Mmio);
-                if (rc != 0) return rc;
+                PageResult rc = Map(a, a, PageFlags.Mmio);
+                if (rc != PageResult.Ok) return rc;
             }
             a += 4096;
         }
-        Cpu.WriteCr3(Pml4);                                 // flush everything (large pages changed)
-        return 0;
+        Cpu.WriteCr3(Pml4);
+        return PageResult.Ok;
+    }
+
+    static bool AlreadyMmio(ulong a)
+    {
+        ulong p = 0, f = 0;
+        return Translate(a, &p, &f) && (p & ~0xFFFUL) == a && (f & 0x18) == 0x18;
     }
 
     // Counts what is mapped: 2 MiB pages, 4 KiB page tables, and present 4 KiB pages in them.

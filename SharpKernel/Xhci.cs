@@ -108,8 +108,7 @@ static unsafe class Xhci
         if (Bar == 0) { Err = 4; return false; }
         if (BarSize < 0x1000 || BarSize > 0x4000000) { Err = 5; return false; }
 
-        int rc = Paging.MapMmio(Bar, BarSize);
-        if (rc != 0) { Err = 6; return false; }
+        if (Paging.MapMmio(Bar, BarSize) != PageResult.Ok) { Err = 6; return false; }
 
         // ---- capability registers ----
         Cap = (byte*)Bar;
