@@ -164,6 +164,13 @@ unsafe class Program
         if (!Heap.Init(4096)) { Efi.Print("heap init FAILED\n"); Shell.Run(); }   // 16 MiB
         Efi.Print("heap: "); Efi.PrintDec((uint)(Heap.Total / 1024)); Efi.Print(" KiB\n");
 
+        if (Acpi.Init())
+        {
+            Efi.Print("acpi: rev "); Efi.PrintDec(Acpi.Revision);
+            Efi.Print(", "); Efi.PrintDec(Acpi.TableCount); Efi.Print(" tables\n");
+        }
+        else Efi.Print("acpi: not found\n");
+
         // ---- last chance to use the shell / keyboard ----
         Efi.Print("\nPress any key to ExitBootServices (Esc = shell instead)...\n");
         EfiInputKey k = Efi.WaitKey();

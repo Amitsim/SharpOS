@@ -111,6 +111,8 @@ static unsafe class Shell
             Efi.Print("  shutdown  power off\n");
             Efi.Print("  heap      heap stats\n");
             Efi.Print("  heaptest  heap self-test\n");
+            Efi.Print("  acpi      ACPI table summary\n");
+            Efi.Print("  madt      CPUs, IOAPICs, IRQ overrides\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -120,6 +122,8 @@ static unsafe class Shell
         else if (Eq(cmd, n, "gop")) { Gop(); }
         else if (Eq(cmd, n, "heap")) { HeapStats(); }
         else if (Eq(cmd, n, "heaptest")) { HeapTest(); }
+        else if (Eq(cmd, n, "acpi")) { Acpi.Dump(); }
+        else if (Eq(cmd, n, "madt")) { Acpi.DumpMadt(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
