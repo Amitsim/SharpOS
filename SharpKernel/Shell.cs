@@ -116,6 +116,7 @@ static unsafe class Shell
             Efi.Print("  apic      APIC / timer status\n");
             Efi.Print("  pci       list PCI devices\n");
             Efi.Print("  pciusb    USB controllers: BAR, caps, IRQ\n");
+            Efi.Print("  xhci      init + reset the xHCI controller\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -130,6 +131,7 @@ static unsafe class Shell
         else if (Eq(cmd, n, "apic")) { ApicInfo(); }
         else if (Eq(cmd, n, "pci")) { Pci.Dump(); }
         else if (Eq(cmd, n, "pciusb")) { Pci.DumpUsb(); }
+        else if (Eq(cmd, n, "xhci")) { XhciCmd(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -440,5 +442,26 @@ static unsafe class Shell
         Efi.Print("  tsc     : "); Efi.PrintDec((uint)(Apic.TscKhz / 1000)); Efi.Print(" MHz\n");
         Efi.Print("  kbd irq : "); Efi.Print(Apic.KbdIrq ? "via IOAPIC, on\n" : "off (polling)\n");
         Efi.Print("  ticks   : "); Efi.PrintDec((uint)Cpu.Ticks); Efi.Print("\n");
+    }
+
+    static void XhciCmd()
+    {
+        if (!Efi.Exited) { Efi.Print("  (boot normally, not via Esc: needs our page tables)\n"); return; }
+
+        Pci.Scan();
+        if (!Pci.XhciFound) { Efi.Print("  no xHCI controller\n"); return; }
+
+        if (!Xhci.Ready && !Xhci.Init(Pci.XhciBus, Pci.XhciDev, Pci.XhciFn))
+        {
+            Efi.Print("  init failed: "); Efi.Print(Xhci.Error); Efi.Print("\n");
+            return;
+        }
+
+        Xhci.DumpCaps();
+
+        if (Xhci.Reset()) Efi.Print("  reset ok\n");
+        else { Efi.Print("  reset FAILED: "); Efi.Print(Xhci.Error); Efi.Print("\n"); }
+
+        Xhci.DumpOp();
     }
 }

@@ -12,6 +12,9 @@ static unsafe class Pci
 
     static uint lines;
 
+    public static bool XhciFound;
+    public static uint XhciBus, XhciDev, XhciFn;
+
     public static void Init()
     {
         UseEcam = Acpi.Ready && Acpi.Mcfg != null && Acpi.McfgCount > 0;
@@ -241,7 +244,7 @@ static unsafe class Pci
 
     static void Walk(int mode, bool pause)
     {
-        Functions = 0; UsbCount = 0; XhciCount = 0; lines = 0;
+        Functions = 0; UsbCount = 0; XhciCount = 0; lines = 0; XhciFound = false;
 
         for (uint bus = 0; bus < 256; bus++)
         {
@@ -263,7 +266,15 @@ static unsafe class Pci
                     bool usb = cls == 0x0C && sub == 0x03;
 
                     Functions++;
-                    if (usb) { UsbCount++; if (pif == 0x30) XhciCount++; }
+                    if (usb)
+                    {
+                        UsbCount++;
+                        if (pif == 0x30)
+                        {
+                            XhciCount++;
+                            if (!XhciFound) { XhciFound = true; XhciBus = bus; XhciDev = dev; XhciFn = fn; }
+                        }
+                    }
                     if (mode == 2) continue;
                     if (mode == 1 && !usb) continue;
 
