@@ -5,6 +5,7 @@
 static unsafe class Paging
 {
     public static ulong Pml4;
+    static ulong pdpt;
 
     static bool IsRam(ulong addr)
     {
@@ -45,7 +46,7 @@ static unsafe class Paging
         if (gib > 512) gib = 512;
 
         Pml4 = NewTable();
-        ulong pdpt = NewTable();
+        pdpt = NewTable();
         if (Pml4 == 0 || pdpt == 0) return false;
         ((ulong*)Pml4)[0] = pdpt | 3;                       // present | writable
 
@@ -67,5 +68,44 @@ static unsafe class Paging
 
         Cpu.WriteCr3(Pml4);
         return true;
+    }
+
+    // Identity-maps [phys, phys+size) as uncached 2 MiB pages. Only valid after Init().
+    // 0 = ok, 1 = not ready, 2 = out of range, 3 = out of pages
+    public static int MapMmio(ulong phys, ulong size)
+    {
+        if (Pml4 == 0) return 1;
+        if (phys + size > (1UL << 47)) return 2;          // stay in the canonical lower half
+
+        const ulong Mask = 0x000FFFFFFFFFF000UL;
+        ulong* pml = (ulong*)Pml4;
+
+        ulong first = phys & ~0x1FFFFFUL;
+        ulong end = (phys + size + 0x1FFFFF) & ~0x1FFFFFUL;
+
+        for (ulong a = first; a < end; a += 0x200000)
+        {
+            ulong i4 = (a >> 39) & 511;
+            if (pml[i4] == 0)
+            {
+                ulong t = NewTable();
+                if (t == 0) return 3;
+                pml[i4] = t | 3;
+            }
+            ulong* pdp = (ulong*)(pml[i4] & Mask);
+
+            ulong i3 = (a >> 30) & 511;
+            if (pdp[i3] == 0)
+            {
+                ulong t = NewTable();
+                if (t == 0) return 3;
+                pdp[i3] = t | 3;
+            }
+            ulong* pdt = (ulong*)(pdp[i3] & Mask);
+
+            pdt[(a >> 21) & 511] = a | 0x83 | 0x18;       // present | writable | 2 MiB | PCD | PWT
+        }
+        Cpu.WriteCr3(Pml4);                               // flush the TLB
+        return 0;
     }
 }

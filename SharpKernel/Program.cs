@@ -171,6 +171,11 @@ unsafe class Program
         }
         else Efi.Print("acpi: not found\n");
 
+        Pci.Init();
+        Efi.Print("pci: "); Efi.Print(Pci.UseEcam ? "ECAM" : "legacy");
+        Efi.Print(", "); Efi.PrintDec(Pci.Scan()); Efi.Print(" functions, ");
+        Efi.PrintDec(Pci.XhciCount); Efi.Print(" xHCI\n");
+
         // ---- last chance to use the shell / keyboard ----
         Efi.Print("\nPress any key to ExitBootServices (Esc = shell instead)...\n");
         EfiInputKey k = Efi.WaitKey();

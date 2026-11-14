@@ -114,6 +114,8 @@ static unsafe class Shell
             Efi.Print("  acpi      ACPI table summary\n");
             Efi.Print("  madt      CPUs, IOAPICs, IRQ overrides\n");
             Efi.Print("  apic      APIC / timer status\n");
+            Efi.Print("  pci       list PCI devices\n");
+            Efi.Print("  pciusb    USB controllers: BAR, caps, IRQ\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -126,6 +128,8 @@ static unsafe class Shell
         else if (Eq(cmd, n, "acpi")) { Acpi.Dump(); }
         else if (Eq(cmd, n, "madt")) { Acpi.DumpMadt(); }
         else if (Eq(cmd, n, "apic")) { ApicInfo(); }
+        else if (Eq(cmd, n, "pci")) { Pci.Dump(); }
+        else if (Eq(cmd, n, "pciusb")) { Pci.DumpUsb(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
