@@ -46,6 +46,10 @@ static unsafe class Cpu
     public static uint In32(ushort port) => ((delegate* unmanaged<uint, uint>)Fn(0xD0))(port);
     public static void Out32(ushort port, uint v) => ((delegate* unmanaged<uint, uint, void>)Fn(0xE0))(port, v);
 
+    // Switches RSP to `top` (16-aligned) and calls fn. Never returns.
+    public static void CallOnStack(ulong top, void* fn) =>
+        ((delegate* unmanaged<ulong, void*, void>)Fn(0xF0))(top, fn);
+
     // True if the PIT interrupt arrives within roughly half a second. Needs Sti().
     // Never uses Hlt, so a dead timer can't hang the machine.
     public static bool CheckTimer()
@@ -117,6 +121,7 @@ static unsafe class Cpu
         Put(p + 0xC0, "4889D0 48C1EA20 0F30 C3");     // wrmsr(ecx = msr, rdx = value): mov rax,rdx; shr rdx,32; wrmsr
         Put(p + 0xD0, "89CA ED C3");                  // in32(port = ecx): mov edx,ecx; in eax,dx
         Put(p + 0xE0, "89D0 89CA EF C3");     // out32(port = ecx, value = edx): mov eax,edx; mov edx,ecx; out dx,eax
+        Put(p + 0xF0, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD");  // mov rsp,rcx; xor ebp; sub rsp,32; call rdx; hlt; jmp
 
         // 48 entry stubs, 16 bytes each: [push 0 | nop nop] ; push vec ; jmp common
         byte* common = p + 0x400;

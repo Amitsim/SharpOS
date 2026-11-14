@@ -191,7 +191,7 @@ unsafe class Program
         // ================= boot services are gone from here =================
         // No ConOut, ConIn, AllocatePool, WaitForEvent, Stall. Only Gfx, Pmm, ResetSystem.
 
-        ulong claimed = Boot.ClaimMemory();
+        Boot.ClaimMemory();                  // Conventional memory only; BootServices* is reclaimed later
         Cpu.Install();
         Efi.Print("GDT + IDT + PIC + PIT installed\n");
 
@@ -218,6 +218,20 @@ unsafe class Program
         if (!Paging.Init()) { Efi.Print("paging FAILED\n"); Efi.Halt(); }
         Efi.Print("own page tables, cr3 = "); Efi.PrintHex(Cpu.Cr3()); Efi.Print("\n");
 
+        // ---- our own kernel stack, with an unmapped guard page below it ----
+        if (!KStack.Setup()) { Efi.Print("kernel stack FAILED\n"); Efi.Halt(); }
+        Efi.Print("kernel stack: "); Efi.PrintHex(KStack.Base); Efi.Print(" - ");
+        Efi.PrintHex(KStack.Top); Efi.Print(" (guard page unmapped)\n");
+
+        // Switch RSP and continue in Kernel(). Never returns; the firmware stack is abandoned.
+        Cpu.CallOnStack(KStack.Top, (void*)(delegate*<void>)&Kernel);
+    }
+
+    static void Kernel()
+    {
+        ulong freed = Boot.ReclaimBootServices();
+        Efi.Print("reclaimed "); Efi.PrintDec((uint)(freed / 256)); Efi.Print(" MiB of boot services memory\n");
+
         if (Apic.Init())
         {
             Cpu.TimerDead = false;
@@ -232,8 +246,9 @@ unsafe class Program
         Efi.Print(", FADT 8042 flag ");
         Efi.Print(Acpi.HasBootArch ? ((Acpi.IapcBootArch & 2) != 0 ? "yes" : "NO") : "n/a");
         Efi.Print("\n");
+
         Xhci.AutoStart();
         if (!Xhci.KbdActive) Keyboard.LiveTest(10);      // QEMU has a USB keyboard, so it skips this
-        Shell.Run();
+        Shell.Run();                                     // never returns
     }
 }

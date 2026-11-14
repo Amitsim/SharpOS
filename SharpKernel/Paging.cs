@@ -7,6 +7,8 @@ static unsafe class Paging
     public static ulong Pml4;
     static ulong pdpt;
 
+    const ulong AddrMask = 0x000FFFFFFFFFF000UL; // mask for the address bits in a page table entry
+
     static bool IsRam(ulong addr)
     {
         for (ulong i = 0; i < Boot.MapCount; i++)
@@ -106,6 +108,57 @@ static unsafe class Paging
             pdt[(a >> 21) & 511] = a | 0x83 | 0x18;       // present | writable | 2 MiB | PCD | PWT
         }
         Cpu.WriteCr3(Pml4);                               // flush the TLB
+        return 0;
+    }
+
+    // Returns the page directory entry for addr, or null if not mapped / not ready. Does not split 2 MiB pages.
+    static ulong* PdEntry(ulong addr) 
+    {
+        if (Pml4 == 0) return null;
+        ulong e4 = ((ulong*)Pml4)[(addr >> 39) & 511];
+        if ((e4 & 1) == 0) return null;
+        ulong* pdp = (ulong*)(e4 & AddrMask);
+        ulong e3 = pdp[(addr >> 30) & 511];
+        if ((e3 & 1) == 0 || (e3 & 0x80) != 0) return null;     // we never use 1 GiB pages
+        return (ulong*)(e3 & AddrMask) + ((addr >> 21) & 511);
+    }
+
+    // Page table covering addr; splits the 2 MiB page first if needed (same attributes).
+    static ulong* PtFor(ulong addr)
+    {
+        ulong* pde = PdEntry(addr);
+        if (pde == null || (*pde & 1) == 0) return null;
+        if ((*pde & 0x80) == 0) return (ulong*)(*pde & AddrMask);
+
+        ulong pt = NewTable();
+        if (pt == 0) return null;
+        ulong b = *pde & 0x000FFFFFFFE00000UL;
+        ulong attr = *pde & 0x18;                                // keep PWT/PCD
+        for (ulong i = 0; i < 512; i++)
+            ((ulong*)pt)[i] = (b + i * 4096) | 3 | attr;
+        *pde = pt | 3;                                           // table is complete before it is linked
+        return (ulong*)pt;
+    }
+
+    // 0 = ok, 1 = not mapped / not ready, 2 = out of pages
+    public static int Unmap4K(ulong addr)
+    {
+        ulong* pde = PdEntry(addr);
+        if (pde == null || (*pde & 1) == 0) return 1;
+        ulong* pt = PtFor(addr);
+        if (pt == null) return 2;
+        pt[(addr >> 12) & 511] = 0;
+        Cpu.WriteCr3(Pml4);                                      // flush TLB
+        return 0;
+    }
+
+    // Maps one 4 KiB page of RAM back (write-back, identity). RAM only, not MMIO.
+    public static int Map4K(ulong addr)
+    {
+        ulong* pt = PtFor(addr);
+        if (pt == null) return 1;
+        pt[(addr >> 12) & 511] = (addr & AddrMask) | 3;
+        Cpu.WriteCr3(Pml4);
         return 0;
     }
 }

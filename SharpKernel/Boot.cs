@@ -53,32 +53,40 @@ static unsafe class Boot
         }
         return false;
     }
+    
+    static void FreeRegion(ulong start, ulong pages)
+    {
+        if (start < OneMiB)
+        {
+            ulong end = start + pages * Pmm.PageSize;
+            if (end <= OneMiB) return;
+            pages = (end - OneMiB) / Pmm.PageSize;
+            start = OneMiB;
+        }
+        Pmm.Free(start, pages);
+    }
 
-    // Hands every Conventional region of the final map to the page allocator.
-    // Deliberately NOT freed yet: Loader* (our image, statics, bitmap), BootServices*
-    // (our stack and the firmware's IDT may live there) and AcpiReclaim (until ACPI
-    // has been parsed).
+    // Returns true if addr is in a region that is RAM or will be reclaimed as RAM.
     public static ulong ClaimMemory()
     {
         ulong before = Pmm.FreeFrames;
-
         for (ulong i = 0; i < MapCount; i++)
         {
             EfiMemoryDescriptor* d = (EfiMemoryDescriptor*)((byte*)Map + i * MapDescSize);
-            if (d->Type != EfiMemoryType.Conventional) continue;
+            if (d->Type == EfiMemoryType.Conventional) FreeRegion(d->PhysicalStart, d->NumberOfPages);
+        }
+        return Pmm.FreeFrames - before;
+    }
 
-            ulong start = d->PhysicalStart;
-            ulong pages = d->NumberOfPages;
-
-            // keep the first MiB alone (BIOS data, future AP trampoline)
-            if (start < OneMiB)
-            {
-                ulong end = start + pages * Pmm.PageSize;
-                if (end <= OneMiB) continue;
-                pages = (end - OneMiB) / Pmm.PageSize;
-                start = OneMiB;
-            }
-            Pmm.Free(start, pages);
+    // Only call once RSP is off the firmware stack and our GDT/IDT/page tables are live.
+    public static ulong ReclaimBootServices()
+    {
+        ulong before = Pmm.FreeFrames;
+        for (ulong i = 0; i < MapCount; i++)
+        {
+            EfiMemoryDescriptor* d = (EfiMemoryDescriptor*)((byte*)Map + i * MapDescSize);
+            if (d->Type == EfiMemoryType.BootServicesCode || d->Type == EfiMemoryType.BootServicesData)
+                FreeRegion(d->PhysicalStart, d->NumberOfPages);
         }
         return Pmm.FreeFrames - before;
     }

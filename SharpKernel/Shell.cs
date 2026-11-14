@@ -117,7 +117,8 @@ static unsafe class Shell
             Efi.Print("  pci       list PCI devices\n");
             Efi.Print("  pciusb    USB controllers: BAR, caps, IRQ\n");
             Efi.Print("  xhci      init + reset the xHCI controller\n");
-            Efi.Print("  xhcirun   start xHCI, No-Op command, scan ports (step 6b)\n");
+            Efi.Print("  xhcirun   start xHCI, No-Op command, scan ports\n");
+            Efi.Print("  stack     kernel stack info\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -134,6 +135,7 @@ static unsafe class Shell
         else if (Eq(cmd, n, "pciusb")) { Pci.DumpUsb(); }
         else if (Eq(cmd, n, "xhci")) { XhciCmd(); }
         else if (Eq(cmd, n, "xhcirun")) { XhciRunCmd(); }
+        else if (Eq(cmd, n, "stack")) { StackInfo(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -499,5 +501,16 @@ static unsafe class Shell
         Xhci.ScanPorts();
         Efi.Print("  events skipped/drained: "); Efi.PrintDec(Xhci.Skipped);
         Efi.Print("/"); Efi.PrintDec(Xhci.Drain()); Efi.Print("\n");
+    }
+
+    static void StackInfo()
+    {
+        ulong here = 0;
+        ulong sp = (ulong)&here;
+        Efi.Print("  guard : "); Efi.PrintHex(KStack.Guard); Efi.Print("\n");
+        Efi.Print("  range : "); Efi.PrintHex(KStack.Base); Efi.Print(" - "); Efi.PrintHex(KStack.Top); Efi.Print("\n");
+        Efi.Print("  sp    : "); Efi.PrintHex(sp);
+        Efi.Print(sp >= KStack.Base && sp < KStack.Top ? "  (on kernel stack)\n" : "  (NOT on kernel stack!)\n");
+        Efi.Print("  used  : "); Efi.PrintDec((uint)(KStack.Top - sp)); Efi.Print(" bytes\n");
     }
 }
