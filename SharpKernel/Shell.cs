@@ -109,6 +109,8 @@ static unsafe class Shell
             Efi.Print("  scan      raw scancodes (polling mode only)\n");
             Efi.Print("  reboot    cold reset\n");
             Efi.Print("  shutdown  power off\n");
+            Efi.Print("  heap      heap stats\n");
+            Efi.Print("  heaptest  heap self-test\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -116,6 +118,8 @@ static unsafe class Shell
         else if (Eq(cmd, n, "pmm")) { PmmStats(); }
         else if (Eq(cmd, n, "pmmtest")) { PmmTest(); }
         else if (Eq(cmd, n, "gop")) { Gop(); }
+        else if (Eq(cmd, n, "heap")) { HeapStats(); }
+        else if (Eq(cmd, n, "heaptest")) { HeapTest(); }
         else if (Eq(cmd, n, "reboot"))
         {
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -321,5 +325,99 @@ static unsafe class Shell
             Efi.Print("  "); Efi.PrintHex(b); Efi.Print((st & 0x20) != 0 ? "  (aux)\n" : "\n");
             if (b == 0x01) return;
         }
+    }
+
+    // ------------------------------------------------------------ heap
+
+    static void HeapStats()
+    {
+        Efi.Print("  total   : "); Efi.PrintDec((uint)(Heap.Total / 1024)); Efi.Print(" KiB\n");
+        Efi.Print("  used    : "); Efi.PrintDec((uint)Heap.Used); Efi.Print(" bytes\n");
+        Efi.Print("  largest : "); Efi.PrintDec((uint)Heap.LargestFree()); Efi.Print(" bytes free\n");
+        Efi.Print("  allocs  : "); Efi.PrintDec((uint)Heap.Allocs);
+        Efi.Print("  frees: "); Efi.PrintDec((uint)Heap.Frees);
+        Efi.Print("  bad frees: "); Efi.PrintDec((uint)Heap.BadFrees); Efi.Print("\n");
+        Efi.Print("  walk    : "); Efi.Print(Heap.Check() ? "OK" : "CORRUPT");
+        Efi.Print(" ("); Efi.PrintDec((uint)Heap.Blocks); Efi.Print(" blocks)\n");
+    }
+
+    // Each test block: [0]=next, [1]=size, [2]=id, then a byte pattern. Lists are chained
+    // through the blocks themselves (no arrays).
+    static bool VerifyBlocks(void* head)
+    {
+        bool ok = true;
+        byte* p = (byte*)head;
+        while (p != null)
+        {
+            ulong sz = ((ulong*)p)[1];
+            ulong id = ((ulong*)p)[2];
+            if (Heap.SizeOf(p) < sz) ok = false;
+            for (ulong j = 24; j < sz; j++)
+                if (p[j] != (byte)(id + j)) { ok = false; break; }
+            p = (byte*)((void**)p)[0];
+        }
+        return ok;
+    }
+
+    static void HeapTest()
+    {
+        // 1) many allocations of varied sizes, each filled with a pattern
+        void* head = null;
+        uint n = 0;
+        for (uint i = 0; i < 2000; i++)
+        {
+            ulong sz = 32 + (i * 37) % 600;
+            byte* p = (byte*)Heap.Alloc(sz);
+            if (p == null) break;
+            ((void**)p)[0] = head;
+            ((ulong*)p)[1] = sz;
+            ((ulong*)p)[2] = i;
+            for (ulong j = 24; j < sz; j++) p[j] = (byte)(i + j);
+            head = p;
+            n++;
+        }
+        bool ok = VerifyBlocks(head);
+        Efi.Print("  allocated "); Efi.PrintDec(n); Efi.Print(" blocks, patterns ");
+        Efi.Print(ok ? "OK\n" : "CORRUPT\n");
+
+        // 2) free every other block (fragmentation), keep the rest
+        void* keep = null;
+        byte* c = (byte*)head;
+        while (c != null)
+        {
+            byte* next = (byte*)((void**)c)[0];
+            if ((((ulong*)c)[2] & 1) == 0) Heap.Free(c);
+            else { ((void**)c)[0] = keep; keep = c; }
+            c = next;
+        }
+        bool ok2 = VerifyBlocks(keep) && Heap.Check();
+        Efi.Print("  after freeing half: "); Efi.Print(ok2 ? "OK\n" : "CORRUPT\n");
+
+        // 3) allocate into the holes, realloc grows and preserves data
+        byte* r = (byte*)Heap.Alloc(100);
+        for (int i = 0; i < 100; i++) r[i] = (byte)i;
+        r = (byte*)Heap.Realloc(r, 5000);
+        bool ok3 = r != null;
+        for (int i = 0; ok3 && i < 100; i++) if (r[i] != (byte)i) ok3 = false;
+        Efi.Print("  realloc 100 -> 5000: "); Efi.Print(ok3 ? "OK\n" : "FAIL\n");
+        Heap.Free(r);
+
+        // 4) a 1 MiB block, then free everything
+        void* big = Heap.Alloc(1 << 20);
+        Efi.Print("  1 MiB block: "); Efi.Print(big != null ? "OK\n" : "FAIL\n");
+        Heap.Free(big);
+
+        c = (byte*)keep;
+        while (c != null)
+        {
+            byte* next = (byte*)((void**)c)[0];
+            Heap.Free(c);
+            c = next;
+        }
+
+        // 5) everything freed: one single free block, nothing used, no bad frees
+        bool ok5 = Heap.Check() && Heap.Used == 0 && Heap.Blocks == 1 && Heap.BadFrees == 0;
+        Efi.Print("  all freed: "); Efi.Print(ok5 ? "OK (1 block)\n" : "LEAK/CORRUPT\n");
+        Efi.Print(ok && ok2 && ok3 && ok5 ? "  heaptest PASS\n" : "  heaptest FAIL\n");
     }
 }

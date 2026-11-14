@@ -161,6 +161,9 @@ unsafe class Program
 
         if (!Cpu.Prepare()) { Efi.Print("cpu prepare FAILED\n"); Shell.Run(); }
 
+        if (!Heap.Init(4096)) { Efi.Print("heap init FAILED\n"); Shell.Run(); }   // 16 MiB
+        Efi.Print("heap: "); Efi.PrintDec((uint)(Heap.Total / 1024)); Efi.Print(" KiB\n");
+
         // ---- last chance to use the shell / keyboard ----
         Efi.Print("\nPress any key to ExitBootServices (Esc = shell instead)...\n");
         EfiInputKey k = Efi.WaitKey();
