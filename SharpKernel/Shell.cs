@@ -126,6 +126,11 @@ static unsafe class Shell
             Efi.Print("  pagetest  4 KiB map/unmap self-test\n");
             Efi.Print("  ps        list threads\n");
             Efi.Print("  threadtest  mutex + sleep self-test\n");
+            Efi.Print("  nvme [n]  init + info for NVMe controller\n");
+            Efi.Print("  nvmeread  hexdump LBA: nvmeread <lba>\n");
+            Efi.Print("  parts     list GPT partitions\n");
+            Efi.Print("  fatls     list FAT32 dir: fatls <part#> [path]\n");
+            Efi.Print("  fatcat    print FAT32 file: fatcat <part#> <path>\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -156,6 +161,7 @@ static unsafe class Shell
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
         }
         else if (Eq(cmd, n, "scan")) { Scan(); }
+        else if (NvmeShell.Handle(cmd, n)) { }
         else
         {
             Efi.Print("  unknown command (try 'help')\n");

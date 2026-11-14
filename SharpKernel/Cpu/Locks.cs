@@ -1,4 +1,4 @@
-﻿// Locks.cs - every global lock lives in one page (64 bytes each), allocated early.
+// Locks.cs - every global lock lives in one page (64 bytes each), allocated early.
 
 static unsafe class Locks
 {
@@ -20,4 +20,5 @@ static unsafe class Locks
     public static Mutex* ConsoleMutex() => (Mutex*)(page + 0x0C0);
     public static WaitQueue* KeyboardQueue() => (WaitQueue*)(page + 0x100);
     public static SpinLock* SchedLock() => (SpinLock*)(page + 0x140);
+    public static Mutex* NvmeMutex() => (Mutex*)(page + 0x180);
 }
