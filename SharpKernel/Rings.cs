@@ -1,5 +1,5 @@
 // Rings.cs - Phase 4: per-process SQ/CQ rings, the doorbell, the kernel worker.
-// 4b: maps the read-only info page. 4c: OpChanWait/OpChanWake, parking. 4d: surface ops + OpPresent.
+// maps the read-only info page. 4c: OpChanWait/OpChanWake, parking. 4d: surface ops + OpPresent.
 // Single CPU assumed: the doorbell runs with IF=0, so the worker cannot run between "mark work" and
 // "block the app". SMP (Phase 8) needs a real wake-up protocol here.
 
@@ -13,10 +13,12 @@ static unsafe class Rings
     public const ulong RingVa = SysVa + 0x1000;          // two pages: +0x1000 and +0x2000
     public const ulong InfoVa = SysVa + 0x3000;          // NOT +0x2000: that is the second ring page (SQ)
 
+    // Operation codes (user-visible, in SQEs).
     public const uint OpNop = 0, OpWrite = 1, OpExit = 2, OpYield = 3, OpSleep = 4,
                       OpChanWait = 5, OpChanWake = 6, OpSurfCreate = 7, OpSurfDestroy = 8, OpPresent = 9,
                       OpOpen = 10, OpRead = 11, OpSeek = 12, OpClose = 13, OpReadDir = 14;
 
+    // Error codes
     public const int EInval = -1, EFault = -2, E2Big = -3, EBadObj = -4, ENoMem = -5, ERange = -6, EBusy = -7,
                      ENoVol = -8, EIo = -9, ENoEnt = -10, EType = -11;
 

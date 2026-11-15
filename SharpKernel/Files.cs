@@ -2,7 +2,6 @@
 //
 // A handle is plain data in a per-process table (Proc.Handles, Files.Max entries). It carries its
 // own position, so freeing the table on teardown frees everything: no kernel objects to detach.
-// Phase 7 turns this table into the CapTable (Kind + Rights are already there).
 //
 //   File : Pos = byte offset, (Cur, CurIdx) = cached cluster and its index in the chain
 //   Dir  : Pos = index of the next 32-byte entry, (Cur, CurIdx) as above
@@ -16,7 +15,6 @@
 //   OpReadDir A0 = slot, A1 = dest va of a 272-byte record              -> 1 entry, 0 = end
 //
 // TEMPORARY: paths resolve from the root of the mounted volume. That is ambient authority;
-// Phase 7 replaces it with a scoped Dir capability.
 //
 // The kernel never points the disk at user memory: data goes disk -> Fat cluster buffer ->
 // 4 KiB kernel bounce buffer -> CopyOut (which demands user + WRITE on every page, so a read
