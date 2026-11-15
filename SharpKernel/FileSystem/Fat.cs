@@ -1,5 +1,3 @@
-// Fat.cs - step 8: read-only FAT32 on a GPT partition (ESP, USB-style data partitions).
-//
 // Mount(n) reads the BPB of GPT partition n. Lookup() resolves a path from the root, List()
 // prints a directory (long file names are decoded, ASCII only: other characters show as '?'),
 // ReadFile() copies the start of a file into a buffer. No write path exists. FAT12/16, exFAT,

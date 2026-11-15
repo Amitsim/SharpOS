@@ -1,4 +1,4 @@
-﻿// Pci.cs - step 5: PCI config space via ECAM (MCFG), legacy 0xCF8/0xCFC as fallback.
+﻿// Pci.cs - PCI config space via ECAM (MCFG), legacy 0xCF8/0xCFC as fallback.
 //
 // Works before ExitBootServices (firmware map covers ECAM) and after (our identity map covers
 // everything below 4 GiB as uncached). Needs Acpi.Init() and Cpu.Prepare() done.

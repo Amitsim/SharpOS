@@ -394,6 +394,13 @@ static unsafe class Shell
 
     static void HeapTest()
     {
+        // Baseline: other threads (boot, idle, input) own a few live blocks, so "everything
+        // freed" means "back to how the heap looked before the test", not "empty".
+        bool okBase = Heap.Check();                 // also sets Heap.Blocks
+        ulong baseUsed = Heap.Used;
+        ulong baseBlocks = Heap.Blocks;
+        ulong baseBad = Heap.BadFrees;
+
         // 1) many allocations of varied sizes, each filled with a pattern
         void* head = null;
         uint n = 0;
@@ -428,18 +435,24 @@ static unsafe class Shell
 
         // 3) allocate into the holes, realloc grows and preserves data
         byte* r = (byte*)Heap.Alloc(100);
-        for (int i = 0; i < 100; i++) r[i] = (byte)i;
-        r = (byte*)Heap.Realloc(r, 5000);
         bool ok3 = r != null;
-        for (int i = 0; ok3 && i < 100; i++) if (r[i] != (byte)i) ok3 = false;
+        if (ok3)
+        {
+            for (int i = 0; i < 100; i++) r[i] = (byte)i;
+            r = (byte*)Heap.Realloc(r, 5000);
+            ok3 = r != null;
+            for (int i = 0; ok3 && i < 100; i++) if (r[i] != (byte)i) ok3 = false;
+        }
         Efi.Print("  realloc 100 -> 5000: "); Efi.Print(ok3 ? "OK\n" : "FAIL\n");
         Heap.Free(r);
 
-        // 4) a 1 MiB block, then free everything
+        // 4) a 1 MiB block
         void* big = Heap.Alloc(1 << 20);
-        Efi.Print("  1 MiB block: "); Efi.Print(big != null ? "OK\n" : "FAIL\n");
+        bool ok4 = big != null;
+        Efi.Print("  1 MiB block: "); Efi.Print(ok4 ? "OK\n" : "FAIL\n");
         Heap.Free(big);
 
+        // free everything that is left
         c = (byte*)keep;
         while (c != null)
         {
@@ -448,10 +461,19 @@ static unsafe class Shell
             c = next;
         }
 
-        // 5) everything freed: one single free block, nothing used, no bad frees
-        bool ok5 = Heap.Check() && Heap.Used == 0 && Heap.Blocks == 1 && Heap.BadFrees == 0;
-        Efi.Print("  all freed: "); Efi.Print(ok5 ? "OK (1 block)\n" : "LEAK/CORRUPT\n");
-        Efi.Print(ok && ok2 && ok3 && ok5 ? "  heaptest PASS\n" : "  heaptest FAIL\n");
+        // 5) back to the baseline: same used bytes, same block layout, no new bad frees
+        bool ok5 = okBase && Heap.Check() && Heap.Used == baseUsed
+                && Heap.Blocks == baseBlocks && Heap.BadFrees == baseBad;
+        Efi.Print("  all freed: ");
+        if (ok5) { Efi.Print("OK (back to baseline, "); Efi.PrintDec((uint)Heap.Used); Efi.Print(" bytes live)\n"); }
+        else
+        {
+            Efi.Print("LEAK/CORRUPT (used "); Efi.PrintDec((uint)Heap.Used);
+            Efi.Print(" want "); Efi.PrintDec((uint)baseUsed);
+            Efi.Print(", blocks "); Efi.PrintDec((uint)Heap.Blocks);
+            Efi.Print(" want "); Efi.PrintDec((uint)baseBlocks); Efi.Print(")\n");
+        }
+        Efi.Print(ok && ok2 && ok3 && ok4 && ok5 ? "  heaptest PASS\n" : "  heaptest FAIL\n");
     }
 
     static void ApicInfo()

@@ -1,5 +1,3 @@
-// Gpt.cs - step 8: read-only GPT parser on top of Nvme.ReadBytes.
-//
 // Reads the primary header at LBA 1 and the entry array it points to. CRCs are checked and
 // reported but a mismatch does not stop the listing (the backup header is not used yet).
 // Partition numbers shown to the user are GPT slot + 1, and are what 'fatls'/'fatcat' take.
