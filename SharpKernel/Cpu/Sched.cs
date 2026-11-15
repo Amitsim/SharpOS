@@ -232,8 +232,9 @@ static unsafe class Sched
             Lock.Release(sl, f);
 
             if (dead == null) return;
-            KStack.Free(dead->StackGuard, dead->StackPages);
             Proc* proc = dead->Proc;
+            if (proc != null) { Rings.Unregister(proc); proc->Main = null; }
+            KStack.Free(dead->StackGuard, dead->StackPages);
             Heap.Free(dead);
             if (proc != null) Procs.Destroy(proc);
         }

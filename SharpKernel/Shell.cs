@@ -135,6 +135,12 @@ static unsafe class Shell
             Efi.Print("  ring3kill   two processes, one crashes\n");
             Efi.Print("  ring3io     ring write + bad-pointer rejections\n");
             Efi.Print("  ring3rings  50 ops: 1 doorbell vs 50 doorbells\n");
+            Efi.Print("  ring3info   info page: 0-syscall reads + write faults\n");
+            Efi.Print("  ring3chan   40 msgs between two processes\n");
+            Efi.Print("  ring3chanwait  receiver sleeps, sender wakes it\n");
+            Efi.Print("  ring3chanbad   hostile index, receiver survives\n");
+            Efi.Print("  ring3draw   surface + OpPresent\n");
+            Efi.Print("  ring3drawkill  process dies holding a surface\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -171,6 +177,7 @@ static unsafe class Shell
         else if (Eq(cmd, n, "ring3kill")) { Ring3Two(true); }
         else if (Eq(cmd, n, "ring3io")) { Ring3Io(); }
         else if (Eq(cmd, n, "ring3rings")) { Ring3Rings(); }
+        else if (Ring3Tests.Handle(cmd, n)) { }
         else if (NvmeShell.Handle(cmd, n)) { }
         else
         {

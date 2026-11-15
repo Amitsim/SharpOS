@@ -6,6 +6,9 @@ unsafe struct Proc
     public uint SqHeadK, CqTailK;   // the kernel's own indices
     public WaitQueue Done;          // the main thread waits here during a wait-doorbell
     public Proc* NextReg;           // ring registry link
+    public ChanEnd* Chans;          // Channels.Max entries (4c)
+    public Surf* Surfs;             // Surfaces.Max entries (4d)
+    public uint WaitSlot;           // parked in OpChanWait on slot WaitSlot-1, 0 = not parked (worker thread only)
 }
 
 static unsafe class Procs
@@ -13,13 +16,24 @@ static unsafe class Procs
     public static ulong Count;               // live processes
     static ulong nextId = 1;
 
+    static void FreeTables(Proc* p)
+    {
+        if (p->Chans != null) { Heap.Free(p->Chans); p->Chans = null; }
+        if (p->Surfs != null) { Heap.Free(p->Surfs); p->Surfs = null; }
+    }
+
     // Empty address space, no threads yet.
     public static Proc* Create()
     {
         Proc* p = (Proc*)Heap.AllocZero((ulong)sizeof(Proc));
         if (p == null) return null;
+
+        p->Chans = (ChanEnd*)Heap.AllocZero((ulong)sizeof(ChanEnd) * Channels.Max);
+        p->Surfs = (Surf*)Heap.AllocZero((ulong)sizeof(Surf) * Surfaces.Max);
+        if (p->Chans == null || p->Surfs == null) { FreeTables(p); Heap.Free(p); return null; }
+
         p->Pml4 = Paging.NewAddressSpace();
-        if (p->Pml4 == 0) { Heap.Free(p); return null; }
+        if (p->Pml4 == 0) { FreeTables(p); Heap.Free(p); return null; }
         p->Id = nextId++;
         Count++;
         if (!Rings.Attach(p)) { Destroy(p); return null; }
@@ -37,12 +51,13 @@ static unsafe class Procs
         return f;
     }
 
-    // Thread context only. Sched.Reap calls this once the main thread is gone.
+    // Thread context. Sched.Reap calls this once the main thread is gone.
     public static void Destroy(Proc* p)
     {
-        Rings.Unregister(p);
+        Rings.Unregister(p);                 // also drops channel ends and frees surfaces (idempotent)
         if (Cpu.Cr3() == p->Pml4) Sched.Panic("destroying the live address space");
         Paging.FreeAddressSpace(p->Pml4);
+        FreeTables(p);
         Heap.Free(p);
         Count--;
     }

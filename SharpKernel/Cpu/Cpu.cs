@@ -321,14 +321,14 @@ static unsafe class Cpu
         else if (Apic.Active)
         {
             if (v == 47) { IrqDepth--; return (ulong)f; }          // LAPIC spurious: no EOI
-            if (v == 34) { Ticks++; tick = true; }
+            if (v == 34) { Ticks++; Info.Update(); tick = true; }
             else if (v == 33) Keyboard.OnIrq();
             Apic.Eoi();
         }
         else
         {
             if (v == 39) { IrqDepth--; return (ulong)f; }          // spurious IRQ7: no EOI
-            if (v == 32) { Ticks++; tick = true; }
+            if (v == 32) { Ticks++; Info.Update(); tick = true; }
             else if (v == 33) Keyboard.OnIrq();
             if (v >= 40) Out(0xA0, 0x20);                           // slave EOI
             Out(0x20, 0x20);                                        // master EOI
@@ -360,6 +360,19 @@ static unsafe class Cpu
             Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
             Efi.Print(f->Rax == 1 ? " PASS, read back " : " FAIL, read back ");
             Efi.PrintHex(f->Rdx); Efi.Print("\n");
+            return false;
+        }
+        if (f->Rax == 4)       // ring3info report
+        {
+            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
+            Efi.Print(": info page, ticks advanced "); Efi.PrintDec((uint)f->Rdx);
+            Efi.Print(", screen "); Efi.PrintDec((uint)f->Rsi); Efi.Print("x"); Efi.PrintDec((uint)f->Rdi); Efi.Print("\n");
+            return false;
+        }
+        if (f->Rax == 5)       // ring3chanbad: receiver caught the hostile index
+        {
+            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
+            Efi.Print(": bad channel index caught, avail "); Efi.PrintHex(f->Rdx); Efi.Print("\n");
             return false;
         }
         Efi.Print("  [ring3] syscall rax="); Efi.PrintDec((uint)f->Rax);

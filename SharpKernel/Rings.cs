@@ -1,4 +1,5 @@
 // Rings.cs - Phase 4: per-process SQ/CQ rings, the doorbell, the kernel worker.
+// 4b: maps the read-only info page. 4c: OpChanWait/OpChanWake, parking. 4d: surface ops + OpPresent.
 // Single CPU assumed: the doorbell runs with IF=0, so the worker cannot run between "mark work" and
 // "block the app". SMP (Phase 8) needs a real wake-up protocol here.
 
@@ -9,15 +10,18 @@ static unsafe class Rings
 {
     public const ulong SysVa = 0x0000010000000000UL;     // PML4 slot 2: same address in every process
     public const ulong StubVa = SysVa;
-    public const ulong RingVa = SysVa + 0x1000;
+    public const ulong RingVa = SysVa + 0x1000;          // two pages: +0x1000 and +0x2000
+    public const ulong InfoVa = SysVa + 0x3000;          // NOT +0x2000: that is the second ring page (SQ)
 
-    public const uint OpNop = 0, OpWrite = 1, OpExit = 2, OpYield = 3, OpSleep = 4;
+    public const uint OpNop = 0, OpWrite = 1, OpExit = 2, OpYield = 3, OpSleep = 4,
+                      OpChanWait = 5, OpChanWake = 6, OpSurfCreate = 7, OpSurfDestroy = 8, OpPresent = 9;
+
+    public const int EInval = -1, EFault = -2, E2Big = -3, EBadObj = -4, ENoMem = -5, ERange = -6, EBusy = -7;
 
     const uint SqEntries = 64, CqEntries = 128;
     const ulong CqOff = 0x100, SqOff = 0x1000;           // inside the 2-page ring area
     const ulong MaxWrite = 4096, Chunk = 128;
     const ulong UserLow = 1UL << 39, UserTop = 1UL << 47;
-    const int EInval = -1, EFault = -2, E2Big = -3;
     const uint ActNone = 0, ActSleep = 1, ActExit = 2;
 
     public static ulong Doorbells, Ops;
@@ -33,10 +37,11 @@ static unsafe class Rings
         if (stub == 0) return false;
         Pmm.Zero(stub, 1);
         Cpu.Put((byte*)stub, "0F05 C3");                  // syscall ; ret
+        if (!Info.Init()) return false;                   // 4b: the shared read-only info page
         return true;
     }
 
-    // Called by Procs.Create. Maps stub + rings into p. False leaves p for Procs.Destroy to clean up.
+    // Called by Procs.Create. Maps stub + rings + info page into p. False leaves p for Procs.Destroy to clean up.
     public static bool Attach(Proc* p)
     {
         ulong r = Pmm.AllocPages(2);
@@ -46,6 +51,7 @@ static unsafe class Rings
         if (Paging.MapUser(p->Pml4, RingVa + 0x1000, r + 0x1000, true, true) != PageResult.Ok)
         { Pmm.Free(r + 0x1000, 1); return false; }        // page 0 is mapped + owned: Destroy frees it
         if (Paging.MapUser(p->Pml4, StubVa, stub, false, false) != PageResult.Ok) return false;   // shared, not owned
+        if (Paging.MapUser(p->Pml4, InfoVa, Info.Phys, false, false) != PageResult.Ok) return false; // shared, read-only
 
         p->Ring = r;
         ((uint*)r)[4] = 1;                                // Flags.NEEDS_WAKEUP
@@ -57,7 +63,9 @@ static unsafe class Rings
         return true;
     }
 
-    // Waits for the worker to finish with p (it drains under the same mutex).
+    // Waits for the worker to finish with p (it drains under the same mutex), then drops everything
+    // the kernel shares with other processes: channel ends (waking a parked peer) and surfaces.
+    // Safe to call twice.
     public static void Unregister(Proc* p)
     {
         Mutex* m = Locks.RingMutex();
@@ -65,6 +73,9 @@ static unsafe class Rings
         if (head == p) head = p->NextReg;
         else for (Proc* q = head; q != null; q = q->NextReg)
             if (q->NextReg == p) { q->NextReg = p->NextReg; break; }
+        p->NextReg = null;
+        Channels.DetachAll(p);
+        Surfaces.DetachAll(p);
         Mutex.Release(m);
     }
 
@@ -73,6 +84,13 @@ static unsafe class Rings
     {
         Sqe* e = (Sqe*)(p->Ring + SqOff + (ulong)(idx & (SqEntries - 1)) * 64);
         e->Op = op; e->Flags = flags; e->UserData = user; e->A0 = a0; e->A1 = a1;
+    }
+
+    // Same, with four arguments (OpPresent needs them).
+    public static void Prefill4(Proc* p, uint idx, uint op, ulong user, ulong a0, ulong a1, ulong a2, ulong a3)
+    {
+        Sqe* e = (Sqe*)(p->Ring + SqOff + (ulong)(idx & (SqEntries - 1)) * 64);
+        e->Op = op; e->Flags = 0; e->UserData = user; e->A0 = a0; e->A1 = a1; e->A2 = a2; e->A3 = a3;
     }
 
     // ------------------------------------------------------------ doorbell (interrupt context)
@@ -122,6 +140,8 @@ static unsafe class Rings
     {
         Thread* app = p->Main;
         if (app == null || app->State == ThreadState.Dead) return;
+        if (p->WaitSlot != 0) return;                     // parked in OpChanWait: it cannot have queued anything,
+                                                          // and Complete() below would wake it for nothing
 
         uint* h = (uint*)p->Ring;
         uint tail = h[1];                                 // each shared word is read ONCE
@@ -165,6 +185,12 @@ static unsafe class Rings
 
         h[0] = p->SqHeadK;                                // publish for the app to read
         h[3] = p->CqTailK;
+
+        if (p->WaitSlot != 0)                             // an OpChanWait found nothing to read
+        {
+            if (action == ActNone && app->State == ThreadState.Blocked) return;   // park: the peer's wake-up (or death) completes it
+            p->WaitSlot = 0;                              // app did not block (async doorbell), or exit/sleep wins
+        }
         Sched.Complete(&p->Done, app, action == ActExit, action == ActSleep ? sleepTicks : 0);
     }
 
@@ -173,6 +199,10 @@ static unsafe class Rings
         if (e == EInval) return "bad op or flags";
         if (e == EFault) return "bad user pointer";
         if (e == E2Big) return "too long";
+        if (e == EBadObj) return "bad channel or surface slot";
+        if (e == ENoMem) return "out of memory";
+        if (e == ERange) return "rectangle outside the surface";
+        if (e == EBusy) return "no free slot";
         return "error";
     }
 
@@ -196,6 +226,11 @@ static unsafe class Rings
             if (*action != ActExit) { *action = ActSleep; if (ticks > *sleepTicks) *sleepTicks = ticks; }
             return 0;
         }
+        if (e->Op == OpChanWait) return Channels.Wait(p, e->A0);
+        if (e->Op == OpChanWake) return Channels.Wake(p, e->A0);
+        if (e->Op == OpSurfCreate) return Surfaces.CreateLocked(p, e->A0, e->A1);   // returns the slot
+        if (e->Op == OpSurfDestroy) return Surfaces.DestroyLocked(p, e->A0);
+        if (e->Op == OpPresent) return Surfaces.Present(p, e);
         return EInval;
     }
 

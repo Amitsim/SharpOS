@@ -1,4 +1,4 @@
-﻿// Gfx.cs - step 4: GOP framebuffer, bitmap font, text console.
+// Gfx.cs - step 4: GOP framebuffer, bitmap font, text console.
 //
 // Font: classic 8x8 public-domain glyphs (ASCII 0x20..0x7E), 8 bytes each, bit0 = leftmost
 // pixel, stored as a hex string (16 hex chars per glyph) so it needs no static array init.
@@ -57,6 +57,28 @@ static unsafe class Gfx
         if (format == EfiPixelFormat.RedGreenBlueReserved8)
             return (uint)r | ((uint)g << 8) | ((uint)b << 16);
         return (uint)b | ((uint)g << 8) | ((uint)r << 16);   // BGRx (also our fallback for bitmask)
+    }
+
+    public static uint ScreenWidth() => width;
+    public static uint ScreenHeight() => height;
+    public static uint PixelFormat() => format;
+
+    public static void Blit(int x, int y, int w, int h, uint* src, uint srcStride)
+    {
+        if (!Enabled || w <= 0 || h <= 0) return;
+        Mutex* m = Locks.ConsoleMutex();
+        Mutex.Acquire(m);
+        ShowCursor(false);
+        for (int j = 0; j < h; j++)
+        {
+            if ((uint)(y + j) >= height) break;
+            uint* d = fb + (ulong)(y + j) * stride + (ulong)x;
+            uint* s = src + (ulong)j * srcStride;
+            for (int i = 0; i < w; i++)
+                if ((uint)(x + i) < width) d[i] = s[i];
+        }
+        ShowCursor(true);
+        Mutex.Release(m);
     }
 
     // ------------------------------------------------------------ primitives
