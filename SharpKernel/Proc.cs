@@ -8,6 +8,7 @@ unsafe struct Proc
     public Proc* NextReg;           // ring registry link
     public ChanEnd* Chans;          // Channels.Max entries (4c)
     public Surf* Surfs;             // Surfaces.Max entries (4d)
+    public FileHandle* Handles;     // Files.Max entries (5): pure data, nothing to detach on teardown
     public uint WaitSlot;           // parked in OpChanWait on slot WaitSlot-1, 0 = not parked (worker thread only)
 }
 
@@ -20,6 +21,7 @@ static unsafe class Procs
     {
         if (p->Chans != null) { Heap.Free(p->Chans); p->Chans = null; }
         if (p->Surfs != null) { Heap.Free(p->Surfs); p->Surfs = null; }
+        if (p->Handles != null) { Heap.Free(p->Handles); p->Handles = null; }
     }
 
     // Empty address space, no threads yet.
@@ -30,7 +32,8 @@ static unsafe class Procs
 
         p->Chans = (ChanEnd*)Heap.AllocZero((ulong)sizeof(ChanEnd) * Channels.Max);
         p->Surfs = (Surf*)Heap.AllocZero((ulong)sizeof(Surf) * Surfaces.Max);
-        if (p->Chans == null || p->Surfs == null) { FreeTables(p); Heap.Free(p); return null; }
+        p->Handles = (FileHandle*)Heap.AllocZero((ulong)sizeof(FileHandle) * Files.Max);
+        if (p->Chans == null || p->Surfs == null || p->Handles == null) { FreeTables(p); Heap.Free(p); return null; }
 
         p->Pml4 = Paging.NewAddressSpace();
         if (p->Pml4 == 0) { FreeTables(p); Heap.Free(p); return null; }
@@ -57,7 +60,7 @@ static unsafe class Procs
         Rings.Unregister(p);                 // also drops channel ends and frees surfaces (idempotent)
         if (Cpu.Cr3() == p->Pml4) Sched.Panic("destroying the live address space");
         Paging.FreeAddressSpace(p->Pml4);
-        FreeTables(p);
+        FreeTables(p);                       // channel/surface/handle tables (file handles pin nothing)
         Heap.Free(p);
         Count--;
     }

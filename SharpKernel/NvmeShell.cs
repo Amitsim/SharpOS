@@ -10,7 +10,7 @@ static unsafe class NvmeShell
 
     // If `c` starts with the word `w` (followed by end or a space), returns the index of the
     // first argument character (n if there are none), else -1.
-    static int Arg(char* c, int n, string w)
+    public static int Arg(char* c, int n, string w)
     {
         int len = w.Length;
         if (n < len) return -1;
@@ -32,7 +32,7 @@ static unsafe class NvmeShell
     }
 
     // Decimal or 0x-hex number starting at *p (leading spaces skipped). Advances *p.
-    static bool Num(char* c, int n, int* p, ulong* v)
+    public static bool Num(char* c, int n, int* p, ulong* v)
     {
         int i = *p;
         while (i < n && c[i] == ' ') i++;

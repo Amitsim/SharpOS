@@ -141,6 +141,14 @@ static unsafe class Shell
             Efi.Print("  ring3chanbad   hostile index, receiver survives\n");
             Efi.Print("  ring3draw   surface + OpPresent\n");
             Efi.Print("  ring3drawkill  process dies holding a surface\n");
+            Efi.Print("  mount     set root volume: mount <part#>\n");
+            Efi.Print("  fatls2    list dir via handles: fatls2 [path]\n");
+            Efi.Print("  fatcat2   print file via handles: fatcat2 <path>\n");
+            Efi.Print("  fattest   sequential read + seek check: fattest <path>\n");
+            Efi.Print("  ring3file ring 3 reads a file: ring3file <path>\n");
+            Efi.Print("  ring3dir  ring 3 lists a dir: ring3dir [path]\n");
+            Efi.Print("  ring3filebad  hostile file ops, 17 rejections\n");
+            Efi.Print("  ring3filekill process dies holding handles\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -177,6 +185,7 @@ static unsafe class Shell
         else if (Eq(cmd, n, "ring3kill")) { Ring3Two(true); }
         else if (Eq(cmd, n, "ring3io")) { Ring3Io(); }
         else if (Eq(cmd, n, "ring3rings")) { Ring3Rings(); }
+        else if (FileTests.Handle(cmd, n)) { }
         else if (Ring3Tests.Handle(cmd, n)) { }
         else if (NvmeShell.Handle(cmd, n)) { }
         else

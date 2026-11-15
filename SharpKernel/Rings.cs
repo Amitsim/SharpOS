@@ -14,14 +14,16 @@ static unsafe class Rings
     public const ulong InfoVa = SysVa + 0x3000;          // NOT +0x2000: that is the second ring page (SQ)
 
     public const uint OpNop = 0, OpWrite = 1, OpExit = 2, OpYield = 3, OpSleep = 4,
-                      OpChanWait = 5, OpChanWake = 6, OpSurfCreate = 7, OpSurfDestroy = 8, OpPresent = 9;
+                      OpChanWait = 5, OpChanWake = 6, OpSurfCreate = 7, OpSurfDestroy = 8, OpPresent = 9,
+                      OpOpen = 10, OpRead = 11, OpSeek = 12, OpClose = 13, OpReadDir = 14;
 
-    public const int EInval = -1, EFault = -2, E2Big = -3, EBadObj = -4, ENoMem = -5, ERange = -6, EBusy = -7;
+    public const int EInval = -1, EFault = -2, E2Big = -3, EBadObj = -4, ENoMem = -5, ERange = -6, EBusy = -7,
+                     ENoVol = -8, EIo = -9, ENoEnt = -10, EType = -11;
 
     const uint SqEntries = 64, CqEntries = 128;
     const ulong CqOff = 0x100, SqOff = 0x1000;           // inside the 2-page ring area
     const ulong MaxWrite = 4096, Chunk = 128;
-    const ulong UserLow = 1UL << 39, UserTop = 1UL << 47;
+    public const ulong UserLow = 1UL << 39, UserTop = 1UL << 47;
     const uint ActNone = 0, ActSleep = 1, ActExit = 2;
 
     public static ulong Doorbells, Ops;
@@ -194,15 +196,19 @@ static unsafe class Rings
         Sched.Complete(&p->Done, app, action == ActExit, action == ActSleep ? sleepTicks : 0);
     }
 
-    static string ErrName(int e)
+    public static string ErrName(int e)
     {
         if (e == EInval) return "bad op or flags";
         if (e == EFault) return "bad user pointer";
         if (e == E2Big) return "too long";
         if (e == EBadObj) return "bad channel or surface slot";
         if (e == ENoMem) return "out of memory";
-        if (e == ERange) return "rectangle outside the surface";
+        if (e == ERange) return "out of range (rectangle outside the surface / seek outside the file)";
         if (e == EBusy) return "no free slot";
+        if (e == ENoVol) return "no volume mounted (run 'mount')";
+        if (e == EIo) return "disk read failed";
+        if (e == ENoEnt) return "no such file or directory";
+        if (e == EType) return "wrong object type";
         return "error";
     }
 
@@ -231,13 +237,18 @@ static unsafe class Rings
         if (e->Op == OpSurfCreate) return Surfaces.CreateLocked(p, e->A0, e->A1);   // returns the slot
         if (e->Op == OpSurfDestroy) return Surfaces.DestroyLocked(p, e->A0);
         if (e->Op == OpPresent) return Surfaces.Present(p, e);
+        if (e->Op == OpOpen) return Files.DoOpen(p, e->A0, e->A1, e->A2);
+        if (e->Op == OpRead) return Files.DoRead(p, e->A0, e->A1, e->A2);
+        if (e->Op == OpSeek) return Files.DoSeek(p, e->A0, (long)e->A1, e->A2);
+        if (e->Op == OpClose) return Files.DoClose(p, e->A0);
+        if (e->Op == OpReadDir) return Files.DoReadDir(p, e->A0, e->A1);
         return EInval;
     }
 
     // ------------------------------------------------------------ user memory
 
     // Every page of [va, va+len) must be mapped with the user bit, inside slot 1..255, no wrap-around.
-    static bool UserRange(ulong pml4, ulong va, ulong len)
+    public static bool UserRange(ulong pml4, ulong va, ulong len)
     {
         if (va < UserLow || va >= UserTop || len > UserTop - va) return false;
         ulong ph = 0, fl = 0;
@@ -246,7 +257,7 @@ static unsafe class Rings
         return true;
     }
 
-    static bool CopyIn(ulong pml4, ulong va, byte* dst, ulong n)
+    public static bool CopyIn(ulong pml4, ulong va, byte* dst, ulong n)
     {
         while (n > 0)
         {

@@ -1,21 +1,33 @@
+// Fat.cs - read-only FAT32.
+//
 // Mount(n) reads the BPB of GPT partition n. Lookup() resolves a path from the root, List()
 // prints a directory (long file names are decoded, ASCII only: other characters show as '?'),
 // ReadFile() copies the start of a file into a buffer. No write path exists. FAT12/16, exFAT,
 // NTFS and ext4 are not handled: Mount() reports "not FAT32".
 //
-// One cluster buffer, one cached FAT sector, no locking of its own: the data comes through
-// Nvme.ReadBytes (mutexed) but Fat state itself is for a single caller (the shell thread).
+// Phase 5: the ring worker and the shell now use this at the same time, so EVERY public entry
+// point takes Locks.FatMutex() itself (not recursive: callers must not hold it). Lock order is
+// RingMutex -> FatMutex -> NvmeMutex -> HeapMutex. The mutex is NOT held while waiting for a
+// key (List releases it around the pause and re-validates afterwards).
+//
+// Handles keep their own position (cluster + chain index), so ReadAt()/DirNext() never re-walk
+// the chain for sequential access. Gen is bumped on every Mount: a handle from an older mount
+// is rejected instead of reading the wrong volume.
+//
+// One cluster buffer (with a "which cluster is in it" tag), one cached FAT sector.
 
 unsafe struct FatEnt { public uint Cluster, Size, Attr; }       // Attr bit 4 = directory
 
 static unsafe class Fat
 {
     public static bool Mounted;
-    public static uint Err, Part;
+    public static uint Err, Part, Gen;
     public static uint Bps, Spc, ClusterBytes, Clusters, RootCluster;
     public static ulong PartOff;
+    public static ulong ClusterReads, FatSectorReads;      // disk reads actually issued (tests use the deltas)
 
     static ulong fatOff, dataOff, fbufSec;
+    static uint cbufClu;               // cluster currently in cbuf, 0 = none
     static byte* cbuf;                 // one cluster
     static byte* fbuf;                 // one FAT sector
     static byte* nm;                   // name of the entry being looked at (ASCII, NUL terminated)
@@ -37,6 +49,7 @@ static unsafe class Fat
         if (e == 8) return "path not found";
         if (e == 9) return "not a directory";
         if (e == 10) return "is a directory";
+        if (e == 11) return "volume changed while listing";
         return "unknown error";
     }
 
@@ -46,7 +59,18 @@ static unsafe class Fat
 
     public static bool Mount(uint part)
     {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        bool r = MountLocked(part);
+        Mutex.Release(m);
+        return r;
+    }
+
+    static bool MountLocked(uint part)
+    {
         Mounted = false; Err = 0;
+        Gen++;                                               // every handle from before this call is now stale
+        cbufClu = 0;
         if (!Nvme.Ready || !Gpt.Valid) return Fail(1);
 
         byte* e = Gpt.Entry(part - 1);
@@ -93,6 +117,7 @@ static unsafe class Fat
         fatOff = PartOff + (ulong)rsv * bps;
         dataOff = PartOff + meta * bps;
         fbufSec = ~0UL;
+        cbufClu = 0;
         lfnOk = false;
         Part = part;
         Mounted = true;
@@ -106,12 +131,18 @@ static unsafe class Fat
         Efi.PrintDec(Clusters); Efi.Print(" clusters, root cluster "); Efi.PrintDec(RootCluster); Efi.Print("\n");
     }
 
-    // ------------------------------------------------------------ clusters
+    // ------------------------------------------------------------ clusters (FatMutex held)
 
+    // Loads cluster c into cbuf unless it is already there.
     static bool ReadCluster(uint c)
     {
         if (c < 2 || c >= Clusters + 2) return false;
-        return Nvme.ReadBytes(dataOff + (ulong)(c - 2) * ClusterBytes, ClusterBytes, cbuf);
+        if (cbufClu == c) return true;
+        cbufClu = 0;
+        ClusterReads++;
+        if (!Nvme.ReadBytes(dataOff + (ulong)(c - 2) * ClusterBytes, ClusterBytes, cbuf)) return false;
+        cbufClu = c;
+        return true;
     }
 
     // Next cluster in the chain, or 0 at the end (end-of-chain, free, bad or unreadable).
@@ -120,6 +151,7 @@ static unsafe class Fat
         ulong sec = ((ulong)c * 4) / Bps;
         if (sec != fbufSec)
         {
+            FatSectorReads++;
             if (!Nvme.ReadBytes(fatOff + sec * Bps, Bps, fbuf)) { Err = 3; return 0; }
             fbufSec = sec;
         }
@@ -128,7 +160,7 @@ static unsafe class Fat
         return v;
     }
 
-    // ------------------------------------------------------------ directory entries
+    // ------------------------------------------------------------ directory entries (FatMutex held)
 
     static byte Low(byte c) => (c >= (byte)'A' && c <= (byte)'Z') ? (byte)(c + 32) : c;
 
@@ -210,10 +242,11 @@ static unsafe class Fat
     }
 
     // list = true: print every entry of the directory. list = false: find `want` and fill *res.
-    // Returns true when the entry was found (find mode).
+    // Returns true when the entry was found (find mode). FatMutex held on entry and on exit.
     static bool Scan(uint dir, byte* want, int wantLen, FatEnt* res, bool list)
     {
         lfnOk = false;
+        uint gen0 = Gen;
         uint c = dir;
         uint hops = 0;
         uint per = ClusterBytes / 32;
@@ -256,9 +289,16 @@ static unsafe class Fat
                     shown++;
                     if (shown % 22 == 0)
                     {
+                        // Never sleep on the keyboard while holding FatMutex: the ring worker
+                        // (holding RingMutex) would stall every process behind us.
+                        Mutex* fm = Locks.FatMutex();
+                        Mutex.Release(fm);
                         Efi.Print("  -- press a key --");
                         Efi.WaitKey();
                         Efi.Print("\r                  \r");
+                        Mutex.Acquire(fm);
+                        if (!Mounted || Gen != gen0) { Err = 11; return false; }
+                        if (!ReadCluster(c)) { Err = 3; return false; }   // the worker may have used cbuf meanwhile
                     }
                 }
                 else if (NameEq(nm, want, wantLen))
@@ -272,16 +312,7 @@ static unsafe class Fat
         return false;
     }
 
-    // ------------------------------------------------------------ public API
-
-    // Prints the directory that starts at `cluster` (use RootCluster for "/").
-    public static void List(uint cluster)
-    {
-        Scan(cluster < 2 ? RootCluster : cluster, null, 0, null, true);
-    }
-
-    // Resolves a path ('/' or '\' separated, empty = root, case-insensitive) to its entry.
-    public static bool Lookup(char* path, int len, FatEnt* res)
+    static bool LookupLocked(char* path, int len, FatEnt* res)
     {
         Err = 0;
         if (!Mounted) return Fail(1);
@@ -311,8 +342,57 @@ static unsafe class Fat
         }
     }
 
+    // ------------------------------------------------------------ public API (each takes FatMutex)
+
+    // Prints the directory that starts at `cluster` (use RootCluster for "/").
+    public static void List(uint cluster)
+    {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        if (Mounted) Scan(cluster < 2 ? RootCluster : cluster, null, 0, null, true);
+        Mutex.Release(m);
+    }
+
+    // Resolves a path ('/' or '\' separated, empty = root, case-insensitive) to its entry.
+    public static bool Lookup(char* path, int len, FatEnt* res)
+    {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        bool r = LookupLocked(path, len, res);
+        Mutex.Release(m);
+        return r;
+    }
+
+    // Lookup for handles: returns 0 or a negative Rings.E* code, and the volume generation the
+    // entry belongs to. A directory entry with cluster 0 (".." to the root) is normalised.
+    public static int Open(char* path, int len, FatEnt* res, uint* gen)
+    {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        int r;
+        if (!Mounted) r = Rings.ENoVol;
+        else if (!LookupLocked(path, len, res)) r = Err == 3 ? Rings.EIo : Rings.ENoEnt;
+        else
+        {
+            if ((res->Attr & 0x10) != 0 && res->Cluster < 2) res->Cluster = RootCluster;
+            *gen = Gen;
+            r = 0;
+        }
+        Mutex.Release(m);
+        return r;
+    }
+
     // Copies up to `max` bytes from the start of the file into dst. *got = bytes copied.
     public static bool ReadFile(FatEnt* f, byte* dst, uint max, uint* got)
+    {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        bool r = ReadFileLocked(f, dst, max, got);
+        Mutex.Release(m);
+        return r;
+    }
+
+    static bool ReadFileLocked(FatEnt* f, byte* dst, uint max, uint* got)
     {
         *got = 0; Err = 0;
         if (!Mounted) return Fail(1);
@@ -331,5 +411,115 @@ static unsafe class Fat
             c = Next(c);
         }
         return true;
+    }
+
+    // Positioned read for a handle. Reads up to n bytes at byte offset `off` of a file whose chain
+    // starts at `start` and whose size is `size`. (*cur, *curIdx) is the handle's cached position:
+    // cluster number and its index in the chain. It is used when it is not past the target and is
+    // updated on success, so a sequential reader never re-walks the chain. Returns bytes copied
+    // (0 = EOF; a short count is normal) or a negative Rings.E* code.
+    public static int ReadAt(uint gen, uint start, uint size, uint* cur, uint* curIdx, uint off, byte* dst, uint n)
+    {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        int r = ReadAtLocked(gen, start, size, cur, curIdx, off, dst, n);
+        Mutex.Release(m);
+        return r;
+    }
+
+    static int ReadAtLocked(uint gen, uint start, uint size, uint* cur, uint* curIdx, uint off, byte* dst, uint n)
+    {
+        if (!Mounted || gen != Gen) return Rings.EBadObj;
+        if (off >= size || n == 0) return 0;
+        uint left = size - off;
+        if (n > left) n = left;
+
+        Err = 0;
+        uint idx = off / ClusterBytes;
+        uint c = start, i = 0;
+        if (*cur >= 2 && *curIdx <= idx) { c = *cur; i = *curIdx; }     // else restart from the first cluster
+        if (c < 2) return Rings.EIo;
+        while (i < idx)
+        {
+            c = Next(c);
+            if (c == 0) return Rings.EIo;
+            i++;
+        }
+
+        uint inOff = off % ClusterBytes;
+        uint done = 0;
+        while (true)
+        {
+            if (!ReadCluster(c)) return Rings.EIo;
+            *cur = c; *curIdx = i;
+            uint take = ClusterBytes - inOff;
+            if (take > n - done) take = n - done;
+            Heap.Copy(dst + done, cbuf + inOff, take);
+            done += take;
+            inOff = 0;
+            if (done == n) return (int)done;
+
+            c = Next(c);
+            if (c == 0) return (int)done;                   // chain ended early: short read
+            i++;
+        }
+    }
+
+    // Directory cursor for a handle. *pos = index of the next 32-byte entry. Fills rec (272 bytes):
+    //   +0 size u32, +4 attr u32, +8 nameLen u32, +12 name (NUL terminated, <= 255 chars).
+    // "." and ".." are skipped. Returns 1 = rec filled, 0 = end of directory, or a negative Rings.E* code.
+    public static int DirNext(uint gen, uint start, uint* cur, uint* curIdx, uint* pos, byte* rec)
+    {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        int r = DirNextLocked(gen, start, cur, curIdx, pos, rec);
+        Mutex.Release(m);
+        return r;
+    }
+
+    static int DirNextLocked(uint gen, uint start, uint* cur, uint* curIdx, uint* pos, byte* rec)
+    {
+        if (!Mounted || gen != Gen) return Rings.EBadObj;
+        Err = 0;
+        uint per = ClusterBytes / 32;
+        lfnOk = false;                                       // long-name pieces are assembled within one call
+
+        while (true)
+        {
+            uint p = *pos;
+            uint idx = p / per;
+            uint c = start, i = 0;
+            if (*cur >= 2 && *curIdx <= idx) { c = *cur; i = *curIdx; }
+            if (c < 2) return 0;
+            while (i < idx)
+            {
+                c = Next(c);
+                if (c == 0) return Err == 3 ? Rings.EIo : 0;     // chain ended: end of directory
+                i++;
+            }
+            *cur = c; *curIdx = i;
+            if (!ReadCluster(c)) return Rings.EIo;
+
+            byte* e = cbuf + (p % per) * 32;
+            byte first = e[0];
+            if (first == 0) return 0;                        // end marker (pos stays, repeated calls keep returning 0)
+            *pos = p + 1;
+            if (first == 0xE5) { lfnOk = false; continue; }
+
+            byte attr = e[11];
+            if (attr == 0x0F) { LfnPart(e); continue; }
+            if ((attr & 0x08) != 0) { lfnOk = false; continue; }
+
+            BuildName(e);
+            if (nm[0] == (byte)'.' && (nm[1] == 0 || (nm[1] == (byte)'.' && nm[2] == 0))) continue;
+
+            uint k = 0;
+            while (k < 255 && nm[k] != 0) { rec[12 + k] = nm[k]; k++; }
+            rec[12 + k] = 0;
+            *(uint*)rec = *(uint*)(e + 28);
+            *(uint*)(rec + 4) = attr;
+            *(uint*)(rec + 8) = k;
+            return 1;
+        }
     }
 }

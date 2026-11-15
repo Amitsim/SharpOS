@@ -1,4 +1,7 @@
 // Locks.cs - every global lock lives in one page (64 bytes each), allocated early.
+//
+// Lock order (always in this direction, never the reverse):
+//   RingMutex -> FatMutex -> NvmeMutex -> HeapMutex -> PmmMutex / PagingMutex -> ConsoleMutex
 
 static unsafe class Locks
 {
@@ -23,4 +26,5 @@ static unsafe class Locks
     public static Mutex* NvmeMutex() => (Mutex*)(page + 0x180);
     public static WaitQueue* RingQueue() => (WaitQueue*)(page + 0x1C0);
     public static Mutex* RingMutex() => (Mutex*)(page + 0x200);
+    public static Mutex* FatMutex() => (Mutex*)(page + 0x240);      // Phase 5: guards all Fat state
 }

@@ -13,7 +13,7 @@
 
 static unsafe class Ring3Tests
 {
-    const ulong TCode = 0x0000008000000000UL, TStack = TCode + 0x10000;
+    public const ulong TCode = 0x0000008000000000UL, TStack = TCode + 0x10000;
 
     // little-endian imm64 of the shared addresses
     const string AsmRing = "0010000000010000";     // Rings.RingVa  0x10000001000
@@ -135,7 +135,7 @@ static unsafe class Ring3Tests
     // ------------------------------------------------------------ helpers
 
     // Process with rings + info page, code at TCode, stack. The thread is NOT started.
-    static Proc* Spawn(string prog, ulong* codePhys)
+    public static Proc* Spawn(string prog, ulong* codePhys)
     {
         Proc* p = Procs.Create();
         if (p == null) { Efi.Print("  out of memory\n"); return null; }
@@ -147,7 +147,7 @@ static unsafe class Ring3Tests
         return p;
     }
 
-    static bool Go(Proc* p)
+    public static bool Go(Proc* p)
     {
         Thread* t = Sched.CreateUserIn(p, TCode, TStack + 4096 - 8, 0);
         if (t == null) { Procs.Destroy(p); Efi.Print("  thread create failed\n"); return false; }
@@ -157,9 +157,9 @@ static unsafe class Ring3Tests
 
     // Free frames + page-table pages stays constant when nothing leaks (a table allocation lowers
     // FreeFrames by one and raises Tables by one).
-    static ulong Frames() => Pmm.FreeFrames + Paging.Tables;
+    public static ulong Frames() => Pmm.FreeFrames + Paging.Tables;
 
-    static void Settle(ulong procs0, ulong frames0, ulong heap0)
+    public static void Settle(ulong procs0, ulong frames0, ulong heap0)
     {
         for (int i = 0; i < 100 && Procs.Count != procs0; i++) { Sched.Sleep(100); Sched.Reap(); }
         Sched.Sleep(50);
