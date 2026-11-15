@@ -1,4 +1,4 @@
-﻿// Keyboard.cs - i8042 init, polling (default) or IRQ1 mode, ring buffer, TryRead().
+// Keyboard.cs - i8042 init, polling (default) or IRQ1 mode, ring buffer, TryRead().
 
 static unsafe class Keyboard
 {
@@ -226,6 +226,7 @@ static unsafe class Keyboard
         {
             Xhci.Poll();
             Poll();
+            Sched.Reap();               // free Dead threads (stack + struct)
             Sched.SleepTicks(1);
         }
     }

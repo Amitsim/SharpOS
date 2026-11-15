@@ -21,4 +21,6 @@ static unsafe class Locks
     public static WaitQueue* KeyboardQueue() => (WaitQueue*)(page + 0x100);
     public static SpinLock* SchedLock() => (SpinLock*)(page + 0x140);
     public static Mutex* NvmeMutex() => (Mutex*)(page + 0x180);
+    public static WaitQueue* RingQueue() => (WaitQueue*)(page + 0x1C0);
+    public static Mutex* RingMutex() => (Mutex*)(page + 0x200);
 }

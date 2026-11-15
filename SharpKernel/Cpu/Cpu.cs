@@ -1,4 +1,4 @@
-﻿// Cpu.cs - step 7: hand-assembled stubs, GDT, IDT, PIC, PIT.
+// Cpu.cs - step 7: hand-assembled stubs, GDT, IDT, PIC, PIT.
 //
 // All stubs use the MS x64 ABI (same as UEFI): args in rcx, rdx, r8; result in rax.
 // Layout of the code page:
@@ -21,7 +21,7 @@ static unsafe class Cpu
     public static ulong Ticks;                      // incremented at 100 Hz
 
     static byte* code;
-    static ulong gdtPage, idtPage;
+    static ulong gdtPage, idtPage, tssPage;
 
     static void* Fn(int off) => code + off;
 
@@ -57,6 +57,14 @@ static unsafe class Cpu
     public static void RestoreFlags(ulong f) => ((delegate* unmanaged<ulong, void>)Fn(0x28))(f);
     public static uint Xchg(uint* p, uint v) => ((delegate* unmanaged<uint*, uint, uint>)Fn(0x30))(p, v);
     public static void SoftYield() => ((delegate* unmanaged<void>)Fn(0x38))();
+    public static void Ltr(ushort sel) => ((delegate* unmanaged<uint, void>)Fn(0x600))(sel);
+
+    // Called by the scheduler on every switch: where the CPU lands on a ring 3 -> 0 transition.
+    public static void SetKernelStack(ulong top)
+    {
+        *(ulong*)(tssPage + 4) = top;     // TSS.RSP0 (interrupts from ring 3)
+        *(ulong*)(code + 0xFF8) = top;    // syscall entry stack
+    }
 
     // True if the PIT interrupt arrives within roughly half a second. Needs Sti().
     // Never uses Hlt, so a dead timer can't hang the machine.
@@ -74,7 +82,7 @@ static unsafe class Cpu
     static int Hex(char c) => c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
 
     // Writes a hex string ("FA 0F01 11") as bytes, spaces ignored. Returns the end pointer.
-    static byte* Put(byte* p, string hex)
+    public static byte* Put(byte* p, string hex)
     {
         int hi = -1;
         for (int i = 0; i < hex.Length; i++)
@@ -177,11 +185,31 @@ static unsafe class Cpu
             "4883C410 " +                                 // add rsp, 16 (vector + error code)
             "48CF");                                      // iretq
 
+        Put(p + 0x600, "0F00D9 C3");          // ltr cx; ret        -> Ltr(selector)
+
+        // syscall entry. On entry: rcx = user rip, r11 = user rflags, rsp = USER stack, IF cleared by SFMASK.
+        // Builds the same frame an interrupt from ring 3 would, then joins the common path as vector 0x80.
+        byte* sc = p + 0x620;
+        byte* ur = p + 0xFF0;                 // slot: saved user rsp
+        byte* kr = p + 0xFF8;                 // slot: kernel stack top of the current thread
+        sc[0] = 0x48; sc[1] = 0x89; sc[2] = 0x25; *(int*)(sc + 3) = (int)(ur - (sc + 7));    // mov [ur], rsp
+        sc[7] = 0x48; sc[8] = 0x8B; sc[9] = 0x25; *(int*)(sc + 10) = (int)(kr - (sc + 14));  // mov rsp, [kr]
+        sc[14] = 0x6A; sc[15] = 0x1B;                                                        // push 0x1B   (SS)
+        sc[16] = 0xFF; sc[17] = 0x35; *(int*)(sc + 18) = (int)(ur - (sc + 22));              // push [ur]   (user RSP)
+        sc[22] = 0x41; sc[23] = 0x53;                                                        // push r11    (RFLAGS)
+        sc[24] = 0x6A; sc[25] = 0x23;                                                        // push 0x23   (CS)
+        sc[26] = 0x51;                                                                       // push rcx    (RIP)
+        sc[27] = 0x6A; sc[28] = 0x00;                                                        // push 0      (error code)
+        sc[29] = 0x68; *(int*)(sc + 30) = 0x80;                                              // push 0x80   (vector)
+        sc[34] = 0xE9; *(int*)(sc + 35) = (int)(common - (sc + 39));                         // jmp common
+
         gdtPage = Pmm.AllocPage();
         idtPage = Pmm.AllocPage();
-        if (gdtPage == 0 || idtPage == 0 || !Keyboard.Init()) return false;
+        tssPage = Pmm.AllocPage();
+        if (gdtPage == 0 || idtPage == 0 || tssPage == 0 || !Keyboard.Init()) return false;
         Pmm.Zero(gdtPage, 1);
         Pmm.Zero(idtPage, 1);
+        Pmm.Zero(tssPage, 1);
 
         Ready = true;
         return true;
@@ -206,23 +234,38 @@ static unsafe class Cpu
     {
         Cli();
 
-        // GDT: null, 0x08 = 64-bit code, 0x10 = data
+        // GDT: null, 0x08 kernel code, 0x10 kernel data, 0x18 user data, 0x20 user code, 0x28 TSS (16 bytes)
         ulong* g = (ulong*)gdtPage;
         g[0] = 0;
         g[1] = 0x00AF9A000000FFFFUL;
         g[2] = 0x00CF92000000FFFFUL;
-        byte* gd = (byte*)gdtPage + 32;           // 10-byte descriptor, written unaligned on purpose
-        *(ushort*)gd = 3 * 8 - 1;
+        g[3] = 0x00CFF2000000FFFFUL;          // DPL 3 data
+        g[4] = 0x00AFFA000000FFFFUL;          // DPL 3 code, L = 1
+        *(ushort*)(tssPage + 102) = 104;      // I/O bitmap offset beyond the limit: ring 3 can't touch ports
+        ulong tb = tssPage;
+        g[5] = 0x67UL | ((tb & 0xFFFFFF) << 16) | (0x89UL << 40) | (((tb >> 24) & 0xFF) << 56);
+        g[6] = tb >> 32;
+
+        byte* gd = (byte*)gdtPage + 0x100;    // descriptors live away from the table
+        *(ushort*)gd = 7 * 8 - 1;
         *(ulong*)(gd + 2) = gdtPage;
         ((delegate* unmanaged<void*, ushort, ushort, void>)Fn(0x00))(gd, 0x08, 0x10);
 
         // IDT
         for (int v = 0; v < 49; v++)
             SetGate(v, (ulong)(code + 0x100 + v * 16));
-        byte* idt = (byte*)gdtPage + 48;
+        byte* idt = (byte*)gdtPage + 0x120;
         *(ushort*)idt = 4095;
         *(ulong*)(idt + 2) = idtPage;
         ((delegate* unmanaged<void*, void>)Fn(0x40))(idt);
+
+        Ltr(0x28);
+
+        // syscall / sysret
+        Wrmsr(0xC0000080, Rdmsr(0xC0000080) | 1);                  // EFER.SCE
+        Wrmsr(0xC0000081, (0x10UL << 48) | (0x08UL << 32));        // STAR: sysret base 0x10 -> SS 0x1B, CS 0x23
+        Wrmsr(0xC0000082, (ulong)(code + 0x620));                  // LSTAR: entry stub
+        Wrmsr(0xC0000084, 0x44700);                                // SFMASK: clear IF, DF, TF, NT, AC on entry
 
         RemapPic();
         StartPit(100);
@@ -260,13 +303,21 @@ static unsafe class Cpu
 
         if (v < 32)
         {
-            Exception(f);                               // fatal ones never return
+            // Ring 3 fault: kill that thread only. #DF (8) and #MC (18) stay fatal.
+            if ((f->Cs & 3) == 3 && v != 8 && v != 18 && Sched.Ready)
+            {
+                UserFault(f);
+                IrqDepth--;
+                return Sched.Schedule(f);        // Current is Dead, so Pick skips it
+            }
+            Exception(f);                        // kernel faults still halt
             IrqDepth--;
             return (ulong)f;
         }
 
         bool tick = false;
-        if (v == 48) tick = true;                       // Sched.Yield(): software interrupt, no EOI
+        if (v == 0x80) tick = Syscall(f);               // no EOI: nothing was acknowledged
+        else if (v == 48) tick = true;                  // Sched.Yield(): software interrupt, no EOI
         else if (Apic.Active)
         {
             if (v == 47) { IrqDepth--; return (ulong)f; }          // LAPIC spurious: no EOI
@@ -288,6 +339,35 @@ static unsafe class Cpu
         return (ulong)f;
     }
 
+    // Interrupt context: print only. Returns true to force a reschedule.
+    static bool Syscall(InterruptFrame* f)
+    {
+        if (f->Rax == 0)
+        {
+            Efi.Print("  [ring3] exit, thread "); Efi.PrintDec((uint)Sched.Current->Id); Efi.Print("\n");
+            Sched.Current->State = ThreadState.Dead;
+            return true;
+        }
+        if (f->Rax == 0x100 || f->Rax == 0x101) return Rings.Doorbell(f, f->Rax == 0x101);
+        if (f->Rax == 3)                                      // test hook: report cycles in rdx
+        {
+            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
+            Efi.Print(": "); Efi.PrintDec((uint)f->Rdx); Efi.Print(" cycles\n");
+            return false;
+        }
+        if (f->Rax == 1 || f->Rax == 2)          // ring3two: report what the process read back
+        {
+            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
+            Efi.Print(f->Rax == 1 ? " PASS, read back " : " FAIL, read back ");
+            Efi.PrintHex(f->Rdx); Efi.Print("\n");
+            return false;
+        }
+        Efi.Print("  [ring3] syscall rax="); Efi.PrintDec((uint)f->Rax);
+        Efi.Print(" rip="); Efi.PrintHex(f->Rip);
+        Efi.Print(" cs="); Efi.PrintHex(f->Cs); Efi.Print("\n");
+        return false;
+    }
+
     static string ExcName(ulong v)
     {
         if (v == 0) return "#DE divide error";
@@ -304,6 +384,18 @@ static unsafe class Cpu
         if (v == 17) return "#AC alignment check";
         if (v == 19) return "#XM SIMD fault";
         return "exception";
+    }
+
+    // Interrupt context: print and mark Dead, nothing else. Reap() frees the thread later.
+    static void UserFault(InterruptFrame* f)
+    {
+        Efi.Print("  [ring3] "); Efi.Print(ExcName(f->Vector));
+        Efi.Print("  thread "); Efi.PrintDec((uint)Sched.Current->Id);
+        Efi.Print("  rip "); Efi.PrintHex(f->Rip);
+        Efi.Print("  cr2 "); Efi.PrintHex(Cr2());
+        Efi.Print("  err "); Efi.PrintHex(f->ErrorCode);
+        Efi.Print("\n");
+        Sched.Current->State = ThreadState.Dead;
     }
 
     static void Exception(InterruptFrame* f)

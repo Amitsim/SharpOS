@@ -1,4 +1,4 @@
-﻿// Paging.cs - our own identity map, plus 4 KiB map / unmap / translate.
+// Paging.cs - our own identity map, plus 4 KiB map / unmap / translate.
 //
 // Boot map: 2 MiB pages, covers max(4 GiB, highest RAM, framebuffer end), capped at 512 GiB.
 // RAM = write-back, framebuffer = write-through, everything else (MMIO, holes) = uncached.
@@ -121,11 +121,11 @@ static unsafe class Paging
     }
 
     // Pointer to the page-directory entry (2 MiB granularity) covering addr, or null.
-    static ulong* Pde(ulong addr, bool create)
+    static ulong* Pde(ulong pml4, ulong addr, bool create)
     {
-        if (Pml4 == 0 || addr >= (1UL << 47)) return null;
+        if (pml4 == 0 || addr >= (1UL << 47)) return null;
 
-        ulong* pdp = Next((ulong*)Pml4, (addr >> 39) & 511, create);
+        ulong* pdp = Next((ulong*)pml4, (addr >> 39) & 511, create);
         if (pdp == null) return null;
 
         ulong i3 = (addr >> 30) & 511;
@@ -138,9 +138,9 @@ static unsafe class Paging
 
     // The 4 KiB page table covering addr. Builds missing levels and splits a 2 MiB page
     // (same attributes) as needed, so only call it when you are about to change an entry.
-    static ulong* Pt(ulong addr)
+    static ulong* Pt(ulong pml4, ulong addr)
     {
-        ulong* pde = Pde(addr, true);
+        ulong* pde = Pde(pml4, addr, true);
         if (pde == null) return null;
 
         ulong e = *pde;
@@ -169,9 +169,14 @@ static unsafe class Paging
 
     // Looks addr up. phys gets the physical address (with the page offset), flags the
     // Write / Pwt / Pcd bits. False if not mapped.
-    public static bool Translate(ulong virt, ulong* phys, ulong* flags)
+    public static bool Translate(ulong virt, ulong* phys, ulong* flags) => Translate(Pml4, virt, phys, flags);
+    public static bool IsMapped(ulong virt) => IsMapped(Pml4, virt);
+    public static PageResult Map(ulong virt, ulong phys, PageFlags flags) => Map(Pml4, virt, phys, flags);
+    public static PageResult Unmap(ulong virt) => Unmap(Pml4, virt);
+
+    public static bool Translate(ulong pml4, ulong virt, ulong* phys, ulong* flags)
     {
-        ulong* pde = Pde(virt, false);
+        ulong* pde = Pde(pml4, virt, false);
         if (pde == null) return false;
         ulong e = *pde;
         if ((e & 1) == 0) return false;
@@ -179,37 +184,37 @@ static unsafe class Paging
         if ((e & Large) != 0)
         {
             *phys = (e & Mask2M) | (virt & 0x1FFFFF);
-            *flags = e & 0x1B;
+            *flags = e & 0x1F;
             return true;
         }
 
         ulong t = ((ulong*)(e & Mask))[(virt >> 12) & 511];
         if ((t & 1) == 0) return false;
         *phys = (t & Mask) | (virt & 0xFFF);
-        *flags = t & 0x1B;
+        *flags = t & 0x1F;
         return true;
     }
 
-    public static bool IsMapped(ulong virt)
+    public static bool IsMapped(ulong pml4, ulong virt)
     {
         ulong p = 0, f = 0;
-        return Translate(virt, &p, &f);
+        return Translate(pml4, virt, &p, &f);
     }
 
-        public static PageResult Map(ulong virt, ulong phys, PageFlags flags)
+    public static PageResult Map(ulong pml4, ulong virt, ulong phys, PageFlags flags)
     {
         Mutex* m = Locks.PagingMutex();
         Mutex.Acquire(m);
-        PageResult r = MapLocked(virt, phys, flags);
+        PageResult r = MapLocked(pml4, virt, phys, flags);
         Mutex.Release(m);
         return r;
     }
 
-    public static PageResult Unmap(ulong virt)
+    public static PageResult Unmap(ulong pml4, ulong virt)
     {
         Mutex* m = Locks.PagingMutex();
         Mutex.Acquire(m);
-        PageResult r = UnmapLocked(virt);
+        PageResult r = UnmapLocked(pml4, virt);
         Mutex.Release(m);
         return r;
     }
@@ -224,13 +229,13 @@ static unsafe class Paging
     }
 
     // Maps one 4 KiB page. phys must be page-aligned. Returns false if out of pages or not ready.
-    private static PageResult MapLocked(ulong virt, ulong phys, PageFlags flags)
+    private static PageResult MapLocked(ulong pml4, ulong virt, ulong phys, PageFlags flags)
     {
-        if (Pml4 == 0) return PageResult.NotReady;
+        if (pml4 == 0) return PageResult.NotReady;
         if (((virt | phys) & 0xFFF) != 0) return PageResult.Misaligned;
         if (virt >= (1UL << 47) || phys >= (1UL << 52)) return PageResult.OutOfRange;
 
-        ulong* pt = Pt(virt);
+        ulong* pt = Pt(pml4, virt);
         if (pt == null) return PageResult.OutOfPages;
         pt[(virt >> 12) & 511] = phys | ((ulong)flags & 0x1A) | 1;
         Cpu.Invlpg(virt);
@@ -238,17 +243,17 @@ static unsafe class Paging
     }
 
     // Unmaps one 4 KiB page. The frame is NOT freed. NotReady also covers "was not mapped".
-    private static PageResult UnmapLocked(ulong virt)
+    private static PageResult UnmapLocked(ulong pml4, ulong virt)
     {
-        if (!IsMapped(virt)) return PageResult.NotReady;
-        ulong* pt = Pt(virt);
+        if (!IsMapped(pml4, virt)) return PageResult.NotReady;
+        ulong* pt = Pt(pml4, virt);
         if (pt == null) return PageResult.OutOfPages;
         pt[(virt >> 12) & 511] = 0;
         Cpu.Invlpg(virt);
         return PageResult.Ok;
     }
 
-    // Unmaps a range of 4 KiB pages. The frames are NOT freed. Returns the first error.
+    // Maps MMIO range (kernel-only).
     private static PageResult MapMmioLocked(ulong phys, ulong size)
     {
         if (Pml4 == 0) return PageResult.NotReady;
@@ -261,7 +266,7 @@ static unsafe class Paging
         {
             if ((a & 0x1FFFFF) == 0 && a + 0x200000 <= end)
             {
-                ulong* pde = Pde(a, true);
+                ulong* pde = Pde(Pml4, a, true);
                 if (pde == null) return PageResult.OutOfPages;
                 ulong e = *pde;
                 if ((e & 1) == 0) { *pde = a | 0x83 | 0x18; a += 0x200000; continue; }
@@ -270,7 +275,7 @@ static unsafe class Paging
 
             if (!AlreadyMmio(a))
             {
-                PageResult rc = MapLocked(a, a, PageFlags.Mmio);
+                PageResult rc = MapLocked(Pml4, a, a, PageFlags.Mmio);
                 if (rc != PageResult.Ok) return rc;
             }
             a += 4096;
@@ -283,6 +288,114 @@ static unsafe class Paging
     {
         ulong p = 0, f = 0;
         return Translate(a, &p, &f) && (p & ~0xFFFUL) == a && (f & 0x18) == 0x18;
+    }
+
+    public const ulong Owned = 1UL << 9;      // software bit (AVL): the process owns this frame
+
+    public static PageResult MapUser(ulong virt, ulong phys, bool write) => MapUser(Pml4, virt, phys, write, false);
+
+    public static PageResult MapUser(ulong pml4, ulong virt, ulong phys, bool write, bool owned)
+    {
+        Mutex* m = Locks.PagingMutex();
+        Mutex.Acquire(m);
+        PageResult r = MapUserLocked(pml4, virt, phys, write, owned);
+        Mutex.Release(m);
+        return r;
+    }
+
+    // U/S must be set at EVERY level. Slot 0 is the supervisor-only identity map, so user
+    // addresses must live in PML4 slot 1 or higher.
+    static PageResult MapUserLocked(ulong pml4, ulong virt, ulong phys, bool write, bool owned)
+    {
+        if (pml4 == 0) return PageResult.NotReady;
+        if (((virt | phys) & 0xFFF) != 0) return PageResult.Misaligned;
+        if (virt < (1UL << 39) || virt >= (1UL << 47)) return PageResult.OutOfRange;
+
+        ulong* l3 = NextUser((ulong*)pml4, (virt >> 39) & 511);
+        if (l3 == null) return PageResult.OutOfPages;
+        ulong* l2 = NextUser(l3, (virt >> 30) & 511);
+        if (l2 == null) return PageResult.OutOfPages;
+        ulong* l1 = NextUser(l2, (virt >> 21) & 511);
+        if (l1 == null) return PageResult.OutOfPages;
+
+        l1[(virt >> 12) & 511] = phys | 0x5 | (write ? 0x2UL : 0) | (owned ? Owned : 0);
+        Cpu.Invlpg(virt);
+        return PageResult.Ok;
+    }
+
+    // New address space: empty user half, kernel half shared by copying PML4 entry 0.
+    public static ulong NewAddressSpace()
+    {
+        Mutex* m = Locks.PagingMutex();
+        Mutex.Acquire(m);
+        ulong p = NewTable();
+        if (p != 0) ((ulong*)p)[0] = ((ulong*)Pml4)[0];
+        Mutex.Release(m);
+        return p;
+    }
+
+    static void FreeTable(ulong p) { Pmm.Free(p, 1); Tables--; }
+
+    // Frees all user tables (slots 1..511), every leaf frame marked Owned, then the PML4 itself.
+    // Slot 0 is shared with the kernel and is never touched. Thread context only,
+    // and the space must not be the live CR3.
+    public static void FreeAddressSpace(ulong pml4)
+    {
+        Mutex* m = Locks.PagingMutex();
+        Mutex.Acquire(m);
+        ulong* l4 = (ulong*)pml4;
+        for (ulong a = 1; a < 512; a++)
+        {
+            if ((l4[a] & 1) == 0) continue;
+            ulong* l3 = (ulong*)(l4[a] & Mask);
+            for (ulong b = 0; b < 512; b++)
+            {
+                if ((l3[b] & 1) == 0) continue;
+                ulong* l2 = (ulong*)(l3[b] & Mask);
+                for (ulong c = 0; c < 512; c++)
+                {
+                    if ((l2[c] & 1) == 0) continue;
+                    ulong* l1 = (ulong*)(l2[c] & Mask);
+                    for (ulong d = 0; d < 512; d++)
+                        if ((l1[d] & 1) != 0 && (l1[d] & Owned) != 0) Pmm.Free(l1[d] & Mask, 1);
+                    FreeTable((ulong)l1);
+                }
+                FreeTable((ulong)l2);
+            }
+            FreeTable((ulong)l3);
+        }
+        FreeTable(pml4);
+        Mutex.Release(m);
+    }
+
+    static ulong* NextUser(ulong* table, ulong idx)
+    {
+        ulong e = table[idx];
+        if ((e & 1) == 0)
+        {
+            ulong t = NewTable();
+            if (t == 0) return null;
+            table[idx] = t | 7;                    // present | write | user
+            return (ulong*)t;
+        }
+        if ((e & 4) == 0) table[idx] = e | 7;      // existing entry: add write + user
+        return (ulong*)(e & Mask);
+    }
+
+    public static void DumpWalk(ulong v)
+    {
+        ulong e4 = ((ulong*)Pml4)[(v >> 39) & 511];
+        Efi.Print("  pml4e "); Efi.PrintHex(e4); Efi.Print("\n");
+        if ((e4 & 1) == 0) return;
+        ulong e3 = ((ulong*)(e4 & Mask))[(v >> 30) & 511];
+        Efi.Print("  pdpte "); Efi.PrintHex(e3); Efi.Print("\n");
+        if ((e3 & 1) == 0 || (e3 & Large) != 0) return;
+        ulong e2 = ((ulong*)(e3 & Mask))[(v >> 21) & 511];
+        Efi.Print("  pde   "); Efi.PrintHex(e2); Efi.Print("\n");
+        if ((e2 & 1) == 0 || (e2 & Large) != 0) return;
+        ulong e1 = ((ulong*)(e2 & Mask))[(v >> 12) & 511];
+        Efi.Print("  pte   "); Efi.PrintHex(e1); Efi.Print("\n");
+        Efi.Print("  cr3 "); Efi.PrintHex(Cpu.Cr3()); Efi.Print(" pml4 "); Efi.PrintHex(Pml4); Efi.Print("\n");
     }
 
     // Counts what is mapped: 2 MiB pages, 4 KiB page tables, and present 4 KiB pages in them.
