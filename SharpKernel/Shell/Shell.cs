@@ -149,6 +149,7 @@ static unsafe class Shell
             Efi.Print("  ring3dir  ring 3 lists a dir: ring3dir [path]\n");
             Efi.Print("  ring3filebad  hostile file ops, 17 rejections\n");
             Efi.Print("  ring3filekill process dies holding handles\n");
+            Efi.Print("  run       run an ELF from the mounted volume: run <path> [args]\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -186,6 +187,7 @@ static unsafe class Shell
         else if (Eq(cmd, n, "ring3io")) { Ring3Io(); }
         else if (Eq(cmd, n, "ring3rings")) { Ring3Rings(); }
         else if (FileTests.Handle(cmd, n)) { }
+        else if (Elf.Handle(cmd, n)) { }
         else if (Ring3Tests.Handle(cmd, n)) { }
         else if (NvmeShell.Handle(cmd, n)) { }
         else

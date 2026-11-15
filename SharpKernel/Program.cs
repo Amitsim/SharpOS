@@ -247,6 +247,7 @@ unsafe class Program
         if (!Sched.Init()) { Efi.Print("scheduler init FAILED\n"); Efi.Halt(); }
         Sched.Create((void*)(delegate*<ulong, void>)&Keyboard.InputThread, 0);
         if (!Rings.Init()) { Efi.Print("rings init FAILED\n"); Efi.Halt(); }
+        if (!Procs.Init()) { Efi.Print("procs init FAILED\n"); Efi.Halt(); }
         Sched.Create((void*)(delegate*<ulong, void>)&Rings.Worker, 0);
         Efi.Print("scheduler: running, input thread started\n");
 

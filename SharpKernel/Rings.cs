@@ -51,11 +51,11 @@ static unsafe class Rings
         ulong r = Pmm.AllocPages(2);
         if (r == 0) return false;
         Pmm.Zero(r, 2);
-        if (Paging.MapUser(p->Pml4, RingVa, r, true, true) != PageResult.Ok) { Pmm.Free(r, 2); return false; }
-        if (Paging.MapUser(p->Pml4, RingVa + 0x1000, r + 0x1000, true, true) != PageResult.Ok)
+        if (Paging.MapUser(p->Pml4, RingVa, r, true, true, false) != PageResult.Ok) { Pmm.Free(r, 2); return false; }
+        if (Paging.MapUser(p->Pml4, RingVa + 0x1000, r + 0x1000, true, true, false) != PageResult.Ok)
         { Pmm.Free(r + 0x1000, 1); return false; }        // page 0 is mapped + owned: Destroy frees it
         if (Paging.MapUser(p->Pml4, StubVa, stub, false, false) != PageResult.Ok) return false;   // shared, not owned
-        if (Paging.MapUser(p->Pml4, InfoVa, Info.Phys, false, false) != PageResult.Ok) return false; // shared, read-only
+        if (Paging.MapUser(p->Pml4, InfoVa, Info.Phys, false, false, false) != PageResult.Ok) return false; // shared, read-only
 
         p->Ring = r;
         ((uint*)r)[4] = 1;                                // Flags.NEEDS_WAKEUP
@@ -222,6 +222,7 @@ static unsafe class Rings
         if (e->Op == OpYield) return 0;                   // the doorbell already yielded to the worker
         if (e->Op == OpExit)
         {
+            p->ExitCode = e->A0; p->ExitKind = 1;
             Efi.Print("  [ring] proc "); Efi.PrintDec((uint)p->Id); Efi.Print(" exit, code ");
             Efi.PrintDec((uint)e->A0); Efi.Print("\n");
             *action = ActExit;

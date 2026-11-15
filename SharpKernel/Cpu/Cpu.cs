@@ -262,7 +262,7 @@ static unsafe class Cpu
         Ltr(0x28);
 
         // syscall / sysret
-        Wrmsr(0xC0000080, Rdmsr(0xC0000080) | 1);                  // EFER.SCE
+        Wrmsr(0xC0000080, Rdmsr(0xC0000080) | 1 | (1UL << 11));   // EFER.SCE | EFER.NXE
         Wrmsr(0xC0000081, (0x10UL << 48) | (0x08UL << 32));        // STAR: sysret base 0x10 -> SS 0x1B, CS 0x23
         Wrmsr(0xC0000082, (ulong)(code + 0x620));                  // LSTAR: entry stub
         Wrmsr(0xC0000084, 0x44700);                                // SFMASK: clear IF, DF, TF, NT, AC on entry

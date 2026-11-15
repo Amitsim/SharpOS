@@ -291,21 +291,25 @@ static unsafe class Paging
     }
 
     public const ulong Owned = 1UL << 9;      // software bit (AVL): the process owns this frame
+    public const ulong Nx = 1UL << 63;
 
     public static PageResult MapUser(ulong virt, ulong phys, bool write) => MapUser(Pml4, virt, phys, write, false);
 
     public static PageResult MapUser(ulong pml4, ulong virt, ulong phys, bool write, bool owned)
+        => MapUser(pml4, virt, phys, write, owned, true);
+
+    public static PageResult MapUser(ulong pml4, ulong virt, ulong phys, bool write, bool owned, bool exec)
     {
         Mutex* m = Locks.PagingMutex();
         Mutex.Acquire(m);
-        PageResult r = MapUserLocked(pml4, virt, phys, write, owned);
+        PageResult r = MapUserLocked(pml4, virt, phys, write, owned, exec);
         Mutex.Release(m);
         return r;
     }
 
     // U/S must be set at EVERY level. Slot 0 is the supervisor-only identity map, so user
     // addresses must live in PML4 slot 1 or higher.
-    static PageResult MapUserLocked(ulong pml4, ulong virt, ulong phys, bool write, bool owned)
+    static PageResult MapUserLocked(ulong pml4, ulong virt, ulong phys, bool write, bool owned, bool exec)
     {
         if (pml4 == 0) return PageResult.NotReady;
         if (((virt | phys) & 0xFFF) != 0) return PageResult.Misaligned;
@@ -318,7 +322,7 @@ static unsafe class Paging
         ulong* l1 = NextUser(l2, (virt >> 21) & 511);
         if (l1 == null) return PageResult.OutOfPages;
 
-        l1[(virt >> 12) & 511] = phys | 0x5 | (write ? 0x2UL : 0) | (owned ? Owned : 0);
+        l1[(virt >> 12) & 511] = phys | 0x5 | (write ? 0x2UL : 0) | (owned ? Owned : 0) | (exec ? 0 : Nx);
         Cpu.Invlpg(virt);
         return PageResult.Ok;
     }
