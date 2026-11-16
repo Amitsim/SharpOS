@@ -15,6 +15,7 @@ unsafe struct ProcRef
 static unsafe class ProcRefs
 {
     public const uint MaxProcs = 32;
+    public const ulong DefaultChildQuota = 2048, MinChildQuota = 64;   // pages
 
     public static ProcRef* New(Proc* p)
     {
@@ -98,6 +99,7 @@ static unsafe class ProcRefs
     //   A2 = length of that block, including the last NUL
     //   A3 = va of the handle list: A4 entries of { u32 slot, u32 rights mask (0 = keep all) }, child slot i = entry i
     //   A4 = number of entries (<= 16)
+    //   A5 = child quota in pages (0 = default 2048)
     //   -> slot of a KProc handle (RWait | RKill | RTransfer)
     // Files, dirs, memory objects and process handles are COPIED, channel ends are MOVED, each needs RTransfer,
     // rights only shrink. The child has no ambient open and no keyboard. All validation happens before anything moves.
@@ -113,6 +115,9 @@ static unsafe class ProcRefs
         if (alen == 0 || hcnt > Handles.Max) return Rings.EInval;
         if (alen > 1024) return Rings.E2Big;
         if (Procs.Count >= MaxProcs) return Rings.EQuota;
+        ulong q = e->A5 == 0 ? DefaultChildQuota : e->A5;
+        if (q < MinChildQuota) return Rings.EInval;
+        if (p->Pages + q > p->Quota) return Rings.EQuota;
         int ps = Handles.Alloc(p);
         if (ps < 0) return Rings.EBusy;
 
@@ -151,7 +156,7 @@ static unsafe class ProcRefs
 
         Handle fh = *f;                                             // the loader reads through its own copy
         Channel* ic = null;
-        ulong id = Elf.Build(&fh, strs, off, argc, (uint)alen, null, kind, (uint)hcnt, -1, false, p, pslot, pmask, &ic);
+        ulong id = Elf.Build(&fh, strs, off, argc, (uint)alen, null, kind, (uint)hcnt, -1, false, p, pslot, pmask, &ic, q);
         if (id == 0)
         {
             uint er = Elf.Err;

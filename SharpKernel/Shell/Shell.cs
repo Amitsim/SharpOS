@@ -149,6 +149,7 @@ static unsafe class Shell
             Efi.Print("  handletest  handles, channels that carry handles, memory objects, quota\n");
             Efi.Print("  run       run an ELF: run [-r] <path> [args]  (@name = handle, @:input = keys, -r = ambient open)\n");
             Efi.Print("  link      link <A> @:link -- <B> @:link  (two programs joined by a channel)\n");
+            Efi.Print("  init      start user-space init.elf\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -179,6 +180,7 @@ static unsafe class Shell
             Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
         }
         else if (Eq(cmd, n, "scan")) { Scan(); }
+        else if (Eq(cmd, n, "init")) { InitLauncher.Run(); }
         else if (Eq(cmd, n, "ring3test")) { Ring3Test(); }
         else if (Eq(cmd, n, "ring3crash")) { Ring3Crash(); }
         else if (Eq(cmd, n, "ring3two")) { Ring3Two(false); }

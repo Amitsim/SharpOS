@@ -18,7 +18,7 @@ static unsafe class Rings
                       OpOpen = 10, OpRead = 11, OpSeek = 12, OpClose = 13, OpReadDir = 14,
                       OpOpenAt = 15, OpChanSend = 16, OpChanRecv = 17, OpChanCreate = 18,
                       OpMemCreate = 19, OpMemMap = 20, OpMemUnmap = 21, OpHandleInfo = 22, OpSetTls = 23,
-                      OpSpawn = 24, OpWait = 25, OpKill = 26;
+                      OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27;
     // OpChanWake (6) is obsolete: OpChanSend wakes the receiver itself. It now returns EInval.
     // OpSurfDestroy (8) is OpClose for a surface handle.
 
@@ -60,6 +60,7 @@ static unsafe class Rings
         if (stub == 0) return false;
         Pmm.Zero(stub, 1);
         Cpu.Put((byte*)stub, "0F05 C3");                  // syscall ; ret
+        Cpu.Put((byte*)stub + 0x10, "89F8 0F05 C3");      // mov eax,edi ; syscall ; ret   -> doorbell(nr) for compiled code
         if (!Info.Init()) return false;                   // 4b: the shared read-only info page
         return true;
     }
@@ -97,6 +98,12 @@ static unsafe class Rings
         p->NextReg = null;
         p->WaitSlot = 0;
         Handles.CloseAll(p);
+        if (p->Reserved != 0)
+        {
+            Proc* par = FindProc(p->ParentId);              // p is already unlinked, the parent still is
+            if (par != null && par->Pages >= p->Reserved) par->Pages -= p->Reserved;
+            p->Reserved = 0;                                // idempotent: Unregister can run twice
+        }
         Leave(took);
     }
 
@@ -301,6 +308,7 @@ static unsafe class Rings
         if (e->Op == OpSpawn) return ProcRefs.DoSpawn(p, e);
         if (e->Op == OpWait) return ProcRefs.DoWait(p, e->A0);
         if (e->Op == OpKill) return ProcRefs.DoKill(p, e->A0);
+        if (e->Op == OpInputOpen) return Input.DoOpen(p);
         return EInval;
     }
 
@@ -356,7 +364,7 @@ static unsafe class Rings
             for (ulong i = 0; i < n; i++)
             {
                 byte ch = tmp[i];
-                txt[i] = ch == (byte)'\n' ? '\n' : (ch >= 32 && ch < 127 ? (char)ch : '.');
+                txt[i] = (ch == (byte)'\n' || ch == (byte)'\b') ? (char)ch : (ch >= 32 && ch < 127 ? (char)ch : '.');
             }
             txt[n] = '\0';
             Efi.PrintRaw(txt);

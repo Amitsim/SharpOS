@@ -252,6 +252,7 @@ unsafe class Program
         Efi.Print("scheduler: running, input thread started\n");
 
         if (!Xhci.KbdActive) Keyboard.LiveTest(10);      // QEMU has a USB keyboard, so it skips this
+        InitLauncher.Run();
         Shell.Run();                                     // never returns
     }
 }

@@ -46,6 +46,7 @@ static unsafe class Elf
     public const ulong TlsTop = StackLow - 0x1000;                     // guard page between TLS and stack
     public const ulong TlsVa = TlsTop - TlsPages * 4096UL;
     public const ulong ImageHigh = TlsVa - 0x1000;                     // guard page between image and TLS
+    public const ulong StartBlockVa = StackTop - 8;                    // last word of the stack page: the initial rsp
 
     public const ulong AtPageSz = 6, AtHandles = 0x100;
 
@@ -57,6 +58,7 @@ static unsafe class Elf
     public static uint Err;
     public static int OpenErr;                                         // Rings.E* code when Err == 1 or 15
     public static Handle PendingLink;                                  // set by `link` for the next Start
+    public static bool PendingInit;                                    // set by InitLauncher for the next Start
 
     public static string ErrText()
     {
@@ -232,7 +234,7 @@ static unsafe class Elf
         }
 
         Channel* ic = null;
-        ulong id = Build(&fh, strs, off, argc, ab, ih, kind, hk, inputSlot, ambient, null, null, null, &ic);
+        ulong id = Build(&fh, strs, off, argc, ab, ih, kind, hk, inputSlot, ambient, null, null, null, &ic, 0);
         if (id != 0 && ic != null) Input.SetFocus(ic);
         return id;
     }
@@ -243,7 +245,7 @@ static unsafe class Elf
     // Returns the process id or 0 with Err set. *icOut = the kernel end of the input channel, for Start to focus.
     public static ulong Build(Handle* fh, byte* strs, uint* off, uint argc, uint ab,
                               Handle* ih, byte* kind, uint hk, int inputSlot, bool ambient,
-                              Proc* parent, uint* pslot, uint* pmask, Channel** icOut)
+                              Proc* parent, uint* pslot, uint* pmask, Channel** icOut, ulong quota)
     {
         *icOut = null;
         // ---- ELF header ----
@@ -317,6 +319,14 @@ static unsafe class Elf
         ulong id = proc->Id;                                        // proc may be gone once the thread dies
 
         proc->Ambient = ambient ? 1u : 0u;
+        if (PendingInit) { proc->Trusted = 1; PendingInit = false; }
+        if (parent != null)
+        {
+            proc->ParentId = parent->Id;
+            proc->Quota = quota;                                       // the image is charged against the child's quota
+            proc->Reserved = quota;
+            parent->Pages += quota;                                    // refunded in Rings.Unregister
+        }
         for (uint k = 0; k < hk; k++)
         {
             if (kind[k] == 0) proc->Handles[k] = ih[k];
@@ -385,11 +395,12 @@ static unsafe class Elf
 
         // ---- startup frame (all of it lives in the top stack page; the kernel writes via the identity map) ----
         ulong baseVa = StackTop - 4096;
-        ulong strBase = StackTop - ab;
+        ulong strBase = StackTop - 16 - ab;
         ulong sp0 = strBase & ~15UL;
         uint words = argc + 9;                                      // argc, argv[argc+1], envp NULL, 3 auxv pairs
         ulong sp = (sp0 - (ulong)words * 8) & ~15UL;
         if (StackTop - sp > 4096) return Fail(proc, 11);
+        *(ulong*)(topFrame + 4096 - 8) = sp;                           // user code reads this to find argc/argv/auxv
 
         byte* t2 = (byte*)(topFrame + (strBase - baseVa));
         for (uint k = 0; k < ab; k++) t2[k] = strs[k];

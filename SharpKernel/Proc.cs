@@ -13,6 +13,9 @@ unsafe struct Proc
     public ulong Quota;             // max Pages
     public uint Ambient;            // 1 = OpOpen (path from the volume root) allowed
     public ProcRef* Ref;            // exit state, outlives this Proc (Phase 8)
+    public uint Trusted;            // 1 = init: may call OpInputOpen, ctrl-c is delivered to it, not fatal
+    public ulong ParentId;          // spawner, for the quota refund
+    public ulong Reserved;          // pages reserved against the parent's budget, refunded in Unregister
 }
 
 unsafe struct ExitRec { public ulong Id, Code; public uint Kind, Pad; }     // Kind: 1 = exited, 2 = killed
