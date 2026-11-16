@@ -214,11 +214,12 @@ int main(void)
         sys_print("# ");
         read_line(line, 128);
         if (line[0] == 0) continue;
-        if (streq(line, "help")) sys_print("  ls [path]  cat <path>  run <path> [args]  selftest  exit\n");
+        if (streq(line, "help")) sys_print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  exit\n");
         else if (streq(line, "ls")) cmd_ls(line + 2);
         else if (starts_with(line, "ls ")) cmd_ls(line + 3);
         else if (starts_with(line, "cat ")) cmd_cat(line + 4);
         else if (starts_with(line, "run ")) cmd_run(line + 4);
+        else if (streq(line, "clear")) sys_clear();
         else if (streq(line, "selftest")) cmd_selftest();
         else if (streq(line, "exit")) sys_exit(0);
         else sys_print("unknown command\n");

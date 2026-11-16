@@ -18,7 +18,7 @@ static unsafe class Rings
                       OpOpen = 10, OpRead = 11, OpSeek = 12, OpClose = 13, OpReadDir = 14,
                       OpOpenAt = 15, OpChanSend = 16, OpChanRecv = 17, OpChanCreate = 18,
                       OpMemCreate = 19, OpMemMap = 20, OpMemUnmap = 21, OpHandleInfo = 22, OpSetTls = 23,
-                      OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27;
+                      OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27, OpClear = 28;
     // OpChanWake (6) is obsolete: OpChanSend wakes the receiver itself. It now returns EInval.
     // OpSurfDestroy (8) is OpClose for a surface handle.
 
@@ -309,6 +309,7 @@ static unsafe class Rings
         if (e->Op == OpWait) return ProcRefs.DoWait(p, e->A0);
         if (e->Op == OpKill) return ProcRefs.DoKill(p, e->A0);
         if (e->Op == OpInputOpen) return Input.DoOpen(p);
+        if (e->Op == OpClear) { Efi.Clear(); return 0; }
         return EInval;
     }
 

@@ -18,7 +18,7 @@ typedef long i64;
 
 enum { OP_WRITE = 1, OP_EXIT = 2, OP_SLEEP = 4, OP_CHANWAIT = 5, OP_READ = 11, OP_CLOSE = 13,
        OP_READDIR = 14, OP_OPENAT = 15, OP_CHANRECV = 17, OP_HANDLEINFO = 22, OP_SPAWN = 24,
-       OP_WAIT = 25, OP_KILL = 26, OP_INPUTOPEN = 27 };
+       OP_WAIT = 25, OP_KILL = 26, OP_INPUTOPEN = 27, OP_CLEAR = 28 };
 
 typedef struct { u32 Op, Flags; u64 UserData, A0, A1, A2, A3, A4, A5; } Sqe;   // 64 bytes
 typedef struct { u64 UserData; int Result; u32 Flags; } Cqe;                   // 16 bytes
@@ -63,6 +63,7 @@ static long sys_chanwait(int h)                  { return sys_call(OP_CHANWAIT, 
 static long sys_chanrecv(int h, u32 *rec)        { return sys_call(OP_CHANRECV, (u64)h, (u64)rec, 0, 0, 0, 0); }  // 64 bytes
 static long sys_info(int h, u32 *rec)            { return sys_call(OP_HANDLEINFO, (u64)h, (u64)rec, 0, 0, 0, 0); } // 16 bytes
 static long sys_inputopen(void)                  { return sys_call(OP_INPUTOPEN, 0, 0, 0, 0, 0, 0); }
+static long sys_clear(void)                      { return sys_call(OP_CLEAR, 0, 0, 0, 0, 0, 0); }
 static long sys_wait(int ph)                     { return sys_call(OP_WAIT, (u64)ph, 0, 0, 0, 0, 0); }
 static long sys_kill(int ph)                     { return sys_call(OP_KILL, (u64)ph, 0, 0, 0, 0, 0); }
 static long sys_spawn(int file, const char *args, int alen, SpawnH *hl, int hn, u64 quota)
