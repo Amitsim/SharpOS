@@ -312,12 +312,14 @@ static unsafe class Fat
         return false;
     }
 
-    static bool LookupLocked(char* path, int len, FatEnt* res)
+    static bool LookupLocked(char* path, int len, FatEnt* res) => LookupFrom(RootCluster, path, len, res);
+
+    static bool LookupFrom(uint start, char* path, int len, FatEnt* res)
     {
         Err = 0;
         if (!Mounted) return Fail(1);
 
-        res->Cluster = RootCluster; res->Size = 0; res->Attr = 0x10;
+        res->Cluster = start; res->Size = 0; res->Attr = 0x10;
         byte* comp = stackalloc byte[264];
         int i = 0;
         while (true)
@@ -372,6 +374,43 @@ static unsafe class Fat
         int r;
         if (!Mounted) r = Rings.ENoVol;
         else if (!LookupLocked(path, len, res)) r = Err == 3 ? Rings.EIo : Rings.ENoEnt;
+        else
+        {
+            if ((res->Attr & 0x10) != 0 && res->Cluster < 2) res->Cluster = RootCluster;
+            *gen = Gen;
+            r = 0;
+        }
+        Mutex.Release(m);
+        return r;
+    }
+
+    // "." or ".." as any path component?
+    static bool HasDot(char* path, int len)
+    {
+        int i = 0;
+        while (i < len)
+        {
+            while (i < len && (path[i] == '/' || path[i] == '\\')) i++;
+            int s = i;
+            while (i < len && path[i] != '/' && path[i] != '\\') i++;
+            int n = i - s;
+            if (n == 1 && path[s] == '.') return true;
+            if (n == 2 && path[s] == '.' && path[s + 1] == '.') return true;
+        }
+        return false;
+    }
+
+    // Confined lookup: relative to the directory (dirGen, dirStart). No "." / "..", so the directory
+    // handle is a real boundary. Same return convention as Open.
+    public static int OpenAt(uint dirGen, uint dirStart, char* path, int len, FatEnt* res, uint* gen)
+    {
+        Mutex* m = Locks.FatMutex();
+        Mutex.Acquire(m);
+        int r;
+        if (!Mounted) r = Rings.ENoVol;
+        else if (dirGen != Gen) r = Rings.EBadObj;
+        else if (HasDot(path, len)) r = Rings.EInval;
+        else if (!LookupFrom(dirStart < 2 ? RootCluster : dirStart, path, len, res)) r = Err == 3 ? Rings.EIo : Rings.ENoEnt;
         else
         {
             if ((res->Attr & 0x10) != 0 && res->Cluster < 2) res->Cluster = RootCluster;

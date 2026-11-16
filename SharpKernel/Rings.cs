@@ -1,8 +1,7 @@
-// Rings.cs - Phase 4: per-process SQ/CQ rings, the doorbell, the kernel worker.
-// maps the read-only info page. 4c: OpChanWait/OpChanWake, parking. 4d: surface ops + OpPresent.
+// Rings.cs - Phase 4: per-process SQ/CQ rings, the doorbell, the kernel worker. Phase 7: new ops.
+// maps the read-only info page. OpChanWait parks the process until a message arrives.
 // Single CPU assumed: the doorbell runs with IF=0, so the worker cannot run between "mark work" and
 // "block the app". SMP (Phase 8) needs a real wake-up protocol here.
-
 unsafe struct Sqe { public uint Op, Flags; public ulong UserData, A0, A1, A2, A3, A4, A5; }   // 64 bytes
 unsafe struct Cqe { public ulong UserData; public int Result; public uint Flags; }            // 16 bytes
 
@@ -16,11 +15,17 @@ static unsafe class Rings
     // Operation codes (user-visible, in SQEs).
     public const uint OpNop = 0, OpWrite = 1, OpExit = 2, OpYield = 3, OpSleep = 4,
                       OpChanWait = 5, OpChanWake = 6, OpSurfCreate = 7, OpSurfDestroy = 8, OpPresent = 9,
-                      OpOpen = 10, OpRead = 11, OpSeek = 12, OpClose = 13, OpReadDir = 14;
+                      OpOpen = 10, OpRead = 11, OpSeek = 12, OpClose = 13, OpReadDir = 14,
+                      OpOpenAt = 15, OpChanSend = 16, OpChanRecv = 17, OpChanCreate = 18,
+                      OpMemCreate = 19, OpMemMap = 20, OpMemUnmap = 21, OpHandleInfo = 22, OpSetTls = 23,
+                      OpSpawn = 24, OpWait = 25, OpKill = 26;
+    // OpChanWake (6) is obsolete: OpChanSend wakes the receiver itself. It now returns EInval.
+    // OpSurfDestroy (8) is OpClose for a surface handle.
 
     // Error codes
     public const int EInval = -1, EFault = -2, E2Big = -3, EBadObj = -4, ENoMem = -5, ERange = -6, EBusy = -7,
-                     ENoVol = -8, EIo = -9, ENoEnt = -10, EType = -11;
+                     ENoVol = -8, EIo = -9, ENoEnt = -10, EType = -11, ENoCap = -12, EClosed = -13,
+                     EQuota = -14, EFull = -15;
 
     const uint SqEntries = 64, CqEntries = 128;
     const ulong CqOff = 0x100, SqOff = 0x1000;           // inside the 2-page ring area
@@ -34,6 +39,20 @@ static unsafe class Rings
     static Proc* head;                                    // registry, guarded by RingMutex
 
     // ------------------------------------------------------------ setup
+
+    // Takes RingMutex unless the current thread already holds it. Pass the result to Leave.
+    public static bool Enter()
+    {
+        Mutex* m = Locks.RingMutex();
+        if (Sched.Ready && Cpu.IrqDepth == 0 && m->Owner == Sched.Current) return false;
+        Mutex.Acquire(m);
+        return true;
+    }
+
+    public static void Leave(bool took)
+    {
+        if (took) Mutex.Release(Locks.RingMutex());
+    }
 
     public static bool Init()
     {
@@ -60,27 +79,48 @@ static unsafe class Rings
         p->Ring = r;
         ((uint*)r)[4] = 1;                                // Flags.NEEDS_WAKEUP
 
-        Mutex* m = Locks.RingMutex();
-        Mutex.Acquire(m);
+        bool took = Enter();
         p->NextReg = head; head = p;
-        Mutex.Release(m);
+        Leave(took);
         return true;
     }
 
-    // Waits for the worker to finish with p (it drains under the same mutex), then drops everything
-    // the kernel shares with other processes: channel ends (waking a parked peer) and surfaces.
+    // Waits for the worker to finish with p (it drains under the same mutex), then closes every handle:
+    // channel ends (waking a parked peer), memory objects (freeing them when this was the last holder).
     // Safe to call twice.
     public static void Unregister(Proc* p)
     {
-        Mutex* m = Locks.RingMutex();
-        Mutex.Acquire(m);
+        bool took = Enter();
         if (head == p) head = p->NextReg;
         else for (Proc* q = head; q != null; q = q->NextReg)
             if (q->NextReg == p) { q->NextReg = p->NextReg; break; }
         p->NextReg = null;
-        Channels.DetachAll(p);
-        Surfaces.DetachAll(p);
-        Mutex.Release(m);
+        p->WaitSlot = 0;
+        Handles.CloseAll(p);
+        Leave(took);
+    }
+
+    // RingMutex held. A registered process by id, or null (it is gone, or not registered yet).
+    public static Proc* FindProc(ulong id)
+    {
+        for (Proc* q = head; q != null; q = q->NextReg)
+            if (q->Id == id) return q;
+        return null;
+    }
+
+    // RingMutex held. The process that holds an end of channel c, or null.
+    public static Proc* HolderOf(Channel* c)
+    {
+        for (Proc* q = head; q != null; q = q->NextReg)
+        {
+            if (q->Handles == null) continue;
+            for (uint i = 0; i < Handles.Max; i++)
+            {
+                Handle* h = q->Handles + i;
+                if (h->Kind == Handles.KChan && h->Obj == (void*)c) return q;
+            }
+        }
+        return null;
     }
 
     // Test helper: writes SQE idx without publishing it (the app bumps SqTail).
@@ -184,7 +224,7 @@ static unsafe class Rings
             Heap.Copy((void*)(p->Ring + CqOff + (ulong)(p->CqTailK & (CqEntries - 1)) * 16), &c, 16);
             p->CqTailK++;
 
-            if (action == ActExit) break;                 // nothing after Exit runs
+            if (action == ActExit || p->WaitSlot != 0) break;   // nothing after Exit or a parked OpChanWait runs
         }
 
         h[0] = p->SqHeadK;                                // publish for the app to read
@@ -192,8 +232,8 @@ static unsafe class Rings
 
         if (p->WaitSlot != 0)                             // an OpChanWait found nothing to read
         {
-            if (action == ActNone && app->State == ThreadState.Blocked) return;   // park: the peer's wake-up (or death) completes it
-            p->WaitSlot = 0;                              // app did not block (async doorbell), or exit/sleep wins
+            if (action == ActNone && app->State == ThreadState.Blocked) return;   // park: a send (or the peer's death) completes it
+            Channels.Unpark(p);                           // app did not block (async doorbell), or exit/sleep wins
         }
         Sched.Complete(&p->Done, app, action == ActExit, action == ActSleep ? sleepTicks : 0);
     }
@@ -203,14 +243,18 @@ static unsafe class Rings
         if (e == EInval) return "bad op or flags";
         if (e == EFault) return "bad user pointer";
         if (e == E2Big) return "too long";
-        if (e == EBadObj) return "bad channel or surface slot";
+        if (e == EBadObj) return "bad handle slot";
         if (e == ENoMem) return "out of memory";
-        if (e == ERange) return "out of range (rectangle outside the surface / seek outside the file)";
-        if (e == EBusy) return "no free slot";
+        if (e == ERange) return "out of range (rectangle outside the surface / seek outside the file / address outside the map area)";
+        if (e == EBusy) return "no free slot (or already mapped)";
         if (e == ENoVol) return "no volume mounted (run 'mount')";
         if (e == EIo) return "disk read failed";
         if (e == ENoEnt) return "no such file or directory";
         if (e == EType) return "wrong object type";
+        if (e == ENoCap) return "no capability for this operation (not granted)";
+        if (e == EClosed) return "peer closed the channel";
+        if (e == EQuota) return "over the process memory quota";
+        if (e == EFull) return "channel queue full";
         return "error";
     }
 
@@ -236,16 +280,38 @@ static unsafe class Rings
             return 0;
         }
         if (e->Op == OpChanWait) return Channels.Wait(p, e->A0);
-        if (e->Op == OpChanWake) return Channels.Wake(p, e->A0);
+        if (e->Op == OpChanWake) return EInval;           // obsolete
         if (e->Op == OpSurfCreate) return Surfaces.CreateLocked(p, e->A0, e->A1);   // returns the slot
         if (e->Op == OpSurfDestroy) return Surfaces.DestroyLocked(p, e->A0);
         if (e->Op == OpPresent) return Surfaces.Present(p, e);
         if (e->Op == OpOpen) return Files.DoOpen(p, e->A0, e->A1, e->A2);
         if (e->Op == OpRead) return Files.DoRead(p, e->A0, e->A1, e->A2);
         if (e->Op == OpSeek) return Files.DoSeek(p, e->A0, (long)e->A1, e->A2);
-        if (e->Op == OpClose) return Files.DoClose(p, e->A0);
+        if (e->Op == OpClose) return Handles.DoClose(p, e->A0);
         if (e->Op == OpReadDir) return Files.DoReadDir(p, e->A0, e->A1);
+        if (e->Op == OpOpenAt) return Files.DoOpenAt(p, e->A0, e->A1, e->A2, e->A3);
+        if (e->Op == OpChanSend) return Channels.DoSend(p, e);
+        if (e->Op == OpChanRecv) return Channels.DoRecv(p, e->A0, e->A1);
+        if (e->Op == OpChanCreate) return Channels.DoCreate(p);
+        if (e->Op == OpMemCreate) return MemObjs.DoCreate(p, e->A0, e->A1);
+        if (e->Op == OpMemMap) return MemObjs.DoMap(p, e->A0, e->A1, e->A2);
+        if (e->Op == OpMemUnmap) return MemObjs.DoUnmap(p, e->A0);
+        if (e->Op == OpHandleInfo) return Handles.DoInfo(p, e->A0, e->A1);
+        if (e->Op == OpSetTls) return DoSetTls(p, e->A0);
+        if (e->Op == OpSpawn) return ProcRefs.DoSpawn(p, e);
+        if (e->Op == OpWait) return ProcRefs.DoWait(p, e->A0);
+        if (e->Op == OpKill) return ProcRefs.DoKill(p, e->A0);
         return EInval;
+    }
+
+    // The process's main thread gets this value in FS_BASE from its next switch-in on. 0 clears it.
+    static int DoSetTls(Proc* p, ulong va)
+    {
+        if (va >= UserTop) return ERange;                 // user addresses only; also keeps it canonical
+        Thread* t = p->Main;
+        if (t == null) return EInval;
+        t->FsBase = va;
+        return 0;
     }
 
     // ------------------------------------------------------------ user memory

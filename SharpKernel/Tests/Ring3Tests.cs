@@ -124,9 +124,6 @@ static unsafe class Ring3Tests
     public static bool Handle(char* cmd, int n)
     {
         if (Is(cmd, n, "ring3info")) { RunInfo(); return true; }
-        if (Is(cmd, n, "ring3chan")) { RunChan(0); return true; }
-        if (Is(cmd, n, "ring3chanwait")) { RunChan(1); return true; }
-        if (Is(cmd, n, "ring3chanbad")) { RunChan(2); return true; }
         if (Is(cmd, n, "ring3draw")) { RunDraw(false); return true; }
         if (Is(cmd, n, "ring3drawkill")) { RunDraw(true); return true; }
         return false;
@@ -189,44 +186,6 @@ static unsafe class Ring3Tests
         if (!Go(r)) return;
         Efi.Print("  writer: stores to the read-only info page, expect #PF err 0x7 and nothing else dying\n");
         if (!Go(w)) return;
-        Settle(procs0, f0, h0);
-    }
-
-    // ------------------------------------------------------------ ring3chan*
-
-    static void RunChan(int mode)
-    {
-        ulong procs0 = Procs.Count, f0 = Frames(), h0 = Heap.Used;
-
-        if (mode == 0) Efi.Print("  40 messages through 16 slots; expect receiver PASS, read back 0x28\n");
-        else if (mode == 1) Efi.Print("  receiver sleeps in OpChanWait; expect PASS, read back 0xABCDEF\n");
-        else Efi.Print("  hostile tail 0xFFFFFFF0; expect 'bad channel index caught' and nobody crashing\n");
-
-        string sp = mode == 0 ? ProgSend : (mode == 1 ? ProgWakeSend : ProgBadSend);
-        string rp = mode == 1 ? ProgWaitRecv : ProgRecv;
-
-        ulong cs = 0, cr = 0;
-        Proc* s = Spawn(sp, &cs);
-        if (s == null) return;
-        Proc* r = Spawn(rp, &cr);
-        if (r == null) { Procs.Destroy(s); return; }
-
-        uint sa = 0, sb = 0;
-        if (!Channels.Connect(s, r, &sa, &sb))
-        {
-            Procs.Destroy(s); Procs.Destroy(r);
-            Efi.Print("  channel connect failed\n");
-            return;
-        }
-
-        if (mode == 1)
-        {
-            Rings.Prefill(r, 0, Rings.OpChanWait, 0, 1, sb, 0);
-            Rings.Prefill(s, 0, Rings.OpChanWake, 0, 2, sa, 0);
-        }
-
-        Efi.Print("  receiver:"); if (!Go(r)) return;      // receiver first, so it is asleep before the sender publishes
-        Efi.Print("  sender  :"); if (!Go(s)) return;
         Settle(procs0, f0, h0);
     }
 

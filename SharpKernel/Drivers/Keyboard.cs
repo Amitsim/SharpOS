@@ -1,27 +1,39 @@
-// Keyboard.cs - i8042 init, polling (default) or IRQ1 mode, ring buffer, TryRead().
+// Keyboard.cs - i8042 init, polling (default) or IRQ1 mode, byte ring for the shell,
+// event ring for apps (Phase 7: see Input.cs).
 
 static unsafe class Keyboard
 {
     const string Lower = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
     const string Upper = "\0\0!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 
+    public const uint ModShift = 1, ModCtrl = 2, ModAlt = 4;
+    public const uint KeyEsc = 0x100, KeyUp = 0x101, KeyDown = 0x102, KeyLeft = 0x103, KeyRight = 0x104,
+                      KeyHome = 0x105, KeyEnd = 0x106, KeyPgUp = 0x107, KeyPgDn = 0x108,
+                      KeyIns = 0x109, KeyDel = 0x10A, KeyF1 = 0x110;
+
+    const uint EvSlots = 128;                  // power of two, 5 u32 each
+
     static byte* buf;
     static uint head, tail;
-    static bool shift, ext;
+    static uint* evbuf;
+    static uint evW, evR;
+    static bool shift, ext, ctrl, alt;
 
     // Diagnostics, filled by InitHw()
-    public static bool Present;       // a controller answers on 0x64
-    public static bool ResetOk;       // keyboard acked reset and returned 0xAA
-    public static bool Translated;    // controller translates set 2 -> set 1 (our tables are set 1)
-    public static bool IrqMode;       // false = TryRead() polls the ports itself, IRQ1 off at the controller
-    public static uint IrqBytes, PollBytes;    // bytes taken by the IRQ1 handler / by polling
+    public static bool Present;
+    public static bool ResetOk;
+    public static bool Translated;
+    public static bool IrqMode;
+    public static uint IrqBytes, PollBytes;
     public static byte LastScan;
 
     public static bool Init()
     {
         ulong p = Pmm.AllocPage();
-        if (p == 0) return false;
+        ulong q = Pmm.AllocPage();
+        if (p == 0 || q == 0) return false;
         buf = (byte*)p;
+        evbuf = (uint*)q;
         return true;
     }
 
@@ -47,7 +59,6 @@ static unsafe class Keyboard
         for (int i = 0; i < 256 && (Cpu.In(0x64) & 1) != 0; i++) Cpu.In(0x60);
     }
 
-    // Byte to the keyboard; true on ACK (0xFA), retries on 0xFE (resend).
     static bool Send(byte b)
     {
         for (int t = 0; t < 3; t++)
@@ -63,31 +74,29 @@ static unsafe class Keyboard
     static int ReadConfig() { Cmd(0x20); return Read(); }
     static void WriteConfig(int c) { Cmd(0x60); Put((byte)c); }
 
-    // Call AFTER ExitBootServices (firmware owns the controller before that), interrupts off.
-    // Leaves the controller in polling mode: no IRQ1 needed.
     public static bool InitHw()
     {
-        if (Cpu.In(0x64) == 0xFF) return false;        // floating bus: no i8042
+        if (Cpu.In(0x64) == 0xFF) return false;
         Present = true;
 
-        Cmd(0xAD); Cmd(0xA7);                          // disable both ports
+        Cmd(0xAD); Cmd(0xA7);
         Drain();
 
         int cfg = ReadConfig();
         if (cfg < 0) return false;
-        cfg = (cfg & ~0x13) | 0x40;                    // IRQ1 off, IRQ12 off, port-1 clock on, translation on
+        cfg = (cfg & ~0x13) | 0x40;
         WriteConfig(cfg);
 
-        Cmd(0xAA); Read();                             // self test (expect 0x55); may reset the config...
-        WriteConfig(cfg);                              // ...so write it again
+        Cmd(0xAA); Read();
+        WriteConfig(cfg);
 
-        Cmd(0xAE);                                     // enable port 1
+        Cmd(0xAE);
         Drain();
 
-        if (Send(0xFF)) ResetOk = Read() == 0xAA;      // reset + BAT
+        if (Send(0xFF)) ResetOk = Read() == 0xAA;
         Drain();
-        if (Send(0xF0)) Send(0x02);                    // scan code set 2; controller translates to set 1
-        Send(0xF4);                                    // enable scanning
+        if (Send(0xF0)) Send(0x02);
+        Send(0xF4);
         Drain();
 
         int c = ReadConfig();
@@ -96,7 +105,6 @@ static unsafe class Keyboard
         return true;
     }
 
-    // Enable/disable IRQ1 at the controller. Use once the APIC path delivers it.
     public static void SetIrq(bool on)
     {
         int c = ReadConfig();
@@ -115,8 +123,8 @@ static unsafe class Keyboard
         }
     }
 
-    // ---- Ring buffer. head/tail, shift, ext and the i8042 data port are protected by
-    // ---- Locks.KeyboardQueue()->Guard. Producers: IRQ1, the input thread. Consumers: readers.
+    // ---- Everything below head/tail/evW/evR, the modifier flags and the i8042 data port is protected
+    // ---- by Locks.KeyboardQueue()->Guard. Producers: IRQ1, the input thread. Consumers: readers.
 
     // Caller holds the guard. Pushes one char and wakes the sleeping reader.
     static void PushLocked(byte c)
@@ -124,6 +132,56 @@ static unsafe class Keyboard
         buf[head & 4095] = c;
         head++;
         Sched.WakeAllLocked(Locks.KeyboardQueue());
+    }
+
+    // Caller holds the guard.
+    static void EvPush(uint type, uint key, uint mods)
+    {
+        if (evW - evR >= EvSlots) return;                   // full: drop
+        uint* e = evbuf + (evW & (EvSlots - 1)) * 5;
+        e[0] = type; e[1] = key; e[2] = mods; e[3] = 0; e[4] = 0;
+        evW++;
+    }
+
+    // Caller holds the guard. While an app owns the keyboard events go to the event ring only,
+    // otherwise printable keys go to the shell's byte ring.
+    static void Emit(bool down, uint key, uint mods)
+    {
+        if (Input.Active != 0) { EvPush(down ? Input.EvKeyDown : Input.EvKeyUp, key, mods); return; }
+        if (down && key < 0x80) PushLocked((byte)key);
+    }
+
+    // Key event from another driver (USB). Takes the guard.
+    public static void Event(bool down, uint key, uint mods)
+    {
+        SpinLock* l = &Locks.KeyboardQueue()->Guard;
+        ulong f = Lock.Acquire(l);
+        Emit(down, key, mods);
+        Lock.Release(l, f);
+    }
+
+    // Pops one event as { type, key, mods, x, y } into o[0..4].
+    public static bool PopEvent(uint* o)
+    {
+        SpinLock* l = &Locks.KeyboardQueue()->Guard;
+        ulong f = Lock.Acquire(l);
+        bool ok = evR != evW;
+        if (ok)
+        {
+            uint* e = evbuf + (evR & (EvSlots - 1)) * 5;
+            for (int i = 0; i < 5; i++) o[i] = e[i];
+            evR++;
+        }
+        Lock.Release(l, f);
+        return ok;
+    }
+
+    public static void FlushEvents()
+    {
+        SpinLock* l = &Locks.KeyboardQueue()->Guard;
+        ulong f = Lock.Acquire(l);
+        evR = evW;
+        Lock.Release(l, f);
     }
 
     public static void Inject(char c)
@@ -143,25 +201,57 @@ static unsafe class Keyboard
         Lock.Release(l, f);
     }
 
-    // Caller holds the guard.
+    static uint BaseKey(uint code)
+    {
+        if (code == 0x01) return KeyEsc;
+        if (code >= 0x3B && code <= 0x44) return KeyF1 + (code - 0x3B);
+        if (code == 0x57) return KeyF1 + 10;
+        if (code == 0x58) return KeyF1 + 11;
+        if (code >= 58) return 0;
+        return (uint)(shift ? Upper[(int)code] : Lower[(int)code]);     // '\0' -> 0 = no key
+    }
+
+    static uint ExtKey(uint code)
+    {
+        if (code == 0x48) return KeyUp;
+        if (code == 0x50) return KeyDown;
+        if (code == 0x4B) return KeyLeft;
+        if (code == 0x4D) return KeyRight;
+        if (code == 0x47) return KeyHome;
+        if (code == 0x4F) return KeyEnd;
+        if (code == 0x49) return KeyPgUp;
+        if (code == 0x51) return KeyPgDn;
+        if (code == 0x52) return KeyIns;
+        if (code == 0x53) return KeyDel;
+        if (code == 0x35) return (uint)'/';                              // keypad /
+        if (code == 0x1C) return (uint)'\n';                             // keypad enter
+        return 0;
+    }
+
+    // Caller holds the guard. Scan code set 1 (the controller translates set 2).
     public static void OnScanCode(byte sc)
     {
         LastScan = sc;
         if (sc == 0xE0) { ext = true; return; }
-        if (ext) { ext = false; return; }
+        if (sc == 0xE1) return;                                          // Pause: ignored
 
+        bool e = ext;
+        ext = false;
         bool brk = (sc & 0x80) != 0;
-        int code = sc & 0x7F;
+        uint code = (uint)(sc & 0x7F);
 
-        if (code == 0x2A || code == 0x36) { shift = !brk; return; }
-        if (brk || code >= 58) return;
+        if (!e && (code == 0x2A || code == 0x36)) { shift = !brk; return; }
+        if (code == 0x1D) { ctrl = !brk; return; }                       // left or right ctrl
+        if (code == 0x38) { alt = !brk; return; }                        // left alt or AltGr
+        if (e && code == 0x2A) return;                                   // fake shift around PrtSc / Ins etc.
 
-        char c = shift ? Upper[code] : Lower[code];
-        if (c == '\0') return;
-        PushLocked((byte)c);
+        uint key = e ? ExtKey(code) : BaseKey(code);
+        if (key == 0) return;
+
+        uint mods = (shift ? ModShift : 0u) | (ctrl ? ModCtrl : 0u) | (alt ? ModAlt : 0u);
+        Emit(!brk, key, mods);
     }
 
-    // Polls the i8042 data port. Always allowed: a dead IRQ1 can no longer kill the keyboard.
     public static void Poll()
     {
         if (!Present) return;
@@ -172,14 +262,13 @@ static unsafe class Keyboard
             byte st = Cpu.In(0x64);
             if ((st & 1) == 0) break;
             byte sc = Cpu.In(0x60);
-            if ((st & 0x20) != 0) continue;            // aux (mouse) byte: drop
+            if ((st & 0x20) != 0) continue;
             PollBytes++;
             OnScanCode(sc);
         }
         Lock.Release(l, f);
     }
 
-    // Non-blocking. Before the scheduler runs nobody else polls, so do it here.
     public static int TryRead()
     {
         if (!Sched.Ready) { Xhci.Poll(); Poll(); }
@@ -192,7 +281,6 @@ static unsafe class Keyboard
         return r;
     }
 
-    // Sleeps until a key arrives.
     public static int ReadBlocking()
     {
         while (true)
@@ -214,19 +302,20 @@ static unsafe class Keyboard
                 Lock.Release(&q->Guard, f);
                 return c;
             }
-            Sched.Wait(q, f);                          // drops the guard, sleeps until PushLocked()
+            Sched.Wait(q, f);
         }
     }
 
-    // Background poller for the USB keyboard and the PS/2 port. Sole owner of Xhci.Poll()
-    // once the scheduler runs.
+    // Background poller for the USB keyboard and the PS/2 port, and the pump that moves key events
+    // into the focused app's channel.
     public static void InputThread(ulong arg)
     {
         while (true)
         {
             Xhci.Poll();
             Poll();
-            Sched.Reap();               // free Dead threads (stack + struct)
+            Input.Pump();
+            Sched.Reap();
             Sched.SleepTicks(1);
         }
     }

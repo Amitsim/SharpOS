@@ -21,6 +21,7 @@ unsafe struct Thread
     public uint IsUser;
     public ulong Pml4;             // address space this thread runs in
     public Proc* Proc;             // owning process, null for kernel threads
+    public ulong FsBase;           // FS_BASE (TLS pointer) written on switch-in; 0 for kernel threads
 }
 
 static unsafe class Sched
@@ -36,6 +37,7 @@ static unsafe class Sched
     static Thread* boot;
     static Thread* idle;
     static ulong nextId;
+    static ulong curFs;                          // what is currently in MSR 0xC0000100
 
     // ------------------------------------------------------------ thread bodies
 
@@ -139,7 +141,7 @@ static unsafe class Sched
     }
 
     // Thread whose first "interrupt return" lands in ring 3 at rip with the given user stack.
-    static Thread* MakeUser(Proc* p, ulong rip, ulong userRsp, ulong arg)
+    static Thread* MakeUser(Proc* p, ulong rip, ulong userRsp, ulong arg, ulong fs)
     {
         Thread* t = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
         if (t == null) return null;
@@ -169,17 +171,20 @@ static unsafe class Sched
         t->IsUser = 1;
         t->Pml4 = p != null ? p->Pml4 : Paging.Pml4;
         t->Proc = p;
+        t->FsBase = fs;
         return t;
     }
 
-    public static Thread* CreateUser(ulong rip, ulong userRsp, ulong arg) => CreateUserIn(null, rip, userRsp, arg);
+    public static Thread* CreateUser(ulong rip, ulong userRsp, ulong arg) => CreateUserIn(null, rip, userRsp, arg, 0);
 
-    public static Thread* CreateUserIn(Proc* p, ulong rip, ulong userRsp, ulong arg)
+    public static Thread* CreateUserIn(Proc* p, ulong rip, ulong userRsp, ulong arg) => CreateUserIn(p, rip, userRsp, arg, 0);
+
+    public static Thread* CreateUserIn(Proc* p, ulong rip, ulong userRsp, ulong arg, ulong fs)
     {
         if (!Ready) return null;
         Reap();
 
-        Thread* t = MakeUser(p, rip, userRsp, arg);
+        Thread* t = MakeUser(p, rip, userRsp, arg, fs);
         if (t == null) return null;
         if (p != null) p->Main = t;
 
@@ -278,6 +283,7 @@ static unsafe class Sched
         next->State = ThreadState.Running;
         if (next != cur) { Current = next; Switches++; }
         if (next->Pml4 != cur->Pml4) Cpu.WriteCr3(next->Pml4);
+        if (next->FsBase != curFs) { Cpu.Wrmsr(0xC0000100, next->FsBase); curFs = next->FsBase; }
         Cpu.SetKernelStack(next->KernelStackTop);
         NeedResched = false;
 

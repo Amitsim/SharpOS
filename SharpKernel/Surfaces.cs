@@ -1,20 +1,19 @@
-// Surfaces.cs - Phase 4d: off-screen pixel buffers a process draws into with plain stores.
+// Surfaces.cs - Phase 4d, rebuilt on memory objects (Phase 7).
 //
-// A surface is W x H x 4 bytes (tight pitch = W * 4), physically contiguous, mapped User|Write
-// (owned = false) at Va(slot) in the process. Pixels use the framebuffer's native format
+// A surface is a memory object that is physically contiguous, has W x H set (tight pitch = W * 4) and is
+// mapped User|Write|NX by the kernel at Va(slot) in the process. It is an ordinary handle: it can be sent
+// through a channel (a compositor receives it and presents it), closed with OpClose, and its pages are
+// charged to the creator's quota like any other memory object. Pixels use the framebuffer's native format
 // (Info.PixelFormat), so OpPresent is a straight row copy.
 //
 // OpPresent (A0 = slot, A1 = sy<<32 | sx, A2 = h<<32 | w, A3 = dy<<32 | dx):
 //   the SOURCE rect must lie inside the surface (else rejected), the DESTINATION is clamped to the
 //   screen (partly or fully off-screen is fine, never an error).
 //
-// Locking: everything runs under RingMutex. Create/Destroy from the shell use the wrappers.
-
-unsafe struct Surf { public ulong Phys; public uint W, H, Pages, Used; }
+// Locking: everything runs under RingMutex. Create from the shell/tests uses the wrapper.
 
 static unsafe class Surfaces
 {
-    public const uint Max = 2;                               // surfaces per process
     public const ulong BaseVa = Rings.SysVa + 0x1000000;     // slot i at BaseVa + i * Stride
     public const ulong Stride = 0x1000000;                   // 16 MiB of address space per slot
     const ulong MaxPages = 4096;                             // 16 MiB of pixels
@@ -34,62 +33,49 @@ static unsafe class Surfaces
     // RingMutex held (the worker's OpSurfCreate calls this directly).
     public static int CreateLocked(Proc* p, ulong w, ulong h)
     {
-        if (p->Surfs == null || w == 0 || h == 0 || w > 4096 || h > 4096) return Rings.EInval;
+        if (p->Handles == null || w == 0 || h == 0 || w > 4096 || h > 4096) return Rings.EInval;
         ulong pages = (w * h * 4 + 4095) / 4096;
         if (pages > MaxPages) return Rings.E2Big;
 
-        uint slot = 0;
-        while (slot < Max && p->Surfs[slot].Used != 0) slot++;
-        if (slot == Max) return Rings.EBusy;
+        int slot = Handles.Alloc(p);
+        if (slot < 0) return Rings.EBusy;
 
-        ulong ph = Pmm.AllocPages(pages);
-        if (ph == 0) return Rings.ENoMem;
-        Pmm.Zero(ph, pages);
+        int err = 0;
+        MemObj* o = MemObjs.Create(p, pages, true, &err);
+        if (o == null) return err;
+        o->W = (uint)w;
+        o->H = (uint)h;
 
-        ulong va = Va(slot);
-        for (ulong i = 0; i < pages; i++)
-        {
-            if (Paging.MapUser(p->Pml4, va + i * 4096, ph + i * 4096, true, false) == PageResult.Ok) continue;
-            for (ulong j = 0; j < i; j++) Paging.Unmap(p->Pml4, va + j * 4096);
-            Pmm.Free(ph, pages);
-            return Rings.ENoMem;
-        }
+        ulong va = Va((uint)slot);
+        if (!MemObjs.MapPages(p, o, va, true)) { MemObjs.Unref(o); return Rings.ENoMem; }
 
-        Surf* s = p->Surfs + slot;
-        s->Phys = ph; s->W = (uint)w; s->H = (uint)h; s->Pages = (uint)pages; s->Used = 1;
-        return (int)slot;
+        Handle* hd = p->Handles + slot;
+        hd->Obj = o;
+        hd->Va = va;
+        hd->Rights = Handles.RRead | Handles.RWrite | Handles.RTransfer;
+        hd->Kind = Handles.KMem;                                    // last
+        return slot;
     }
 
-    // RingMutex held.
+    // RingMutex held. OpSurfDestroy: close, but only if it really is a surface.
     public static int DestroyLocked(Proc* p, ulong slot)
     {
-        if (p->Surfs == null || slot >= Max || p->Surfs[slot].Used == 0) return Rings.EBadObj;
-        Surf* s = p->Surfs + slot;
-        ulong va = Va((uint)slot);
-        for (ulong i = 0; i < s->Pages; i++) Paging.Unmap(p->Pml4, va + i * 4096);
-        Pmm.Free(s->Phys, s->Pages);
-        s->Used = 0; s->Phys = 0;
+        Handle* h = Handles.Get(p, slot);
+        if (h == null) return Rings.EBadObj;
+        if (h->Kind != Handles.KMem || ((MemObj*)h->Obj)->W == 0) return Rings.EType;
+        Handles.Release(p, h, true);
         return 0;
-    }
-
-    // RingMutex held (Rings.Unregister). The address space is about to be freed, so no unmapping.
-    public static void DetachAll(Proc* p)
-    {
-        if (p->Surfs == null) return;
-        for (uint i = 0; i < Max; i++)
-        {
-            Surf* s = p->Surfs + i;
-            if (s->Used == 0) continue;
-            Pmm.Free(s->Phys, s->Pages);
-            s->Used = 0; s->Phys = 0;
-        }
     }
 
     // OpPresent, worker thread. The SQE is already a private copy.
     public static int Present(Proc* p, Sqe* e)
     {
-        if (p->Surfs == null || e->A0 >= Max || p->Surfs[e->A0].Used == 0) return Rings.EBadObj;
-        Surf* s = p->Surfs + e->A0;
+        Handle* hd = Handles.Get(p, e->A0);
+        if (hd == null) return Rings.EBadObj;
+        if (hd->Kind != Handles.KMem) return Rings.EType;
+        MemObj* s = (MemObj*)hd->Obj;
+        if (s->W == 0 || s->Contig == 0) return Rings.EType;       // not a surface
+        if ((hd->Rights & Handles.RRead) == 0) return Rings.ENoCap;
 
         ulong sx = (uint)e->A1, sy = e->A1 >> 32;
         ulong w = (uint)e->A2, h = e->A2 >> 32;
@@ -104,7 +90,7 @@ static unsafe class Surfaces
         if (w > sw - dx) w = sw - dx;
         if (h > sh - dy) h = sh - dy;
 
-        uint* src = (uint*)(s->Phys + sy * s->W * 4 + sx * 4);
+        uint* src = (uint*)(s->Frames[0] + sy * s->W * 4 + sx * 4);
         Gfx.Blit((int)dx, (int)dy, (int)w, (int)h, src, s->W);
         return 0;
     }

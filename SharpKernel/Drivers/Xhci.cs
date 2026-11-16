@@ -635,21 +635,60 @@ static unsafe class Xhci
         Wr(Db, DevSlot * 4, KbdDci);
     }
 
+    // HID usage -> key value (same values as the PS/2 path). 0 = ignore.
+    static uint UsbKey(byte k, bool shift)
+    {
+        if (k >= 4 && k <= 0x38)
+        {
+            char c = shift ? KUpper[k - 4] : KLower[k - 4];
+            if (c != '\0') return (uint)c;
+        }
+        if (k == 0x29) return Keyboard.KeyEsc;
+        if (k >= 0x3A && k <= 0x45) return Keyboard.KeyF1 + (uint)(k - 0x3A);
+        if (k == 0x49) return Keyboard.KeyIns;
+        if (k == 0x4A) return Keyboard.KeyHome;
+        if (k == 0x4B) return Keyboard.KeyPgUp;
+        if (k == 0x4C) return Keyboard.KeyDel;
+        if (k == 0x4D) return Keyboard.KeyEnd;
+        if (k == 0x4E) return Keyboard.KeyPgDn;
+        if (k == 0x4F) return Keyboard.KeyRight;
+        if (k == 0x50) return Keyboard.KeyLeft;
+        if (k == 0x51) return Keyboard.KeyDown;
+        if (k == 0x52) return Keyboard.KeyUp;
+        return 0;
+    }
+
     static void HandleReport()
     {
         byte* r = xb + 3072;
         byte* prev = xb + 3088;
         KbdReports++;
-        bool shift = (r[0] & 0x22) != 0;
-        for (int i = 2; i < 8; i++)
+        if (r[2] == 1) return;                               // rollover error report: ignore, keep prev
+
+        uint m = r[0];
+        bool shift = (m & 0x22) != 0;
+        uint mods = (shift ? Keyboard.ModShift : 0u) | ((m & 0x11) != 0 ? Keyboard.ModCtrl : 0u)
+                  | ((m & 0x44) != 0 ? Keyboard.ModAlt : 0u);
+
+        for (int i = 2; i < 8; i++)                          // released: in prev, not in r
+        {
+            byte k = prev[i];
+            if (k < 4) continue;
+            bool held = false;
+            for (int j = 2; j < 8; j++) if (r[j] == k) held = true;
+            if (held) continue;
+            uint key = UsbKey(k, (prev[0] & 0x22) != 0);
+            if (key != 0) Keyboard.Event(false, key, mods);
+        }
+        for (int i = 2; i < 8; i++)                          // pressed: in r, not in prev
         {
             byte k = r[i];
-            if (k < 4 || k > 0x38) continue;
+            if (k < 4) continue;
             bool was = false;
             for (int j = 2; j < 8; j++) if (prev[j] == k) was = true;
-            if (was) continue;                               // still held from the last report
-            char c = shift ? KUpper[k - 4] : KLower[k - 4];
-            if (c != '\0') Keyboard.Inject(c);
+            if (was) continue;
+            uint key = UsbKey(k, shift);
+            if (key != 0) Keyboard.Event(true, key, mods);
         }
         for (int i = 0; i < 8; i++) prev[i] = r[i];
     }

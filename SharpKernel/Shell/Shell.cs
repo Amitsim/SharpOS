@@ -136,9 +136,6 @@ static unsafe class Shell
             Efi.Print("  ring3io     ring write + bad-pointer rejections\n");
             Efi.Print("  ring3rings  50 ops: 1 doorbell vs 50 doorbells\n");
             Efi.Print("  ring3info   info page: 0-syscall reads + write faults\n");
-            Efi.Print("  ring3chan   40 msgs between two processes\n");
-            Efi.Print("  ring3chanwait  receiver sleeps, sender wakes it\n");
-            Efi.Print("  ring3chanbad   hostile index, receiver survives\n");
             Efi.Print("  ring3draw   surface + OpPresent\n");
             Efi.Print("  ring3drawkill  process dies holding a surface\n");
             Efi.Print("  mount     set root volume: mount <part#>\n");
@@ -149,7 +146,9 @@ static unsafe class Shell
             Efi.Print("  ring3dir  ring 3 lists a dir: ring3dir [path]\n");
             Efi.Print("  ring3filebad  hostile file ops, 17 rejections\n");
             Efi.Print("  ring3filekill process dies holding handles\n");
-            Efi.Print("  run       run an ELF from the mounted volume: run <path> [args]\n");
+            Efi.Print("  handletest  handles, channels that carry handles, memory objects, quota\n");
+            Efi.Print("  run       run an ELF: run [-r] <path> [args]  (@name = handle, @:input = keys, -r = ambient open)\n");
+            Efi.Print("  link      link <A> @:link -- <B> @:link  (two programs joined by a channel)\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -190,6 +189,7 @@ static unsafe class Shell
         else if (Elf.Handle(cmd, n)) { }
         else if (Ring3Tests.Handle(cmd, n)) { }
         else if (NvmeShell.Handle(cmd, n)) { }
+        else if (HandleTests.Dispatch(cmd, n)) { }
         else
         {
             Efi.Print("  unknown command (try 'help')\n");

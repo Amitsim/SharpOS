@@ -1,69 +1,73 @@
 unsafe struct Proc
 {
-    public ulong Id, Pml4, Pages;
+    public ulong Id, Pml4, Pages;   // Pages = frames charged to the quota (image, stack, TLS, memory objects)
     public Thread* Main;
     public ulong Ring;              // physical address of the 2-page ring area (kernel uses the identity map)
     public uint SqHeadK, CqTailK;   // the kernel's own indices
     public WaitQueue Done;          // the main thread waits here during a wait-doorbell
     public Proc* NextReg;           // ring registry link
-    public ChanEnd* Chans;          // Channels.Max entries (4c)
-    public Surf* Surfs;             // Surfaces.Max entries (4d)
-    public FileHandle* Handles;     // Files.Max entries (5): pure data, nothing to detach on teardown
-    public uint WaitSlot;           // parked in OpChanWait on slot WaitSlot-1, 0 = not parked (worker thread only)
-    public ulong ExitCode;          // Phase 6: set by OpExit
+    public Handle* Handles;         // Handles.Max entries (Phase 7): the ONLY thing a process can touch
+    public uint WaitSlot;           // parked in OpChanWait on handle slot WaitSlot-1, 0 = not parked
+    public ulong ExitCode;
     public uint ExitKind;           // 0 = no OpExit seen (killed or faulted), 1 = exited
+    public ulong Quota;             // max Pages
+    public uint Ambient;            // 1 = OpOpen (path from the volume root) allowed
+    public ProcRef* Ref;            // exit state, outlives this Proc (Phase 8)
 }
 
-// What a finished process leaves behind. The Proc itself is freed by Reap, so the result lives here
-// until someone collects it (the shell's `run`; Phase 8's OpWait will use the same idea).
 unsafe struct ExitRec { public ulong Id, Code; public uint Kind, Pad; }     // Kind: 1 = exited, 2 = killed
 
 static unsafe class Procs
 {
-    public static ulong Count;               // live processes
+    public static ulong Count;
     static ulong nextId = 1;
 
-    const uint ExitSlots = 8;                // power of two
+    public const ulong DefaultQuota = 16384;   // 64 MiB: a full 8192-page image + stack + TLS + room for memory objects
+
+    const uint ExitSlots = 8;                  // power of two
     static ExitRec* exits;
     static uint exitNext;
 
     // Thread context, after Heap.Init and Locks.Init.
     public static bool Init()
     {
+        if ((ulong)sizeof(Handle) != Handles.Size) return false;   // channel messages embed a Handle at a fixed layout
         exits = (ExitRec*)Heap.AllocZero((ulong)sizeof(ExitRec) * ExitSlots);
         return exits != null;
     }
 
     static void FreeTables(Proc* p)
     {
-        if (p->Chans != null) { Heap.Free(p->Chans); p->Chans = null; }
-        if (p->Surfs != null) { Heap.Free(p->Surfs); p->Surfs = null; }
         if (p->Handles != null) { Heap.Free(p->Handles); p->Handles = null; }
     }
 
-    // Empty address space, no threads yet.
+    // Empty address space, no threads yet. Ambient = 1 by default (old test helpers rely on it);
+    // Elf.Start overrides it.
     public static Proc* Create()
     {
         Proc* p = (Proc*)Heap.AllocZero((ulong)sizeof(Proc));
         if (p == null) return null;
 
-        p->Chans = (ChanEnd*)Heap.AllocZero((ulong)sizeof(ChanEnd) * Channels.Max);
-        p->Surfs = (Surf*)Heap.AllocZero((ulong)sizeof(Surf) * Surfaces.Max);
-        p->Handles = (FileHandle*)Heap.AllocZero((ulong)sizeof(FileHandle) * Files.Max);
-        if (p->Chans == null || p->Surfs == null || p->Handles == null) { FreeTables(p); Heap.Free(p); return null; }
+        p->Handles = (Handle*)Heap.AllocZero((ulong)sizeof(Handle) * Handles.Max);
+        if (p->Handles == null) { Heap.Free(p); return null; }
 
         p->Pml4 = Paging.NewAddressSpace();
         if (p->Pml4 == 0) { FreeTables(p); Heap.Free(p); return null; }
+        p->Quota = DefaultQuota;
+        p->Ambient = 1;
         p->Id = nextId++;
+        p->Ref = ProcRefs.New(p);
+        if (p->Ref == null) { FreeTables(p); Paging.FreeAddressSpace(p->Pml4); Heap.Free(p); return null; }
         Count++;
         if (!Rings.Attach(p)) { Destroy(p); return null; }
         return p;
     }
 
-    // Zeroed frame mapped at va in p's space, owned by p. exec = false sets NX. Returns its physical
-    // address, 0 on failure.
+    // Zeroed frame mapped at va in p's space, owned by p, charged to the quota.
+    // exec = false sets NX. Returns its physical address, 0 on failure or over quota.
     public static ulong MapNewX(Proc* p, ulong va, bool write, bool exec)
     {
+        if (p->Pages + 1 > p->Quota) return 0;
         ulong f = Pmm.AllocPage();
         if (f == 0) return 0;
         Pmm.Zero(f, 1);
@@ -78,10 +82,10 @@ static unsafe class Procs
     // Thread context. Sched.Reap calls this once the main thread is gone.
     public static void Destroy(Proc* p)
     {
-        Rings.Unregister(p);                 // also drops channel ends and frees surfaces (idempotent)
+        Rings.Unregister(p);                 // closes every handle (channels, memory objects) - idempotent
         if (Cpu.Cr3() == p->Pml4) Sched.Panic("destroying the live address space");
         Paging.FreeAddressSpace(p->Pml4);
-        FreeTables(p);                       // channel/surface/handle tables (file handles pin nothing)
+        FreeTables(p);
         Record(p);
         Heap.Free(p);
         Count--;
@@ -89,6 +93,7 @@ static unsafe class Procs
 
     static void Record(Proc* p)
     {
+        ProcRefs.Finish(p);
         if (exits == null) return;
         SpinLock* l = Locks.ExitLock();
         ulong f = Lock.Acquire(l);

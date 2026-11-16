@@ -1,4 +1,4 @@
-// FileTests.cs - shell commands for Phase 5. Hooked into Shell.Execute with one line:
+// FileTests.cs - shell commands for the file stack. Hooked into Shell.Execute with one line:
 //     else if (FileTests.Handle(cmd, n)) { }
 //
 //   mount <part#>        set the root volume (starts NVMe + GPT if needed). Remounting invalidates open handles.
@@ -10,7 +10,8 @@
 //   ring3filebad <path>  hostile inputs; expect 17 rejections (listed when it starts), nothing crashes
 //   ring3filekill <path> process faults while holding two handles; leak check must be clean
 //
-// Every ring3 test ends with the same leak check as the 4b-4d tests. All of them need a mounted volume.
+// Every ring3 test ends with the same leak check as the other ring3 tests. All of them need a mounted volume.
+// These tests use the ambient OpOpen (Procs.Create defaults Ambient = 1).
 
 static unsafe class FileTests
 {
@@ -86,7 +87,7 @@ static unsafe class FileTests
             else Efi.Print("  usage: mount <partition#>   (numbers come from 'parts')\n");
             return;
         }
-        if (EnsureMount((uint)v)) Efi.Print("  root volume set; ring 3 programs can open files from it\n");
+        if (EnsureMount((uint)v)) Efi.Print("  root volume set; programs can open files from it\n");
     }
 
     static void PutStr(byte* d, string s)
@@ -134,7 +135,7 @@ static unsafe class FileTests
     static void Ls2(char* c, int n)
     {
         if (!NeedVol()) return;
-        FileHandle h = default;
+        Handle h = default;
         int r = Files.OpenPath(c, n, &h);
         if (r != 0) { Err("open", r); return; }
         if (h.Kind != Files.KDir) { Efi.Print("  not a directory (try fatcat2)\n"); return; }
@@ -174,7 +175,7 @@ static unsafe class FileTests
     {
         if (!NeedVol()) return;
         if (n == 0) { Efi.Print("  usage: fatcat2 <path>\n"); return; }
-        FileHandle h = default;
+        Handle h = default;
         int r = Files.OpenPath(c, n, &h);
         if (r != 0) { Err("open", r); return; }
         if (h.Kind != Files.KFile) { Efi.Print("  is a directory (try fatls2)\n"); return; }
@@ -217,7 +218,7 @@ static unsafe class FileTests
     {
         if (!NeedVol()) return;
         if (n == 0) { Efi.Print("  usage: fattest <path>\n"); return; }
-        FileHandle h = default;
+        Handle h = default;
         int r = Files.OpenPath(c, n, &h);
         if (r != 0) { Err("open", r); return; }
         if (h.Kind != Files.KFile) { Efi.Print("  is a directory\n"); return; }
@@ -272,7 +273,7 @@ static unsafe class FileTests
         Efi.Print(okLen && okClu && okFat && okMid && okZero ? "  fattest PASS\n" : "  fattest FAIL\n");
     }
 
-    static int SeekTo(FileHandle* h, long off, ulong whence) => Files.SeekTo(h, off, whence);
+    static int SeekTo(Handle* h, long off, ulong whence) => Files.SeekTo(h, off, whence);
 
     // ------------------------------------------------------------ ring3 tests
 
@@ -295,7 +296,7 @@ static unsafe class FileTests
         Q(p, 6, Rings.OpClose, 0, 0, 0);
         Q(p, 7, Rings.OpRead, 0, TData + 0x100, 8);          // closed: must be rejected (ud 407)
 
-        Efi.Print("  expect the file's start printed twice, then 'ud 407 ... rejected: bad channel or surface slot'\n");
+        Efi.Print("  expect the file's start printed twice, then 'ud 407 ... rejected: bad handle slot'\n");
         if (!Ring3Tests.Go(p)) return;
         Ring3Tests.Settle(procs0, f0, h0);
     }
