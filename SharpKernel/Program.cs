@@ -24,20 +24,22 @@ static unsafe class Efi
 
     static void Write(char* s)
     {
-        Mutex* m = Locks.ConsoleMutex();
-        Mutex.Acquire(m);
+        bool lk = Locks.Ready && Cpu.Ready && !Cpu.Panicking;
+        SpinLock* l = Locks.ConsoleLock();
+        ulong f = lk ? Lock.Acquire(l) : 0;
         if (Gfx.Enabled) Gfx.Write(s);
         else if (!Exited) ST->ConOut->OutputString(ST->ConOut, s);
-        Mutex.Release(m);
+        if (lk) Lock.Release(l, f);
     }
 
     public static void Clear()
     {
-        Mutex* m = Locks.ConsoleMutex();
-        Mutex.Acquire(m);
+        bool lk = Locks.Ready && Cpu.Ready && !Cpu.Panicking;
+        SpinLock* l = Locks.ConsoleLock();
+        ulong f = lk ? Lock.Acquire(l) : 0;
         if (Gfx.Enabled) Gfx.Clear();
         else if (!Exited) ST->ConOut->ClearScreen(ST->ConOut);
-        Mutex.Release(m);
+        if (lk) Lock.Release(l, f);
     }
 
     public static void Print(string s)
@@ -250,6 +252,7 @@ unsafe class Program
         if (!Procs.Init()) { Efi.Print("procs init FAILED\n"); Efi.Halt(); }
         Sched.Create((void*)(delegate*<ulong, void>)&Rings.Worker, 0);
         Efi.Print("scheduler: running, input thread started\n");
+        Smp.Start();
 
         if (!Xhci.KbdActive) Keyboard.LiveTest(10);      // QEMU has a USB keyboard, so it skips this
         InitLauncher.Run();

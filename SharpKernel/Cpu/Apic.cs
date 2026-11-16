@@ -1,4 +1,4 @@
-﻿// Apic.cs - step 4: LAPIC + IOAPIC, LAPIC timer (100 Hz), PIC off.
+// Apic.cs - step 4: LAPIC + IOAPIC, LAPIC timer (100 Hz), PIC off.
 //
 // Vectors reuse the existing 48 stubs: 33 = keyboard (IRQ1 via IOAPIC), 34 = LAPIC timer,
 // 47 = LAPIC spurious. If anything fails before the commit point, Init() returns false
@@ -23,6 +23,84 @@ static unsafe class Apic
 
     static uint IoRd(byte* io, uint reg) { *(uint*)io = reg; return *(uint*)(io + 0x10); }
     static void IoWr(byte* io, uint reg, uint v) { *(uint*)io = reg; *(uint*)(io + 0x10) = v; }
+
+    static void WaitIcr()
+    {
+        ulong s = Cpu.Rdtsc();
+        while ((Rd(0x300) & 0x1000) != 0)
+            if (Cpu.Rdtsc() - s > 400000000UL) break;        // never hang the sender
+    }
+
+    // Fixed-delivery IPI to one CPU. Any context.
+    public static void SendIpi(uint apicId, byte vector)
+    {
+        if (!Active) return;
+        SpinLock* l = Locks.IpiLock();
+        ulong f = Lock.Acquire(l);
+        WaitIcr();
+        Wr(0x310, apicId << 24);
+        Wr(0x300, 0x4000u | vector);                         // level assert, edge, fixed
+        Lock.Release(l, f);
+    }
+
+    public static void SendSelf(byte vector)
+    {
+        if (!Active) return;
+        SpinLock* l = Locks.IpiLock();
+        ulong f = Lock.Acquire(l);
+        WaitIcr();
+        Wr(0x300, 0x40000u | 0x4000u | vector);              // shorthand: self
+        Lock.Release(l, f);
+    }
+
+    public static void SendAllButSelf(byte vector)           // 8b: halt-all, TLB shootdown
+    {
+        if (!Active) return;
+        SpinLock* l = Locks.IpiLock();
+        ulong f = Lock.Acquire(l);
+        WaitIcr();
+        Wr(0x300, 0xC0000u | 0x4000u | vector);
+        Lock.Release(l, f);
+    }
+
+    public static void SendRaw(uint apicId, uint low)
+    {
+        SpinLock* l = Locks.IpiLock();
+        ulong f = Lock.Acquire(l);
+        WaitIcr();
+        Wr(0x310, apicId << 24);
+        Wr(0x300, low);
+        Lock.Release(l, f);
+    }
+
+    // Panic only: no lock, NMI to everyone else.
+    public static void NmiOthers()
+    {
+        WaitIcr();
+        Wr(0x300, 0xC0000u | 0x4000u | 0x400u);
+    }
+
+    public static void Udelay(uint us)
+    {
+        ulong n = (TscKhz != 0 ? TscKhz : 2000000UL) / 1000 * us;
+        ulong s = Cpu.Rdtsc();
+        while (Cpu.Rdtsc() - s < n) { }
+    }
+
+    // On an AP, IF off. Same setup the BSP gets in Init(), without calibration or IOAPIC.
+    public static void InitAp()
+    {
+        ulong b = Cpu.Rdmsr(0x1B);
+        if ((b & 0x400) != 0) { Cpu.Wrmsr(0x1B, b & ~0xC00UL); }
+        Cpu.Wrmsr(0x1B, (Base & 0x000FFFFFFFFFF000UL) | 0x800);
+        Wr(0x80, 0);
+        Wr(0xF0, 0x100 | VecSpurious);
+        Wr(0x350, 0x10000);
+        Wr(0x360, 0x10000);
+        Wr(0x3E0, 3);
+        Wr(0x320, 0x20000 | VecTimer);
+        Wr(0x380, (uint)(TimerPerMs * 10));
+    }
 
     // ------------------------------------------------------------ IOAPIC
 
@@ -123,6 +201,7 @@ static unsafe class Apic
         Wr(0x80, 0);                           // TPR: accept everything
         Wr(0xF0, 0x100 | VecSpurious);         // software enable + spurious vector
         Id = Rd(0x20) >> 24;
+        Cpu.Bsp->ApicId = Id;
 
         if (!Calibrate()) return false;        // nothing irreversible done yet
 

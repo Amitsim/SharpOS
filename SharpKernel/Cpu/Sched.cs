@@ -1,43 +1,48 @@
-// Sched.cs - preemptive round-robin scheduler. See KERNEL_CPU_RULES.md.
+// Sched.cs - preemptive round-robin scheduler, Phase 8a: SMP-correct (still one CPU). See KERNEL_CPU_RULES.md.
 //
-// - One CPU. Every thread, including idle, is switched in Dispatch via the frame it returns.
+// - One shared run list under SchedLock. Each CPU has an idle thread (not in the list), reached via PerCpu.Idle.
+// - A thread is OnCpu = 1 from the moment a CPU picks it until that CPU has switched to another stack
+//   (the ISR exit stub clears it through PerCpu.PrevOnCpu). Pick skips OnCpu threads and Reap never frees them,
+//   so a woken thread can't run on CPU B while CPU A is still using its stack.
 // - Blocked and Sleeping threads stay in the list and are skipped. Dead ones are freed by Reap().
-// - The boot thread (id 0) is the list head and never exits. The idle thread is not in the list.
+// - The boot thread (id 0) is the list head and never exits.
 
 enum ThreadState : uint { Ready, Running, Blocked, Sleeping, Dead }
 
 unsafe struct Thread
 {
-    public ulong Rsp;              // saved InterruptFrame* while not running
-    public Thread* Next;           // circular list of all threads
-    public Thread* WaitNext;       // link inside a WaitQueue
+    public ulong Rsp;
+    public Thread* Next;
+    public Thread* WaitNext;
     public ulong Id;
     public ThreadState State;
     public ulong WakeTick;
     public ulong StackGuard, StackPages;
     public void* Entry;
     public ulong Arg;
-    public ulong KernelStackTop;   // RSP0 / syscall stack while this thread runs
+    public ulong KernelStackTop;
     public uint IsUser;
-    public ulong Pml4;             // address space this thread runs in
-    public Proc* Proc;             // owning process, null for kernel threads
-    public ulong FsBase;           // FS_BASE (TLS pointer) written on switch-in; 0 for kernel threads
+    public ulong Pml4;
+    public Proc* Proc;
+    public ulong FsBase;
+    public uint OnCpu;             // see header
+    public uint CpuId;             // valid while OnCpu != 0
+    public uint IsIdle;
+    public uint Pad;
 }
 
 static unsafe class Sched
 {
-    public const ulong StackPages = 8;           // 32 KiB per thread, plus a guard page
+    public const ulong StackPages = 8;
 
     public static bool Ready;
-    public static bool NeedResched;              // set by a wake-up inside an interrupt
-    public static Thread* Current;
-    public static ulong Switches, Created;
+    public static Thread* Current => Cpu.CurrentThread();               // the thread running on THIS cpu
+    public static bool NeedResched => Cpu.This()->NeedResched != 0;     // read-only; wakes set the per-CPU flag
+    public static ulong Switches, Created;                              // Switches: under SchedLock
 
-    static Thread* list;                         // head of the circular list = boot thread
+    static Thread* list;
     static Thread* boot;
-    static Thread* idle;
     static ulong nextId;
-    static ulong curFs;                          // what is currently in MSR 0xC0000100
 
     // ------------------------------------------------------------ thread bodies
 
@@ -55,7 +60,6 @@ static unsafe class Sched
 
     // ------------------------------------------------------------ creation
 
-    // Builds a thread whose first "interrupt return" lands in ThreadMain. NOT linked yet.
     static Thread* Make(void* entry, ulong arg)
     {
         Thread* t = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
@@ -64,8 +68,6 @@ static unsafe class Sched
         ulong guard = 0, top = 0;
         if (!KStack.Alloc(StackPages, &guard, &top)) { Heap.Free(t); return null; }
 
-        // Looks like a call just happened: [sp] = fake return address, 32 bytes shadow space,
-        // sp % 16 == 8 as the ABI wants at function entry.
         ulong sp = top - 40;
         *(ulong*)sp = 0;
 
@@ -73,15 +75,14 @@ static unsafe class Sched
         Heap.Fill(fr, 0, (ulong)sizeof(InterruptFrame));
         fr->Rip = (ulong)(void*)(delegate*<void>)&ThreadMain;
         fr->Cs = 0x08;
-        fr->Rflags = 0x202;                      // interrupts on
+        fr->Rflags = 0x202;
         fr->Rsp = sp;
         fr->Ss = 0x10;
 
-        // FPU/SSE image the common stub will restore on the first switch to this thread.
         ulong fx = ((ulong)fr - 512) & ~15UL;
         Heap.Fill((void*)fx, 0, 512);
-        *(ushort*)fx = 0x037F;                   // FCW default
-        *(uint*)(fx + 24) = 0x1F80;              // MXCSR default (all exceptions masked)
+        *(ushort*)fx = 0x037F;
+        *(uint*)(fx + 24) = 0x1F80;
 
         t->Rsp = (ulong)fr;
         t->State = ThreadState.Ready;
@@ -98,6 +99,7 @@ static unsafe class Sched
     public static bool Init()
     {
         if (Ready) return true;
+        PerCpu* pc = Cpu.Bsp;
 
         Thread* b = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
         if (b == null) return false;
@@ -108,14 +110,18 @@ static unsafe class Sched
         b->StackPages = KStack.Pages;
         b->KernelStackTop = KStack.Top;
         b->Pml4 = Paging.Pml4;
+        b->OnCpu = 1;
+        b->CpuId = 0;
 
         Thread* i = Make((void*)(delegate*<ulong, void>)&IdleThread, 0);
         if (i == null) { Heap.Free(b); return false; }
         i->Id = 1;
+        i->IsIdle = 1;
 
         SpinLock* sl = Locks.SchedLock();
         ulong f = Lock.Acquire(sl);
-        boot = b; list = b; Current = b; idle = i;
+        boot = b; list = b;
+        pc->Current = b; pc->Idle = i; pc->Cr3 = Cpu.Cr3(); pc->Idling = 0;
         nextId = 2;
         Ready = true;
         Lock.Release(sl, f);
@@ -133,14 +139,14 @@ static unsafe class Sched
         SpinLock* sl = Locks.SchedLock();
         ulong f = Lock.Acquire(sl);
         t->Id = nextId++;
-        t->Next = list->Next;                    // insert right after the head
+        t->Next = list->Next;
         list->Next = t;
         Created++;
         Lock.Release(sl, f);
+        KickIdle();
         return t;
     }
 
-    // Thread whose first "interrupt return" lands in ring 3 at rip with the given user stack.
     static Thread* MakeUser(Proc* p, ulong rip, ulong userRsp, ulong arg, ulong fs)
     {
         Thread* t = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
@@ -156,9 +162,9 @@ static unsafe class Sched
         fr->Rflags = 0x202;
         fr->Rsp = userRsp;
         fr->Ss = 0x1B;
-        fr->Rcx = arg;                            // first argument, MS x64 convention
+        fr->Rcx = arg;
 
-        ulong fx = ((ulong)fr - 512) & ~15UL;     // FPU image the common stub restores
+        ulong fx = ((ulong)fr - 512) & ~15UL;
         Heap.Fill((void*)fx, 0, 512);
         *(ushort*)fx = 0x037F;
         *(uint*)(fx + 24) = 0x1F80;
@@ -195,6 +201,26 @@ static unsafe class Sched
         list->Next = t;
         Created++;
         Lock.Release(sl, f);
+        KickIdle();
+        return t;
+    }
+
+    // BSP, thread context. The AP's boot stack becomes its idle thread's stack; the first interrupt saves its frame.
+    public static Thread* MakeApIdle(ulong guard, ulong top)
+    {
+        Thread* t = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
+        if (t == null) return null;
+        SpinLock* sl = Locks.SchedLock();
+        ulong f = Lock.Acquire(sl);
+        t->Id = nextId++;
+        Lock.Release(sl, f);
+        t->State = ThreadState.Running;
+        t->IsIdle = 1;
+        t->OnCpu = 1;
+        t->StackGuard = guard;
+        t->StackPages = StackPages;
+        t->KernelStackTop = top;
+        t->Pml4 = Paging.Pml4;
         return t;
     }
 
@@ -208,10 +234,11 @@ static unsafe class Sched
         t->State = ThreadState.Dead;
         Lock.Release(sl, f);
 
-        while (true) Yield();                    // never scheduled again
+        while (true) Yield();
     }
 
-    // Frees Dead threads (stack + struct). Thread context only. Create() calls it too.
+    // Frees Dead threads (stack + struct). Thread context only. A thread that is still OnCpu (another CPU has
+    // not left its stack yet, or it is the caller itself) is skipped and picked up by a later call.
     public static void Reap()
     {
         if (!Ready) return;
@@ -225,9 +252,9 @@ static unsafe class Sched
             Thread* t = list->Next;
             while (t != list)
             {
-                if (t->State == ThreadState.Dead && t != Current)
+                if (t->State == ThreadState.Dead && t->OnCpu == 0)
                 {
-                    prev->Next = t->Next;        // t->Next stays valid for anyone still walking from t
+                    prev->Next = t->Next;
                     dead = t;
                     break;
                 }
@@ -245,11 +272,35 @@ static unsafe class Sched
         }
     }
 
+    // ------------------------------------------------------------ IPIs
+
+    // Reschedule IPI to every other CPU that is running its idle thread. Safe from any context.
+    public static void KickIdle()
+    {
+        uint n = Cpu.Count;
+        if (n < 2) return;
+        ulong fl = Cpu.SaveFlags();
+        Cpu.Cli();                                   // stay on this CPU while we read our own id
+        uint me = Cpu.This()->Id;
+        for (uint i = 0; i < n; i++)
+        {
+            if (i == me) continue;
+            PerCpu* o = Cpu.Table[i];
+            if (o->Idling != 0) Apic.SendIpi(o->ApicId, (byte)Cpu.VecResched);
+        }
+        Cpu.RestoreFlags(fl);
+    }
+
+    public static void KickCpu(uint id)
+    {
+        if (id >= Cpu.Count) return;
+        Apic.SendIpi(Cpu.Table[id]->ApicId, (byte)Cpu.VecResched);
+    }
+
     // ------------------------------------------------------------ the scheduler proper
 
-    static Thread* Pick(Thread* cur)
+    static Thread* Pick(PerCpu* pc, Thread* cur)
     {
-        // wake sleepers whose time has come
         Thread* t = list;
         do
         {
@@ -257,37 +308,52 @@ static unsafe class Sched
             t = t->Next;
         } while (t != list);
 
-        // round robin: first Ready thread after cur (cur itself comes last)
-        Thread* start = cur == idle ? list : cur->Next;
+        // first Ready thread after cur (cur itself comes last). A thread another CPU still owns is skipped;
+        // cur is ours, so it may be picked again.
+        Thread* start = cur->IsIdle != 0 ? list : cur->Next;
         t = start;
         do
         {
-            if (t->State == ThreadState.Ready) return t;
+            if (t->State == ThreadState.Ready && (t->OnCpu == 0 || t == cur)) return t;
             t = t->Next;
         } while (t != start);
 
-        return idle;
+        return pc->Idle;
     }
 
     // Called from Dispatch with interrupts off. Returns the frame to resume.
     public static ulong Schedule(InterruptFrame* f)
     {
+        PerCpu* pc = Cpu.This();
         SpinLock* sl = Locks.SchedLock();
         ulong fl = Lock.Acquire(sl);
 
-        Thread* cur = Current;
+        Thread* cur = pc->Current;
         cur->Rsp = (ulong)f;
-        if (cur->State == ThreadState.Running) cur->State = ThreadState.Ready;   // preempted/yielded
+        if (cur->State == ThreadState.Running) cur->State = ThreadState.Ready;
 
-        Thread* next = Pick(cur);
+        Thread* next = Pick(pc, cur);
         next->State = ThreadState.Running;
-        if (next != cur) { Current = next; Switches++; }
-        if (next->Pml4 != cur->Pml4) Cpu.WriteCr3(next->Pml4);
-        if (next->FsBase != curFs) { Cpu.Wrmsr(0xC0000100, next->FsBase); curFs = next->FsBase; }
+        bool kick = false;
+        if (next != cur)
+        {
+            pc->PrevOnCpu = &cur->OnCpu;             // stays 1 until the ISR exit has left cur's stack
+            next->OnCpu = 1;
+            next->CpuId = pc->Id;
+            pc->Current = next;
+            pc->Idling = next->IsIdle;
+            Switches++;
+            if (next->IsIdle == 0) pc->Switches++;
+            kick = cur->State == ThreadState.Ready;  // cur could run on an idle CPU
+        }
+        pc->Cr3 = next->Pml4;                                        // BEFORE the reload
+        if (next->Pml4 != Cpu.Cr3()) Cpu.WriteCr3(next->Pml4);
+        if (next->FsBase != pc->CurFs) { Cpu.Wrmsr(0xC0000100, next->FsBase); pc->CurFs = next->FsBase; }
         Cpu.SetKernelStack(next->KernelStackTop);
-        NeedResched = false;
+        pc->NeedResched = 0;
 
         Lock.Release(sl, fl);
+        if (kick) KickIdle();
         return next->Rsp;
     }
 
@@ -298,7 +364,6 @@ static unsafe class Sched
 
     // ------------------------------------------------------------ sleeping and waiting
 
-    // Wakes at the start of tick (Cpu.Ticks + ticks). One tick = 10 ms.
     public static void SleepTicks(uint ticks)
     {
         if (!Ready) return;
@@ -312,10 +377,9 @@ static unsafe class Sched
         Yield();
     }
 
-    // Sleeps at least ms milliseconds (resolution 10 ms).
     public static void Sleep(uint ms)
     {
-        if (!Ready)                              // early boot: nothing else to run
+        if (!Ready)
         {
             ulong n = (Apic.TscKhz != 0 ? Apic.TscKhz : 2000000UL) * ms;
             ulong s = Cpu.Rdtsc();
@@ -325,9 +389,6 @@ static unsafe class Sched
         SleepTicks((ms + 9) / 10 + 1);
     }
 
-    // q->Guard must be held; flags is what Lock.Acquire returned for it. Queues the current
-    // thread, drops the guard and sleeps until WakeAllLocked/WakeOneLocked. No lost wake-ups:
-    // the waker needs the same guard, so it can only run after we are queued.
     public static void Wait(WaitQueue* q, ulong flags)
     {
         if (Cpu.IrqDepth != 0 || (flags & 0x200) == 0) Panic("blocking with interrupts off");
@@ -343,10 +404,10 @@ static unsafe class Sched
         Lock.Release(sl, sf);
 
         Lock.Release(&q->Guard, flags);
-        Yield();
+        Yield();     // a waker on another CPU may already have made us Ready: Schedule then just keeps us running
     }
 
-    // Both Wake* need q->Guard held. Safe from interrupt context (the guard is a spinlock).
+    // Both Wake* need q->Guard held. Safe from interrupt context.
     public static void WakeAllLocked(WaitQueue* q)
     {
         Thread* t = q->Head;
@@ -363,8 +424,9 @@ static unsafe class Sched
         }
         q->Head = null;
         q->Tail = null;
-        if (Cpu.IrqDepth != 0) NeedResched = true;
+        if (Cpu.IrqDepth != 0) Cpu.This()->NeedResched = 1;
         Lock.Release(sl, sf);
+        KickIdle();
     }
 
     public static Thread* WakeOneLocked(WaitQueue* q)
@@ -378,13 +440,14 @@ static unsafe class Sched
         if (q->Head == null) q->Tail = null;
         t->WaitNext = null;
         t->State = ThreadState.Ready;
-        if (Cpu.IrqDepth != 0) NeedResched = true;
+        if (Cpu.IrqDepth != 0) Cpu.This()->NeedResched = 1;
         Lock.Release(sl, sf);
+        KickIdle();
         return t;
     }
 
     // Syscall/interrupt context: queue the current thread and mark it Blocked. The caller must return
-    // true so Dispatch calls Schedule. No Yield here: the switch happens when Dispatch returns.
+    // true so Dispatch calls Schedule.
     public static void BlockCurrentIrq(WaitQueue* q)
     {
         SpinLock* sl = Locks.SchedLock();
@@ -400,14 +463,16 @@ static unsafe class Sched
     }
 
     // Worker, thread context. Ends a batch: wakes `app` if it waits in q, then applies at most one
-    // post-action (kill, or sleep). One CPU: while the worker runs, app is never Running.
+    // post-action (kill, or sleep). The app may be running on ANOTHER CPU: it only notices a kill/sleep when it
+    // next enters the scheduler, so that CPU gets a reschedule IPI.
     public static void Complete(WaitQueue* q, Thread* app, bool kill, ulong sleepTicks)
     {
+        uint kickCpu = 0xFFFFFFFF;
         ulong f = Lock.Acquire(&q->Guard);
         SpinLock* sl = Locks.SchedLock();
         ulong sf = Lock.Acquire(sl);
 
-        if (q->Head == app)                       // at most one waiter: the process's main thread
+        if (q->Head == app)
         {
             q->Head = null; q->Tail = null; app->WaitNext = null;
             if (app->State == ThreadState.Blocked) app->State = ThreadState.Ready;
@@ -417,13 +482,16 @@ static unsafe class Sched
             if (kill) app->State = ThreadState.Dead;
             else if (sleepTicks != 0) { app->WakeTick = Cpu.Ticks + sleepTicks; app->State = ThreadState.Sleeping; }
         }
+        if (app->OnCpu != 0 && app->CpuId != Cpu.This()->Id) kickCpu = app->CpuId;
         Lock.Release(sl, sf);
         Lock.Release(&q->Guard, f);
+
+        if (kickCpu != 0xFFFFFFFF) KickCpu(kickCpu);
+        KickIdle();                                  // app may have become Ready
     }
 
     // ------------------------------------------------------------ diagnostics
 
-    // index 0.. walks the list, the idle thread comes last. False past the end.
     public static bool Info(uint index, ulong* id, uint* state)
     {
         if (!Ready) return false;
@@ -439,7 +507,7 @@ static unsafe class Sched
             i++;
             t = t->Next;
         } while (t != list);
-        if (found == null && i == index) found = idle;
+        if (found == null && i == index) found = Cpu.Bsp->Idle;
 
         if (found != null) { *id = found->Id; *state = (uint)found->State; }
         Lock.Release(sl, f);
@@ -449,7 +517,9 @@ static unsafe class Sched
     public static void Panic(string msg)
     {
         Cpu.Cli();
-        Cpu.IrqDepth++;                          // locks are skipped from here on: the screen is ours
+        Cpu.Panicking = true;                    // console lock and mutexes are skipped from here on
+        Cpu.IrqEnter();
+        Cpu.HaltOthers();
         Gfx.Fg = Gfx.Color(255, 80, 80);
         Efi.Print("\n*** KERNEL PANIC: "); Efi.Print(msg); Efi.Print("\n");
         Efi.Halt();

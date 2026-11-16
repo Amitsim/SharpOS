@@ -66,19 +66,23 @@ static unsafe class Gfx
     public static void Blit(int x, int y, int w, int h, uint* src, uint srcStride)
     {
         if (!Enabled || w <= 0 || h <= 0) return;
-        Mutex* m = Locks.ConsoleMutex();
-        Mutex.Acquire(m);
+        SpinLock* l = Locks.ConsoleLock();
+        ulong f = Lock.Acquire(l);
         ShowCursor(false);
+        Lock.Release(l, f);
         for (int j = 0; j < h; j++)
         {
             if ((uint)(y + j) >= height) break;
+            f = Lock.Acquire(l);
             uint* d = fb + (ulong)(y + j) * stride + (ulong)x;
             uint* s = src + (ulong)j * srcStride;
             for (int i = 0; i < w; i++)
                 if ((uint)(x + i) < width) d[i] = s[i];
+            Lock.Release(l, f);
         }
+        f = Lock.Acquire(l);
         ShowCursor(true);
-        Mutex.Release(m);
+        Lock.Release(l, f);
     }
 
     // ------------------------------------------------------------ primitives

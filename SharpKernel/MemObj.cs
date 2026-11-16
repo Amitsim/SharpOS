@@ -37,8 +37,8 @@ static unsafe class MemObjs
         if (pages > MaxPages) { *err = Rings.E2Big; return null; }
         if (p->Pages + pages > p->Quota) { *err = Rings.EQuota; return null; }
 
-        MemObj* o = (MemObj*)Heap.AllocZero((ulong)sizeof(MemObj));
-        if (o == null) { *err = Rings.ENoMem; return null; }
+        MemObj* o = (MemObj*)Heap.AllocZero((ulong)sizeof(MemObj)); // zero so W/H/Contig are 0
+        if (o == null) { *err = Rings.ENoMem; return null; } 
         o->Frames = (ulong*)Heap.Alloc(pages * 8);
         if (o->Frames == null) { Heap.Free(o); *err = Rings.ENoMem; return null; }
 

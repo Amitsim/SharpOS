@@ -86,7 +86,7 @@ static unsafe class Procs
     public static void Destroy(Proc* p)
     {
         Rings.Unregister(p);                 // closes every handle (channels, memory objects) - idempotent
-        if (Cpu.Cr3() == p->Pml4) Sched.Panic("destroying the live address space");
+        if (Cpu.PmlInUse(p->Pml4)) Sched.Panic("destroying the live address space");
         Paging.FreeAddressSpace(p->Pml4);
         FreeTables(p);
         Record(p);

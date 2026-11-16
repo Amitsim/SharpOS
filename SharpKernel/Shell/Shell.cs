@@ -123,6 +123,15 @@ static unsafe class Shell
             Efi.Print("  paging    page table stats\n");
             Efi.Print("  pagetest  4 KiB map/unmap self-test\n");
             Efi.Print("  ps        list threads\n");
+            Efi.Print("  ipitest   per-CPU data + self-IPI test\n");
+            Efi.Print("  smp       per-CPU status\n");
+            Efi.Print("  tlbtest   TLB shootdown test\n");
+            Efi.Print("  stress    SMP stress gate: stress [secs]\n");
+            Efi.Print("  burn      CPU burner processes: burn [n]\n");
+            Efi.Print("  storm     doorbell-storm processes: storm [n]\n");
+            Efi.Print("  killall   kill every process except init\n");
+            Efi.Print("  faulttest 16 faulting processes under load\n");
+            Efi.Print("  panictest kernel panic under load (halts all CPUs)\n");
             Efi.Print("  threadtest  mutex + sleep self-test\n");
             Efi.Print("  nvme [n]  init + info for NVMe controller\n");
             Efi.Print("  nvmeread  hexdump LBA: nvmeread <lba>\n");
@@ -170,6 +179,9 @@ static unsafe class Shell
         else if (Eq(cmd, n, "paging")) { PagingInfo(); }
         else if (Eq(cmd, n, "pagetest")) { PagingTest(); }
         else if (Eq(cmd, n, "ps")) { Ps(); }
+        else if (Eq(cmd, n, "ipitest")) { IpiTest(); }
+        else if (Eq(cmd, n, "smp")) { SmpInfo(); }
+        else if (Eq(cmd, n, "tlbtest")) { TlbTest(); }
         else if (Eq(cmd, n, "threadtest")) { ThreadTest(); }
         else if (Eq(cmd, n, "reboot"))
         {
@@ -192,6 +204,7 @@ static unsafe class Shell
         else if (Ring3Tests.Handle(cmd, n)) { }
         else if (NvmeShell.Handle(cmd, n)) { }
         else if (HandleTests.Dispatch(cmd, n)) { }
+        else if (Stress.Handle(cmd, n)) { }
         else
         {
             Efi.Print("  unknown command (try 'help')\n");
@@ -915,5 +928,91 @@ static unsafe class Shell
 
         if (okDone) { Sched.Reap(); Heap.Free(sa); Heap.Free(c); }     // otherwise leak: threads may still use them
         Efi.Print(okCount && okSleep && okDone ? "  threadtest PASS\n" : "  threadtest FAIL\n");
+    }
+
+    static void IpiTest()
+    {
+        PerCpu* pc = Cpu.This();
+        Efi.Print("  cpu "); Efi.PrintDec(pc->Id); Efi.Print(" of "); Efi.PrintDec(Cpu.Count);
+        Efi.Print(", apic id "); Efi.PrintDec(pc->ApicId); Efi.Print("\n");
+        bool gs = pc->Self == pc && Cpu.Table[pc->Id] == pc;
+        bool cur = Cpu.CurrentThread() == pc->Current && pc->Current->OnCpu == 1;
+        Efi.Print("  GS per-cpu pointer : "); Efi.Print(gs ? "OK\n" : "FAIL\n");
+        Efi.Print("  current thread     : "); Efi.Print(cur ? "OK\n" : "FAIL\n");
+        Efi.Print("  irq depth in thread: "); Efi.Print(Cpu.IrqDepth == 0 ? "OK\n" : "FAIL\n");
+        if (!Apic.Active) { Efi.Print("  (IPIs need APIC mode)\n"); return; }
+
+        ulong r0 = Cpu.ReschedIpis, t0 = Cpu.TlbIpis;
+        Apic.SendSelf((byte)Cpu.VecResched);
+        Apic.SendSelf((byte)Cpu.VecTlb);
+        for (int i = 0; i < 4000000 && (Cpu.ReschedIpis == r0 || Cpu.TlbIpis == t0); i++) Cpu.Pause();
+        bool a = Cpu.ReschedIpis >= r0 + 1, b = Cpu.TlbIpis >= t0 + 1;
+        Efi.Print("  reschedule IPI     : "); Efi.Print(a ? "OK\n" : "FAIL\n");
+        Efi.Print("  TLB IPI            : "); Efi.Print(b ? "OK\n" : "FAIL\n");
+        Efi.Print(gs && cur && a && b ? "  ipitest PASS\n" : "  ipitest FAIL\n");
+    }
+
+    static void SmpInfo()
+    {
+        Efi.Print("  cpus online "); Efi.PrintDec(Cpu.Count); Efi.Print(", failed to start "); Efi.PrintDec(Smp.Failed); Efi.Print("\n");
+        for (uint i = 0; i < Cpu.Count; i++)
+        {
+            PerCpu* pc = Cpu.Table[i];
+            Thread* t = pc->Current;
+            Efi.Print("  cpu "); Efi.PrintDec(i);
+            Efi.Print("  apic "); Efi.PrintDec(pc->ApicId);
+            Efi.Print("  ticks "); Efi.PrintDec((uint)pc->Ticks);
+            Efi.Print("  switches "); Efi.PrintDec((uint)pc->Switches);
+            Efi.Print("  running thread "); Efi.PrintDec((uint)t->Id);
+            Efi.Print(t->IsIdle != 0 ? " (idle)\n" : "\n");
+        }
+    }
+
+    unsafe struct TlbCtl { public ulong Va, Old, New, Phase, Saw, Done, Cpu; }
+
+    static void TlbReader(ulong arg)
+    {
+        TlbCtl* c = (TlbCtl*)arg;
+        ulong fl = Cpu.SaveFlags(); Cpu.Cli();
+        c->Cpu = Cpu.This()->Id;
+        Cpu.RestoreFlags(fl);
+        ulong t0 = Cpu.Ticks;
+        while (Cpu.Ticks - t0 < 100)
+        {
+            ulong v = *(ulong*)c->Va;
+            if (v == c->Old) c->Phase = 1;                 // the translation is now cached on this CPU
+            else if (v == c->New) { c->Saw = 1; break; }
+            Cpu.Pause();
+        }
+        c->Done = 1;
+    }
+
+    // A reader thread on (hopefully) another CPU caches a mapping; we then re-point it at a different frame.
+    // If the shootdown is missing, the reader keeps seeing the old value until it times out.
+    static void TlbTest()
+    {
+        if (Cpu.Count < 2) { Efi.Print("  needs 2+ cpus\n"); return; }
+        const ulong A = 0x0000400000000000UL;
+        ulong f1 = Pmm.AllocPage(), f2 = Pmm.AllocPage();
+        TlbCtl* c = (TlbCtl*)Heap.AllocZero((ulong)sizeof(TlbCtl));
+        if (f1 == 0 || f2 == 0 || c == null) { Efi.Print("  out of memory\n"); return; }
+
+        *(ulong*)f1 = 0x1111111111111111UL;
+        *(ulong*)f2 = 0x2222222222222222UL;
+        c->Va = A; c->Old = 0x1111111111111111UL; c->New = 0x2222222222222222UL;
+        if (Paging.Map(A, f1, PageFlags.Ram) != PageResult.Ok) { Efi.Print("  map failed\n"); return; }
+
+        Sched.Create((void*)(delegate*<ulong, void>)&TlbReader, (ulong)c);
+        for (int w = 0; w < 100 && c->Phase == 0; w++) Sched.Sleep(10);
+        if (c->Phase == 0) { Efi.Print("  reader never ran: FAIL\n"); return; }
+
+        Paging.Map(A, f2, PageFlags.Ram);                  // present -> present: must shoot every CPU
+        for (int w = 0; w < 300 && c->Done == 0; w++) Sched.Sleep(10);
+
+        Efi.Print("  reader ran on cpu "); Efi.PrintDec((uint)c->Cpu);
+        Efi.Print(c->Cpu == 0 ? " (the BSP: inconclusive, run again)\n" : "\n");
+        Efi.Print(c->Saw != 0 ? "  tlbtest PASS\n" : "  tlbtest FAIL (stale translation)\n");
+
+        if (c->Done != 0) { Paging.Unmap(A); Pmm.Free(f1, 1); Pmm.Free(f2, 1); Heap.Free(c); }   // else leak: the reader may still use them
     }
 }

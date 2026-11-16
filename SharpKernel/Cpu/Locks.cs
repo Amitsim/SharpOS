@@ -1,11 +1,12 @@
 // Locks.cs - every global lock lives in one page (64 bytes each), allocated early.
 //
-// Lock order (always in this direction, never the reverse):
-//   RingMutex -> FatMutex -> NvmeMutex -> HeapMutex -> PmmMutex / PagingMutex -> ConsoleMutex
+// RingMutex -> FatMutex -> NvmeMutex -> HeapMutex -> PmmMutex / PagingMutex
+// Spinlocks (IF off while held): Guard of a WaitQueue -> SchedLock -> IpiLock. ConsoleLock is a leaf.
 
 static unsafe class Locks
 {
     static byte* page;
+    public static bool Ready;                                        // Phase 8a
 
     // Call right after Pmm.Init().
     public static bool Init()
@@ -14,6 +15,7 @@ static unsafe class Locks
         if (p == 0) return false;
         Pmm.Zero(p, 1);
         page = (byte*)p;
+        Ready = true;
         return true;
     }
 
@@ -28,4 +30,6 @@ static unsafe class Locks
     public static Mutex* RingMutex() => (Mutex*)(page + 0x200);
     public static Mutex* FatMutex() => (Mutex*)(page + 0x240);      // Phase 5: guards all Fat state
     public static SpinLock* ExitLock() => (SpinLock*)(page + 0x280); // Phase 6: guards the exit records
+    public static SpinLock* ConsoleLock() => (SpinLock*)(page + 0x2C0);   // IRQ-safe, leaf: nothing is taken inside it
+    public static SpinLock* IpiLock() => (SpinLock*)(page + 0x300);       // leaf: guards the LAPIC ICR
 }

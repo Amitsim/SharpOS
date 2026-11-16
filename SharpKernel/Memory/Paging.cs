@@ -165,6 +165,55 @@ static unsafe class Paging
         return p;
     }
 
+    static ulong shootAddr;                          // ulong.MaxValue = flush everything
+
+    // Interrupt context (vector 50): invalidate, then acknowledge.
+    public static void ShootService()
+    {
+        ulong a = shootAddr;
+        if (a == ~0UL) Cpu.WriteCr3(Cpu.Cr3()); else Cpu.Invlpg(a);
+        Cpu.Xchg(&Cpu.This()->TlbAck, 1);
+    }
+
+    // PagingMutex held (so only one shootdown is ever in flight). The caller already invalidated locally.
+    // Kernel space (pml4 == Pml4): every CPU. A user space: only CPUs that have it loaded.
+    static void Shoot(ulong pml4, ulong addr)
+    {
+        uint n = Cpu.Count;
+        if (n < 2) return;
+        bool all = pml4 == Pml4;
+
+        ulong fl = Cpu.SaveFlags();
+        Cpu.Cli();                                   // our CPU id must not change under us
+        uint bar = 0;
+        Cpu.Xchg(&bar, 0);                           // full barrier: the PTE store is visible before we read their Cr3
+        uint me = Cpu.This()->Id;
+        shootAddr = addr;
+
+        uint sent = 0;
+        for (uint i = 0; i < n; i++)
+        {
+            if (i == me) continue;
+            PerCpu* o = Cpu.Table[i];
+            if (!all && o->Cr3 != pml4) continue;
+            Cpu.Xchg(&o->TlbAck, 0);
+            sent |= 1u << (int)i;
+            Apic.SendIpi(o->ApicId, (byte)Cpu.VecTlb);
+        }
+
+        ulong s = Cpu.Rdtsc(), lim = (Apic.TscKhz != 0 ? Apic.TscKhz : 2000000UL) * 1000;
+        for (uint i = 0; i < n; i++)
+        {
+            if ((sent & (1u << (int)i)) == 0) continue;
+            while (Cpu.Table[i]->TlbAck == 0)
+            {
+                if (Cpu.Rdtsc() - s > lim) { Efi.Print("  [tlb] cpu "); Efi.PrintDec(i); Efi.Print(" did not acknowledge\n"); break; }
+                Cpu.Pause();
+            }
+        }
+        Cpu.RestoreFlags(fl);
+    }
+
     // ------------------------------------------------------------ public API
 
     // Looks addr up. phys gets the physical address (with the page offset), flags the
@@ -237,8 +286,10 @@ static unsafe class Paging
 
         ulong* pt = Pt(pml4, virt);
         if (pt == null) return PageResult.OutOfPages;
+        ulong old = pt[(virt >> 12) & 511];
         pt[(virt >> 12) & 511] = phys | ((ulong)flags & 0x1A) | 1;
         Cpu.Invlpg(virt);
+        if ((old & 1) != 0) Shoot(pml4, virt);
         return PageResult.Ok;
     }
 
@@ -250,6 +301,7 @@ static unsafe class Paging
         if (pt == null) return PageResult.OutOfPages;
         pt[(virt >> 12) & 511] = 0;
         Cpu.Invlpg(virt);
+        Shoot(pml4, virt);
         return PageResult.Ok;
     }
 
@@ -322,8 +374,10 @@ static unsafe class Paging
         ulong* l1 = NextUser(l2, (virt >> 21) & 511);
         if (l1 == null) return PageResult.OutOfPages;
 
+        ulong old = l1[(virt >> 12) & 511];
         l1[(virt >> 12) & 511] = phys | 0x5 | (write ? 0x2UL : 0) | (owned ? Owned : 0) | (exec ? 0 : Nx);
         Cpu.Invlpg(virt);
+        if ((old & 1) != 0) Shoot(pml4, virt);
         return PageResult.Ok;
     }
 

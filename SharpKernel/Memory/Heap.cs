@@ -1,4 +1,4 @@
-﻿// Heap.cs - step 2: kernel heap on top of Pmm.
+// Heap.cs - step 2: kernel heap on top of Pmm.
 //
 // One contiguous region taken from Pmm.AllocPages, split into blocks laid out back to back:
 //   [ size|used (8) | prevSize (8) | payload ... ]
@@ -199,6 +199,15 @@ static unsafe class Heap
     // Walks every block: sizes sane, prev links match, no two free blocks adjacent,
     // sizes add up to the region. Sets Blocks.
     public static bool Check()
+    {
+        Mutex* m = Locks.HeapMutex();
+        Mutex.Acquire(m);
+        bool r = CheckLocked();
+        Mutex.Release(m);
+        return r;
+    }
+
+    static bool CheckLocked()
     {
         Blocks = 0;
         byte* p = start;

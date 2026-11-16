@@ -1,7 +1,6 @@
 // Rings.cs - Phase 4: per-process SQ/CQ rings, the doorbell, the kernel worker. Phase 7: new ops.
 // maps the read-only info page. OpChanWait parks the process until a message arrives.
-// Single CPU assumed: the doorbell runs with IF=0, so the worker cannot run between "mark work" and
-// "block the app". SMP (Phase 8) needs a real wake-up protocol here.
+// SMP (Phase 8): Doorbell queues the app before waking the worker; Drain rechecks SqTail before Complete.
 unsafe struct Sqe { public uint Op, Flags; public ulong UserData, A0, A1, A2, A3, A4, A5; }   // 64 bytes
 unsafe struct Cqe { public ulong UserData; public int Result; public uint Flags; }            // 16 bytes
 
@@ -130,6 +129,33 @@ static unsafe class Rings
         return null;
     }
 
+    // Thread context. Kills one process (not init). 1 = killed, 0 = gone or already dead.
+    public static int KillId(ulong id)
+    {
+        bool took = Enter();
+        Proc* p = FindProc(id);
+        int r = 0;
+        if (p != null && p->Trusted == 0 && p->Main != null && p->Main->State != ThreadState.Dead)
+        { Sched.Complete(&p->Done, p->Main, true, 0); r = 1; }
+        Leave(took);
+        return r;
+    }
+
+    // Thread context. Kills every process except init. Returns how many.
+    public static uint KillAll()
+    {
+        bool took = Enter();
+        uint n = 0;
+        for (Proc* q = head; q != null; q = q->NextReg)
+        {
+            if (q->Trusted != 0 || q->Main == null || q->Main->State == ThreadState.Dead) continue;
+            Sched.Complete(&q->Done, q->Main, true, 0);
+            n++;
+        }
+        Leave(took);
+        return n;
+    }
+
     // Test helper: writes SQE idx without publishing it (the app bumps SqTail).
     public static void Prefill(Proc* p, uint idx, uint op, uint flags, ulong user, ulong a0, ulong a1)
     {
@@ -156,16 +182,17 @@ static unsafe class Rings
         Doorbells++;
         f->Rax = 0;
         uint* h = (uint*)p->Ring;
-        if (p->SqHeadK == h[1]) return false;             // hint only: nothing queued, nothing to wait for
+        if (p->SqHeadK == h[1]) return false;
+
+        if (wait) Sched.BlockCurrentIrq(&p->Done);        // queued + Blocked BEFORE the worker can run
 
         WaitQueue* wq = Locks.RingQueue();
         ulong fl = Lock.Acquire(&wq->Guard);
         workPending = 1;
-        Sched.WakeAllLocked(wq);                          // sets NeedResched (we are in interrupt context)
+        Sched.WakeAllLocked(wq);
         Lock.Release(&wq->Guard, fl);
 
-        if (wait) { Sched.BlockCurrentIrq(&p->Done); return true; }
-        return false;
+        return wait;                                      // true: Dispatch reschedules (the worker may have finished already, then we just continue)
     }
 
     // ------------------------------------------------------------ worker (thread context)
@@ -205,6 +232,7 @@ static unsafe class Rings
             return;
         }
 
+        bool full = false;
         uint action = ActNone;
         ulong sleepTicks = 0;
         Sqe e = default;
@@ -212,7 +240,7 @@ static unsafe class Rings
 
         while (p->SqHeadK != tail)
         {
-            if (p->CqTailK - cqHead >= CqEntries) break;  // CQ full (or bogus CqHead): leave the rest queued
+            if (p->CqTailK - cqHead >= CqEntries) { full = true; break; }
 
             Heap.Copy(&e, (void*)(p->Ring + SqOff + (ulong)(p->SqHeadK & (SqEntries - 1)) * 64), 64);
             p->SqHeadK++;                                 // validate the COPY, never the shared slot
@@ -236,6 +264,10 @@ static unsafe class Rings
 
         h[0] = p->SqHeadK;                                // publish for the app to read
         h[3] = p->CqTailK;
+
+        // The app queued more (and rang the bell, so workPending is set) while we drained: the next pass answers
+        // those and wakes it. Completing now would wake it before its new op ran.
+        if (p->WaitSlot == 0 && action == ActNone && !full && h[1] != p->SqHeadK) return;
 
         if (p->WaitSlot != 0)                             // an OpChanWait found nothing to read
         {

@@ -157,8 +157,11 @@ static void cmd_cat(const char *path)
     sys_close((int)f);
 }
 
+static int fails;                        /* reset at the start of every selftest round */
+
 static void check(const char *name, int ok)
 {
+    if (!ok) fails++;
     sys_print(ok ? "  ok   " : "  FAIL ");
     sys_print(name);
     sys_print("\n");
@@ -201,9 +204,69 @@ static void cmd_selftest(void)
     check("parent budget runs out with EQuota", n >= 4 && n < 12 && err == EQUOTA);
     for (int i = 0; i < n; i++) { sys_kill((int)slots[i]); sys_wait((int)slots[i]); sys_close((int)slots[i]); }
     ph = spawn_lit("child.elf", 0, 0);
+    if (ph < 0) {
+        char buf[16];
+        int v = -ph, k = 15;
+        buf[k] = 0;
+        if (v == 0) buf[--k] = '0';
+        while (v > 0) { buf[--k] = '0' + (v % 10); v /= 10; }
+        buf[--k] = '-';
+        sys_print("spawn err "); sys_print(buf + k); sys_print("\n");
+    }
     check("budget refunded after the children died", ph >= 0);
     if (ph >= 0) { sys_wait((int)ph); sys_close((int)ph); }
     sys_print("selftest done\n");
+}
+
+static unsigned parse_uint(const char *s)
+{
+    unsigned v = 0;
+    while (*s == ' ') s++;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (unsigned)(*s++ - '0');
+    return v;
+}
+
+static void print_uint(unsigned v)
+{
+    char b[12];
+    int i = 11;
+    b[i] = 0;
+    if (v == 0) b[--i] = '0';
+    while (v) { b[--i] = (char)('0' + v % 10); v /= 10; }
+    sys_print(b + i);
+}
+
+/* stress [rounds]: 4 spinners in the background (128-page quota each, so the selftest's own
+ * budget checks still hold), then selftest in a loop. Use -smp 4 so the spinners fill the cores. */
+static void cmd_stress(const char *arg)
+{
+    unsigned rounds = parse_uint(arg);
+    if (rounds == 0) rounds = 10;
+
+    long bg[8];
+    int nbg = 0;
+    for (int i = 0; i < 4; i++) {
+        long s = spawn_lit("spin.elf", 0, 128);
+        if (s < 0) break;
+        bg[nbg++] = s;
+    }
+    sys_print("stress: "); print_uint((unsigned)nbg); sys_print(" background spinners\n");
+
+    unsigned bad = 0;
+    for (unsigned r = 1; r <= rounds; r++) {
+        fails = 0;
+        cmd_selftest();
+        if (fails) {
+            bad++;
+            sys_print("round "); print_uint(r); sys_print(" FAILED, checks failed: ");
+            print_uint((unsigned)fails); sys_print("\n");
+        }
+    }
+
+    for (int i = 0; i < nbg; i++) { sys_kill((int)bg[i]); sys_wait((int)bg[i]); sys_close((int)bg[i]); }
+
+    sys_print("stress: "); print_uint(rounds); sys_print(" rounds, ");
+    print_uint(bad); sys_print(bad ? " failed\nstress FAIL\n" : " failed\nstress PASS\n");
 }
 
 int main(void)
@@ -214,7 +277,7 @@ int main(void)
         sys_print("# ");
         read_line(line, 128);
         if (line[0] == 0) continue;
-        if (streq(line, "help")) sys_print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  exit\n");
+        if (streq(line, "help")) sys_print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  exit\n");
         else if (streq(line, "ls")) cmd_ls(line + 2);
         else if (starts_with(line, "ls ")) cmd_ls(line + 3);
         else if (starts_with(line, "cat ")) cmd_cat(line + 4);
@@ -222,6 +285,8 @@ int main(void)
         else if (streq(line, "clear")) sys_clear();
         else if (streq(line, "selftest")) cmd_selftest();
         else if (streq(line, "exit")) sys_exit(0);
+        else if (streq(line, "stress")) cmd_stress("");
+        else if (starts_with(line, "stress ")) cmd_stress(line + 7);
         else sys_print("unknown command\n");
     }
 }
