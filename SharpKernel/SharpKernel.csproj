@@ -20,7 +20,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-	  <Folder Include="FileSystem\" />
+	  <Folder Include="FileSystem\Fat\" />
 	  <Folder Include="Properties\" />
 	</ItemGroup>
 

@@ -1,8 +1,4 @@
-﻿// Sync.cs - SpinLock, WaitQueue, Mutex. See KERNEL_RULES.md.
-
-using System.Threading;
-
-unsafe struct SpinLock
+﻿unsafe struct SpinLock
 {
     public uint Locked;
 }

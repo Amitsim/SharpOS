@@ -1,4 +1,4 @@
-// Nvme.cs - step 8: NVMe driver, READ ONLY.
+// Nvme.cs - step 8 + Phase 9a: NVMe driver (READ ONLY unless armed).
 //
 // Polled: one admin queue pair, one I/O queue pair, one command in flight, one 4 KiB bounce
 // page for data. Pin/MSI interrupts are masked (INTMS), nothing is ever delivered to the CPU.
@@ -66,6 +66,8 @@ static unsafe class Nvme
         if (e == 22) return "completion id mismatch";
         if (e == 23) return "not initialised (run 'nvme')";
         if (e == 24) return "LBA out of range";
+        if (e == 25) return "writes are not armed";
+        if (e == 26) return "write outside the armed partition";
         return "unknown error";
     }
 
@@ -159,11 +161,12 @@ static unsafe class Nvme
 
     // ------------------------------------------------------------ command submission
 
-    // The read-only gate. Anything not listed never reaches a ring.
+    // The read/write gate. Anything not listed never reaches a ring.
     static bool Allowed(uint qid, uint op)
     {
         if (qid == 0) return op == 0x06 || op == 0x09 || op == 0x05 || op == 0x01;
-        return op == 0x02;
+        if (op == 0x02) return true;                         // Read
+        return WriteOk && (op == 0x01 || op == 0x00);        // Write, Flush: only while a partition is armed
     }
 
     // Builds one 64-byte SQE, rings the SQ doorbell and polls for the completion (2 s timeout).
@@ -226,7 +229,7 @@ static unsafe class Nvme
 
     static bool InitLocked(uint index)
     {
-        Ready = false; up = false; Err = 0;
+        Ready = false; up = false; Err = 0; WriteOk = false;
         if (Paging.Pml4 == 0) return Fail(1);
 
         uint b = 0, d = 0, f = 0;
@@ -397,6 +400,88 @@ static unsafe class Nvme
             dst += take; off += take; len -= take;
         }
         return true;
+    }
+
+    // ------------------------------------------------------------ writes (Phase 9a)
+
+    public static bool WriteOk;                        // guarded by NvmeMutex
+    public static ulong WriteLo, WriteHi;              // LBA range [Lo, Hi) that writes may touch
+    public static ulong Writes, BytesWritten;
+
+    // Thread context. Arms writes for LBAs [lo, hi).
+    public static void EnableWrites(ulong lo, ulong hi)
+    {
+        Mutex* m = Locks.NvmeMutex();
+        Mutex.Acquire(m);
+        WriteLo = lo; WriteHi = hi; WriteOk = true;
+        Mutex.Release(m);
+    }
+
+    public static void DisableWrites()
+    {
+        Mutex* m = Locks.NvmeMutex();
+        Mutex.Acquire(m);
+        WriteOk = false; WriteLo = 0; WriteHi = 0;
+        Mutex.Release(m);
+    }
+
+    // Writes `count` blocks from the bounce page (already filled) to lba. Mutex held.
+    static bool WriteBlocks(ulong lba, uint count)
+    {
+        if (!Ready) { Err = 23; return false; }
+        if (!WriteOk) { Err = 25; return false; }
+        if (count == 0 || count > 4096 / LbaSize || lba >= NsLbas || lba + count > NsLbas) { Err = 24; return false; }
+        if (lba < WriteLo || lba + count > WriteHi) { Err = 26; return false; }
+        Writes++;
+        BytesWritten += (ulong)count * LbaSize;
+        return Cmd(io, 0x01, Nsid, pgData, 0, (uint)lba, (uint)(lba >> 32), count - 1);   // NVM Write, PRP1 = bounce page
+    }
+
+    // Writes any byte range (offsets from the start of the disk). Partial blocks are read-modify-write.
+    public static bool WriteBytes(ulong off, ulong len, byte* src)
+    {
+        Mutex* m = Locks.NvmeMutex();
+        Mutex.Acquire(m);
+        bool ok = WriteBytesLocked(off, len, src);
+        Mutex.Release(m);
+        return ok;
+    }
+
+    static bool WriteBytesLocked(ulong off, ulong len, byte* src)
+    {
+        if (!Ready) { Err = 23; return false; }
+        if (!WriteOk) { Err = 25; return false; }
+        ulong bs = LbaSize;
+        ulong perCmd = 4096 / bs;
+        byte* data = (byte*)pgData;
+        while (len > 0)
+        {
+            ulong lba = off / bs;
+            ulong inOff = off % bs;
+            ulong need = (inOff + len + bs - 1) / bs;
+            uint cnt = need > perCmd ? (uint)perCmd : (uint)need;
+            ulong avail = (ulong)cnt * bs - inOff;
+            ulong take = len < avail ? len : avail;
+            bool whole = inOff == 0 && take == (ulong)cnt * bs;
+            if (!whole && !ReadBlocks(lba, cnt)) return false;        // keep the bytes we are not changing
+            Heap.Copy(data + inOff, src, take);
+            if (!WriteBlocks(lba, cnt)) return false;
+            src += take; off += take; len -= take;
+        }
+        return true;
+    }
+
+    // NVM Flush: everything written so far is on stable media when this returns true.
+    public static bool Flush()
+    {
+        Mutex* m = Locks.NvmeMutex();
+        Mutex.Acquire(m);
+        bool ok;
+        if (!Ready) { Err = 23; ok = false; }
+        else if (!WriteOk) { Err = 25; ok = false; }
+        else ok = Cmd(io, 0x00, Nsid, 0, 0, 0, 0, 0);
+        Mutex.Release(m);
+        return ok;
     }
 
     // ------------------------------------------------------------ dump (shell: nvme)

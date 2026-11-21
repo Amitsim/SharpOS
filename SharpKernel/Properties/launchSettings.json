@@ -5,7 +5,7 @@
       "commandName": "Executable",
       "executablePath": "C:\\Program Files\\qemu\\qemu-system-x86_64.exe",
       "workingDirectory": "$(ProjectDir)",
-      "commandLineArgs": "-machine q35 -smp 4 -no-reboot -d int,cpu_reset -D \"$(ProjectDir)qemu.log\" -drive if=pflash,format=raw,unit=0,readonly=on,file=\"C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd\" -drive if=none,id=esp,format=raw,file=\"fat:rw:$(ProjectDir)bin\\Debug\\net10.0\\esp\" -device ide-hd,drive=esp,bootindex=0 -net none -device qemu-xhci -device usb-kbd -drive if=none,id=nvm,file=\"$(ProjectDir)bin\\Debug\\net10.0\\disk.img\",format=raw,snapshot=on -device nvme,drive=nvm,serial=SK0001"
+      "commandLineArgs": "-machine q35 -smp 4 -no-reboot -d int,cpu_reset -D \"$(ProjectDir)qemu.log\" -drive if=pflash,format=raw,unit=0,readonly=on,file=\"C:\\Program Files\\qemu\\share\\edk2-x86_64-code.fd\" -drive if=none,id=esp,format=raw,file=\"fat:rw:$(ProjectDir)bin\\Debug\\net10.0\\esp\" -device ide-hd,drive=esp,bootindex=0 -net none -device qemu-xhci -device usb-kbd -drive if=none,id=nvm,file=\"$(ProjectDir)bin\\Debug\\net10.0\\disk.img\",format=raw,  -device nvme,drive=nvm,serial=SK0001"
     }
   }
 }

@@ -17,14 +17,16 @@ static unsafe class Rings
                       OpOpen = 10, OpRead = 11, OpSeek = 12, OpClose = 13, OpReadDir = 14,
                       OpOpenAt = 15, OpChanSend = 16, OpChanRecv = 17, OpChanCreate = 18,
                       OpMemCreate = 19, OpMemMap = 20, OpMemUnmap = 21, OpHandleInfo = 22, OpSetTls = 23,
-                      OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27, OpClear = 28;
+                      OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27, OpClear = 28,
+                      OpFCreate = 29, OpFWrite = 30, OpFTrunc = 31, OpUnlink = 32;
     // OpChanWake (6) is obsolete: OpChanSend wakes the receiver itself. It now returns EInval.
     // OpSurfDestroy (8) is OpClose for a surface handle.
 
     // Error codes
     public const int EInval = -1, EFault = -2, E2Big = -3, EBadObj = -4, ENoMem = -5, ERange = -6, EBusy = -7,
                      ENoVol = -8, EIo = -9, ENoEnt = -10, EType = -11, ENoCap = -12, EClosed = -13,
-                     EQuota = -14, EFull = -15;
+                     EQuota = -14, EFull = -15,
+                     EExist = -16, ENoSpc = -17, ERoFs = -18, ENotEmpty = -19;
 
     const uint SqEntries = 64, CqEntries = 128;
     const ulong CqOff = 0x100, SqOff = 0x1000;           // inside the 2-page ring area
@@ -294,6 +296,10 @@ static unsafe class Rings
         if (e == EClosed) return "peer closed the channel";
         if (e == EQuota) return "over the process memory quota";
         if (e == EFull) return "channel queue full";
+        if (e == EExist) return "already exists";
+        if (e == ENoSpc) return "no space left on the volume";
+        if (e == ERoFs) return "volume is not armed for writing";
+        if (e == ENotEmpty) return "directory not empty";
         return "error";
     }
 
@@ -342,6 +348,10 @@ static unsafe class Rings
         if (e->Op == OpKill) return ProcRefs.DoKill(p, e->A0);
         if (e->Op == OpInputOpen) return Input.DoOpen(p);
         if (e->Op == OpClear) { Efi.Clear(); return 0; }
+        if (e->Op == OpFCreate) return Files.DoFCreate(p, e->A0, e->A1, e->A2, e->A3);
+        if (e->Op == OpFWrite) return Files.DoFWrite(p, e->A0, e->A1, e->A2);
+        if (e->Op == OpFTrunc) return Files.DoFTrunc(p, e->A0, e->A1);
+        if (e->Op == OpUnlink) return Files.DoUnlink(p, e->A0, e->A1, e->A2, e->A3);
         return EInval;
     }
 

@@ -138,6 +138,14 @@ static unsafe class Shell
             Efi.Print("  parts     list GPT partitions\n");
             Efi.Print("  fatls     list FAT32 dir: fatls <part#> [path]\n");
             Efi.Print("  fatcat    print FAT32 file: fatcat <part#> <path>\n");
+            Efi.Print("  writeon   arm writes: writeon <part#> yes\n");
+            Efi.Print("  writeoff  flush, mark clean, disarm writes\n");
+            Efi.Print("  sync      flush disk write cache\n");
+            Efi.Print("  fatwrite  write file: fatwrite <path> <text>\n");
+            Efi.Print("  fatmkdir  create dir: fatmkdir <path>\n");
+            Efi.Print("  fatrm     remove file: fatrm <path>\n");
+            Efi.Print("  fatrmdir  remove empty dir: fatrmdir <path>\n");
+            Efi.Print("  writetest FAT32 write self-test\n");
             Efi.Print("  ring3test run a ring 3 thread\n");
             Efi.Print("  ring3crash  run 6 faulting ring 3 threads\n");
             Efi.Print("  ring3two    two isolated ring 3 processes\n");
@@ -205,6 +213,7 @@ static unsafe class Shell
         else if (NvmeShell.Handle(cmd, n)) { }
         else if (HandleTests.Dispatch(cmd, n)) { }
         else if (Stress.Handle(cmd, n)) { }
+        else if (FatShell.Handle(cmd, n)) { }
         else
         {
             Efi.Print("  unknown command (try 'help')\n");

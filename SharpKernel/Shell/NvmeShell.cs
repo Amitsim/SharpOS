@@ -189,7 +189,7 @@ static unsafe class NvmeShell
 
     // ------------------------------------------------------------ fatls / fatcat
 
-    static bool Mount(uint part)
+    public static bool Mount(uint part)
     {
         if (!Nvme.Ready) { Efi.Print("  run 'nvme' first\n"); return false; }
         if (!Gpt.Valid && !Gpt.Load()) { Efi.Print("  GPT: "); Efi.Print(Gpt.ErrText()); Efi.Print("\n"); return false; }

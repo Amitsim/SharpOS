@@ -222,13 +222,15 @@ static unsafe class Elf
                 hk++;
                 continue;
             }
+            bool rw = false;
+            if (s[0] == (byte)'+') { rw = true; s++; }          // "@+name": the child may write
 
             uint len = 0;
             while (s[len] != 0) len++;
             if (len > Files.MaxPath) return Fail(null, 11);
             for (uint k = 0; k < len; k++) pc[k] = (char)s[k];
 
-            int hr = Files.OpenPath(pc, (int)len, &ih[hk]);
+            int hr = Files.OpenPathRw(pc, (int)len, &ih[hk], rw);
             if (hr != 0) { OpenErr = hr; return Fail(null, 15); }
             hk++;
         }
@@ -456,7 +458,7 @@ static unsafe class Elf
         if (m <= 0)
         {
             Efi.Print("  usage: run [-r] <path> [args...]   (needs 'mount <part#>' first)\n");
-            Efi.Print("         @name = hand over a file/dir as a handle, @:input = keyboard events, -r = old ambient open\n");
+            Efi.Print("         @name = hand over a file/dir as a handle, @+name = same with write access, @:input = keyboard events, -r = old ambient open\n");
             return true;
         }
         Run(c, m, ambient);

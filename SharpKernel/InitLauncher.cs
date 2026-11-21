@@ -1,7 +1,7 @@
 static unsafe class InitLauncher
 {
     const string Prog = "init.elf";
-    const string Line = "init.elf @/";                    // slot 0 = the volume root
+    const string Line = "init.elf @+/";                   // slot 0 = the volume root
 
     static void ToChars(string s, char* d)
     {

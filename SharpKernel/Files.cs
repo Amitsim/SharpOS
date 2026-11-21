@@ -34,8 +34,9 @@ static unsafe class Files
 {
     public const uint Max = Handles.Max;                     // handles per process
     public const uint KNone = Handles.KNone, KFile = Handles.KFile, KDir = Handles.KDir;
-    public const uint RRead = Handles.RRead, RLookup = Handles.RLookup, RTransfer = Handles.RTransfer;
+    public const uint RRead = Handles.RRead, RLookup = Handles.RLookup, RWrite = Handles.RWrite, RTransfer = Handles.RTransfer;
     public const uint MaxRead = 65536;                       // per op: bounds the time RingMutex is held
+    public const uint MaxWrite = 16384;                      // per op: bounds the time RingMutex is held
     public const uint Chunk = 4096;
     public const uint MaxPath = 255;
     public const uint DirRec = 272;
@@ -47,8 +48,10 @@ static unsafe class Files
     static void Fill(Handle* h, FatEnt* ent, uint gen, uint allowed)
     {
         bool isDir = (ent->Attr & 0x10) != 0;
-        h->Rights = allowed & (isDir ? (RRead | RLookup | RTransfer) : (RRead | RTransfer));
+        h->Rights = allowed & (isDir ? (RRead | RLookup | RWrite | RTransfer) : (RRead | RWrite | RTransfer));
         h->Gen = gen;
+        h->Side = ent->DirClu;
+        h->Pad = (ent->DirIdx & 0xFFFF) | ((Fat.Epoch & 0xFFFF) << 16);
         h->Start = ent->Cluster;
         h->Cur = ent->Cluster;
         h->CurIdx = 0;
@@ -148,7 +151,7 @@ static unsafe class Files
     static int OpenCommon(Proc* p, bool at, uint dGen, uint dStart, uint dRights, ulong va, ulong len, ulong flags)
     {
         if (p->Handles == null) return Rings.EInval;
-        if (flags != 0) return Rings.EInval;                 // reserved
+        if (flags > 1 || (!at && flags != 0)) return Rings.EInval;
         if (len > MaxPath) return Rings.E2Big;
         if (len != 0 && !Rings.UserRange(p->Pml4, va, len)) return Rings.EFault;
 
@@ -161,7 +164,8 @@ static unsafe class Files
         for (ulong i = 0; i < len; i++)
             path[i] = (tmp[i] >= 32 && tmp[i] < 127) ? (char)tmp[i] : '?';
 
-        int r = at ? OpenPathAt(dGen, dStart, dRights, path, (int)len, p->Handles + slot)
+        uint rights = (flags & 1) != 0 ? (dRights & ~RWrite) : dRights;
+        int r = at ? OpenPathAt(dGen, dStart, rights, path, (int)len, p->Handles + slot)
                    : OpenPath(path, (int)len, p->Handles + slot);
         if (r != 0) return r;
         return slot;
@@ -181,6 +185,7 @@ static unsafe class Files
         if (d == null) return Rings.EBadObj;
         if (d->Kind != KDir) return Rings.EType;
         if ((d->Rights & RLookup) == 0) return Rings.ENoCap;
+        if (!Fresh(d)) return Rings.EBadObj;
         return OpenCommon(p, true, d->Gen, d->Start, d->Rights, va, len, flags);
     }
 
@@ -190,6 +195,7 @@ static unsafe class Files
         if (h == null) return Rings.EBadObj;
         if (h->Kind != KFile) return Rings.EType;
         if ((h->Rights & RRead) == 0) return Rings.ENoCap;
+        if (!Fresh(h)) return Rings.EBadObj;
 
         if (n > MaxRead) n = MaxRead;                        // short reads are normal
         if (n == 0) return 0;
@@ -224,6 +230,7 @@ static unsafe class Files
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
         if (h->Kind != KFile) return Rings.EType;
+        if (!Fresh(h)) return Rings.EBadObj;
         return SeekTo(h, off, whence);
     }
 
@@ -233,6 +240,7 @@ static unsafe class Files
         if (h == null) return Rings.EBadObj;
         if (h->Kind != KDir) return Rings.EType;
         if ((h->Rights & RRead) == 0) return Rings.ENoCap;
+        if (!Fresh(h)) return Rings.EBadObj;
         if (!UserWritable(p->Pml4, va, DirRec)) return Rings.EFault;
 
         byte* rec = stackalloc byte[272];
@@ -240,5 +248,144 @@ static unsafe class Files
         if (r <= 0) return r;
         if (!CopyOut(p->Pml4, va, rec, DirRec)) return Rings.EFault;
         return 1;
+    }
+
+    // ------------------------------------------------------------ writes (Phase 9c)
+
+    public static int OpenPathRw(char* path, int len, Handle* h, bool rw)
+    {
+        FatEnt ent = default;
+        uint gen = 0;
+        int r = Fat.Open(path, len, &ent, &gen);
+        if (r != 0) return r;
+        Fill(h, &ent, gen, RRead | RLookup | RTransfer | (rw ? RWrite : 0u));
+        return 0;
+    }
+
+    public static void FillKernel(Handle* h, FatEnt* ent, uint gen) => Fill(h, ent, gen, RRead | RLookup | RWrite | RTransfer);
+
+    static bool Fresh(Handle* h)
+    {
+        uint ep = Fat.Epoch & 0xFFFF;
+        if ((h->Pad >> 16) == ep) return true;
+
+        uint size = 0, start = 0;
+        if (!Fat.Revalidate(h->Gen, h->Side, h->Pad & 0xFFFF, h->Start, h->Kind == KDir, &size, &start)) return false;
+        if (h->Kind == KFile)
+        {
+            h->Start = start; h->Size = size;
+            h->Cur = start; h->CurIdx = 0;
+            if (h->Pos > size) h->Pos = size;
+        }
+        else { h->Cur = h->Start; h->CurIdx = 0; }
+        h->Pad = (h->Pad & 0xFFFF) | (ep << 16);
+        return true;
+    }
+
+    public static int WriteKernel(Handle* h, byte* src, uint n)
+    {
+        int r = Fat.WriteAt(h->Gen, h->Side, h->Pad & 0xFFFF, h->Pos, src, n, &h->Start, &h->Size, &h->Cur, &h->CurIdx);
+        if (r > 0) h->Pos += (uint)r;
+        return r;
+    }
+
+    public static int TruncateKernel(Handle* h, uint size)
+    {
+        int r = Fat.TruncateAt(h->Gen, h->Side, h->Pad & 0xFFFF, size, &h->Start, &h->Size, &h->Cur, &h->CurIdx);
+        if (r == 0 && h->Pos > h->Size) h->Pos = h->Size;
+        return r;
+    }
+
+    static int UserPath(Proc* p, ulong va, ulong len, char* path)
+    {
+        if (len == 0) return Rings.EInval;
+        if (len > MaxPath) return Rings.E2Big;
+        if (!Rings.UserRange(p->Pml4, va, len)) return Rings.EFault;
+        byte* tmp = stackalloc byte[256];
+        if (!Rings.CopyIn(p->Pml4, va, tmp, len)) return Rings.EFault;
+        for (ulong i = 0; i < len; i++)
+            path[i] = (tmp[i] >= 32 && tmp[i] < 127) ? (char)tmp[i] : '?';
+        return 0;
+    }
+
+    public static int DoFCreate(Proc* p, ulong dirSlot, ulong va, ulong len, ulong flags)
+    {
+        if (p->Handles == null) return Rings.EInval;
+        Handle* d = Handles.Get(p, dirSlot);
+        if (d == null) return Rings.EBadObj;
+        if (d->Kind != KDir) return Rings.EType;
+        if ((d->Rights & (RLookup | RWrite)) != (RLookup | RWrite)) return Rings.ENoCap;
+        if (flags > 1) return Rings.EInval;
+        if (!Fresh(d)) return Rings.EBadObj;
+        int slot = Handles.Alloc(p);
+        if (slot < 0) return Rings.EBusy;
+
+        char* path = stackalloc char[256];
+        int pr = UserPath(p, va, len, path);
+        if (pr != 0) return pr;
+
+        FatEnt ent = default;
+        uint gen = 0;
+        int r = Fat.CreateAt(d->Gen, d->Start, path, (int)len, flags == 1, &ent, &gen);
+        if (r != 0) return r;
+        Fill(p->Handles + slot, &ent, gen, d->Rights);
+        return slot;
+    }
+
+    public static int DoFWrite(Proc* p, ulong slot, ulong va, ulong n)
+    {
+        Handle* h = Handles.Get(p, slot);
+        if (h == null) return Rings.EBadObj;
+        if (h->Kind != KFile) return Rings.EType;
+        if ((h->Rights & RWrite) == 0) return Rings.ENoCap;
+        if (!Fresh(h)) return Rings.EBadObj;
+        if (n > MaxWrite) n = MaxWrite;
+        if (n == 0) return 0;
+        if (!Rings.UserRange(p->Pml4, va, n)) return Rings.EFault;
+
+        byte* buf = (byte*)Heap.Alloc(Chunk);
+        if (buf == null) return Rings.ENoMem;
+        uint done = 0;
+        int res = 0;
+        while (done < n)
+        {
+            uint k = (uint)n - done;
+            if (k > Chunk) k = Chunk;
+            if (!Rings.CopyIn(p->Pml4, va + done, buf, k)) { res = Rings.EFault; break; }
+            int w = WriteKernel(h, buf, k);
+            if (w < 0) { res = w; break; }
+            done += (uint)w;
+            if ((uint)w < k) break;
+        }
+        Heap.Free(buf);
+        return done > 0 ? (int)done : res;
+    }
+
+    public static int DoFTrunc(Proc* p, ulong slot, ulong size)
+    {
+        Handle* h = Handles.Get(p, slot);
+        if (h == null) return Rings.EBadObj;
+        if (h->Kind != KFile) return Rings.EType;
+        if ((h->Rights & RWrite) == 0) return Rings.ENoCap;
+        if (!Fresh(h)) return Rings.EBadObj;
+        if (size > 0xFFFFFFFFUL) return Rings.ERange;
+        int r = TruncateKernel(h, (uint)size);
+        if (r == 0) h->Pad = (h->Pad & 0xFFFF) | ((Fat.Epoch & 0xFFFF) << 16);
+        return r;
+    }
+
+    public static int DoUnlink(Proc* p, ulong dirSlot, ulong va, ulong len, ulong flags)
+    {
+        Handle* d = Handles.Get(p, dirSlot);
+        if (d == null) return Rings.EBadObj;
+        if (d->Kind != KDir) return Rings.EType;
+        if ((d->Rights & (RLookup | RWrite)) != (RLookup | RWrite)) return Rings.ENoCap;
+        if (flags > 1) return Rings.EInval;
+        if (!Fresh(d)) return Rings.EBadObj;
+
+        char* path = stackalloc char[256];
+        int pr = UserPath(p, va, len, path);
+        if (pr != 0) return pr;
+        return Fat.UnlinkAt(d->Gen, d->Start, path, (int)len, flags == 1);
     }
 }

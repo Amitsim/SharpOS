@@ -117,7 +117,6 @@ static unsafe class ProcRefs
         if (Procs.Count >= MaxProcs) return Rings.EQuota;
         ulong q = e->A5 == 0 ? DefaultChildQuota : e->A5;
         if (q < MinChildQuota) return Rings.EInval;
-        Efi.Print(" quota "); Efi.PrintDec((uint)p->Quota); Efi.Print("\n");
         if (p->Pages + q > p->Quota) return Rings.EQuota;
         int ps = Handles.Alloc(p);
         if (ps < 0) return Rings.EBusy;
