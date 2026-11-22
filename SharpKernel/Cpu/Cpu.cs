@@ -1,4 +1,4 @@
-﻿// Cpu.cs - step 7: hand-assembled stubs, GDT, IDT, PIC, PIT.
+// Cpu.cs - step 7: hand-assembled stubs, GDT, IDT, PIC, PIT.
 //
 // All stubs use the MS x64 ABI (same as UEFI): args in rcx, rdx, r8; result in rax.
 // Layout of the code page:
@@ -96,6 +96,14 @@ static unsafe class Cpu
         Wrmsr(0xC0000082, (ulong)(code + Syscall.EntryOff));
         Wrmsr(0xC0000084, 0x44700);
         Wrmsr(0xC0000100, 0);                       // FS_BASE
+        SetPat();
+    }
+
+    static void SetPat()
+    {
+        ulong pat = Rdmsr(0x277);                        // default 0x0007040600070406
+        Wrmsr(0x277, (pat & ~0xFF00UL) | 0x0100UL);      // PA1: WT (04) -> WC (01)
+        Wbinvd();                                        // drop lines cached under the old type
     }
 
     // ------------------------------------------------------------ wrappers
@@ -128,6 +136,9 @@ static unsafe class Cpu
     public static uint Xchg(uint* p, uint v) => ((delegate* unmanaged<uint*, uint, uint>)Fn(0x30))(p, v);
     public static void SoftYield() => ((delegate* unmanaged<void>)Fn(0x38))();
     public static void Ltr(ushort sel) => ((delegate* unmanaged<uint, void>)Fn(0x600))(sel);
+    public static void Memcpy(void* dst, void* src, ulong n) => ((delegate* unmanaged<void*, void*, ulong, void>)Fn(0x480))(dst, src, n);
+    public static void Memset(void* dst, byte v, ulong n)    => ((delegate* unmanaged<void*, ulong, ulong, void>)Fn(0x490))(dst, v, n);
+    public static void Wbinvd()                              => ((delegate* unmanaged<void>)Fn(0x4A0))();
 
     // Called by the scheduler on every switch: where the CPU lands on a ring 3 -> 0 transition.
     public static void SetKernelStack(ulong top)
@@ -272,6 +283,10 @@ static unsafe class Cpu
         Put(p + 0x470, "0F20C0 C3");                       // Cr0(): mov rax, cr0
         Put(p + 0x478, "0F20E0 C3");                       // Cr4(): mov rax, cr4
 
+        // MS x64 ABI: rcx, rdx, r8. rdi/rsi are callee-saved, hence the push/pop.
+        Put(p + 0x480, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3");   // memcpy(dst=rcx, src=rdx, n=r8)  16 bytes
+        Put(p + 0x490, "57 88D0 4889CF 4C89C1 F3AA 5F C3");           // memset(dst=rcx, val=dl, n=r8)   13 bytes
+        Put(p + 0x4A0, "0F09 C3");                                    // wbinvd (used in step 2)
         Syscall.Emit(code);
 
         gdtPage = Pmm.AllocPage();
@@ -310,6 +325,7 @@ static unsafe class Cpu
     public static void Install()
     {
         Cli();
+        SetPat();
 
         // GDT: null, 0x08 kernel code, 0x10 kernel data, 0x18 user data, 0x20 user code, 0x28 TSS (16 bytes)
         ulong* g = (ulong*)gdtPage;

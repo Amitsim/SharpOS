@@ -76,8 +76,9 @@ static unsafe class Gfx
             f = Lock.Acquire(l);
             uint* d = fb + (ulong)(y + j) * stride + (ulong)x;
             uint* s = src + (ulong)j * srcStride;
-            for (int i = 0; i < w; i++)
-                if ((uint)(x + i) < width) d[i] = s[i];
+            int x0 = x < 0 ? 0 : x;
+            int x1 = x + w > (int)width ? (int)width : x + w;
+            if (x1 > x0) Heap.Copy(d + (x0 - x), s + (x0 - x), (ulong)(x1 - x0) * 4);
             Lock.Release(l, f);
         }
         f = Lock.Acquire(l);
@@ -171,7 +172,7 @@ static unsafe class Gfx
         {
             uint* dst = fb + (ulong)y * stride;
             uint* src = fb + (ulong)(y + CellH) * stride;
-            for (uint x = 0; x < width; x++) dst[x] = src[x];
+            Heap.Copy(dst, src, (ulong)width * 4);
         }
         FillRect(0, rowsToCopy, (int)width, (int)height - rowsToCopy, Bg);
     }

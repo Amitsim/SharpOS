@@ -232,6 +232,12 @@ static unsafe class Pmm
 
     public static void Zero(ulong addr, ulong pages)
     {
+        if (pages == 0) return;
+        if (Cpu.Ready)
+        {
+            Cpu.Memset((void*)addr, 0, pages * PageSize);
+            return;
+        }
         ulong* p = (ulong*)addr;
         ulong n = pages * (PageSize / 8);
         for (ulong i = 0; i < n; i++) p[i] = 0;

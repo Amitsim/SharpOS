@@ -169,14 +169,17 @@ static unsafe class Heap
 
     public static void Fill(void* dst, byte v, ulong n)
     {
+        if (n == 0) return;
+        if (Cpu.Ready) { Cpu.Memset(dst, v, n); return; }
         byte* d = (byte*)dst;
         for (ulong i = 0; i < n; i++) d[i] = v;
     }
 
     public static void Copy(void* dst, void* src, ulong n)
     {
-        byte* d = (byte*)dst;
-        byte* s = (byte*)src;
+        if (n == 0) return;
+        if (Cpu.Ready) { Cpu.Memcpy(dst, src, n); return; }
+        byte* d = (byte*)dst; byte* s = (byte*)src;
         for (ulong i = 0; i < n; i++) d[i] = s[i];
     }
 
