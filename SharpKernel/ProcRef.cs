@@ -1,4 +1,4 @@
-// ProcRef.cs - Phase 8: process handles. A ProcRef outlives its Proc: it carries the exit state, so a
+// ProcRef.cs - process handles. A ProcRef outlives its Proc: it carries the exit state, so a
 // parent can wait on a child that has already been reaped, and a child can outlive its parent.
 // Refs: one for the Proc itself (dropped in Procs.Record), one per KProc handle (including in-flight ones).
 // Everything runs under RingMutex.

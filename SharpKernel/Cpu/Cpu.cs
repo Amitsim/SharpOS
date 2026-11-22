@@ -18,7 +18,8 @@ unsafe struct InterruptFrame
 static unsafe class Cpu
 {
     public static bool Ready;
-    public static ulong Ticks;                      // incremented at 100 Hz
+    public static ulong EarlyTicks;                                           // PIT / periodic ticks, until Clock.Init()
+    public static ulong Ticks => Clock.Ready ? Clock.Ticks() : EarlyTicks;    // 10 ms units
 
     static byte* code;
     static ulong gdtPage, idtPage, tssPage;
@@ -97,6 +98,7 @@ static unsafe class Cpu
         Wrmsr(0xC0000084, 0x44700);
         Wrmsr(0xC0000100, 0);                       // FS_BASE
         SetPat();
+        if (Paging.PcidOn) WriteCr4(Cr4() | (1UL << 17));
     }
 
     static void SetPat()
@@ -141,6 +143,9 @@ static unsafe class Cpu
     public static void Wbinvd()                              => ((delegate* unmanaged<void>)Fn(0x4A0))();
     public static ulong Xadd(ulong* p, ulong d) => ((delegate* unmanaged<ulong*, ulong, ulong>)Fn(0x4B0))(p, d);
     public static uint Xadd(uint* p, uint d)    => ((delegate* unmanaged<uint*, uint, uint>)Fn(0x4C0))(p, d);
+    public static void Cpuid(uint leaf, uint* r) => ((delegate* unmanaged<uint, uint*, void>)Fn(0x4D0))(leaf, r);
+    public static void WriteCr4(ulong v) => ((delegate* unmanaged<ulong, void>)Fn(0x4F0))(v);
+    public static void FlushAll() { ulong c = Cr4(); WriteCr4(c ^ 0x80); WriteCr4(c); }   // toggling PGE flushes everything
 
     // Called by the scheduler on every switch: where the CPU lands on a ring 3 -> 0 transition.
     public static void SetKernelStack(ulong top)
@@ -296,6 +301,8 @@ static unsafe class Cpu
         Put(p + 0x4A0, "0F09 C3");                                    // wbinvd (used in step 2)
         Put(p + 0x4B0, "F0 480FC1 11 4889D0 C3");   // lock xadd [rcx], rdx ; mov rax, rdx   (returns the OLD value)
         Put(p + 0x4C0, "F0 0FC1 11 89D0 C3");       // lock xadd [rcx], edx ; mov eax, edx
+        Put(p + 0x4D0, "53 4989D0 89C8 31C9 0FA2 418900 41895804 41894808 4189500C 5B C3");   // cpuid(leaf=ecx, out=rdx)
+        Put(p + 0x4F0, "0F22E1 C3");                                                         // mov cr4, rcx
         Syscall.Emit(code);
 
         gdtPage = Pmm.AllocPage();
@@ -432,7 +439,7 @@ static unsafe class Cpu
         else if (Apic.Active)
         {
             if (v == 47) { pc->IrqDepth--; return (ulong)f; }
-            if (v == 34) { pc->Ticks++; if (pc->Id == 0) { Ticks++; Info.Update(); } tick = true; }
+            if (v == 34) { pc->Ticks++; if (pc->Id == 0) EarlyTicks++; Info.Update(); tick = true; }
             else if (v == 33) Keyboard.OnIrq();
             else if (v == VecResched) { ReschedIpis++; tick = true; }
             else if (v == VecTlb) { TlbIpis++; Paging.ShootService(); }
@@ -443,7 +450,7 @@ static unsafe class Cpu
         else
         {
             if (v == 39) { pc->IrqDepth--; return (ulong)f; }
-            if (v == 32) { Ticks++; Info.Update(); tick = true; }
+            if (v == 32) { EarlyTicks++; Info.Update(); tick = true; }
             else if (v == 33) Keyboard.OnIrq();
             if (v >= 40) Out(0xA0, 0x20);
             Out(0x20, 0x20);

@@ -1,6 +1,6 @@
-// Channels.cs - Phase 7: kernel-mediated channels. Small typed messages, optionally carrying ONE handle.
+// Channels.cs - kernel-mediated channels. Small typed messages, optionally carrying ONE handle.
 //
-// Why not shared pages any more (Phase 4c): the kernel could not see inside them, so a handle could not
+// Why not shared pages any more: the kernel could not see inside them, so a handle could not
 // travel with the data, a hostile peer could write garbage indices, and a kernel-side producer (the
 // keyboard) would have been a special case. Now the kernel owns the queues:
 //   - data and handle arrive together or not at all,

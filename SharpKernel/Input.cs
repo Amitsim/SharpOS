@@ -1,4 +1,4 @@
-// Input.cs - Phase 7: keyboard input as events on a channel, instead of a byte stream.
+// Input.cs - keyboard input as events on a channel, instead of a byte stream.
 
 static unsafe class Input
 {
@@ -86,7 +86,7 @@ static unsafe class Input
     }
 
     // RingMutex held. true = the key was consumed.
-        static bool Kill(Channel* c)
+    static bool Kill(Channel* c)
     {
         bool consumed = true;
         Mutex* rm = Locks.RegMutex();

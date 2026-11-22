@@ -1,6 +1,4 @@
 // Keyboard.cs - i8042 init, polling (default) or IRQ1 mode, byte ring for the shell,
-// event ring for apps (Phase 7: see Input.cs).
-
 static unsafe class Keyboard
 {
     const string Lower = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -148,7 +146,7 @@ static unsafe class Keyboard
     // otherwise printable keys go to the shell's byte ring.
     static void Emit(bool down, uint key, uint mods)
     {
-        if (Input.Active != 0) { EvPush(down ? Input.EvKeyDown : Input.EvKeyUp, key, mods); return; }
+        if (Input.Active != 0) { EvPush(down ? Input.EvKeyDown : Input.EvKeyUp, key, mods); Sched.WakeAllLocked(Locks.KeyboardQueue()); return; }
         if (down && key < 0x80) PushLocked((byte)key);
     }
 
@@ -309,16 +307,31 @@ static unsafe class Keyboard
 
     // Background poller for the USB keyboard and the PS/2 port, and the pump that moves key events
     // into the focused app's channel.
+    public static void ServiceWait(bool poll)
+    {
+        if (poll) { Sched.SleepMs(10); return; }
+        WaitQueue* q = Locks.KeyboardQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        if (evR == evW && Sched.ServicePending == 0)
+        {
+            if ((f & 0x200) != 0) Sched.Wait(q, f);               // releases the guard
+            else Lock.Release(&q->Guard, f);
+            f = Lock.Acquire(&q->Guard);
+        }
+        Sched.ServicePending = 0;
+        Lock.Release(&q->Guard, f);
+    }
+
     public static void InputThread(ulong arg)
     {
         while (true)
         {
-            Xhci.Poll();
-            Poll();
-            Nvme.Tick();
-            Input.Pump();
             Sched.Reap();
-            Sched.SleepTicks(1);
+            bool poll = Xhci.KbdActive || (Present && (!IrqMode || IrqBytes == 0));   // poll until IRQ1 has proven itself
+            if (poll) { Xhci.Poll(); Poll(); }
+            Input.Pump();
+            Nvme.Tick();
+            ServiceWait(poll || Nvme.Busy);
         }
     }
 }

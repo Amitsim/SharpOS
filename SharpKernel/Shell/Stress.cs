@@ -1,4 +1,4 @@
-// Stress.cs - Phase 8c: SMP stress and fault-injection commands for the kernel shell.
+// Stress.cs - SMP stress and fault-injection commands for the kernel shell.
 //
 //   stress [secs]   the gate: a burner and a doorbell-storm process per CPU, plus continuous process churn
 //                   (create / run a few ms / kill, with an occasional faulting process). Every second it

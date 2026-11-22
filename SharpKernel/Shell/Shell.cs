@@ -123,6 +123,9 @@ static unsafe partial class Shell
             Efi.Print("  ipitest   per-CPU data + self-IPI test\n");
             Efi.Print("  smp       per-CPU status\n");
             Efi.Print("  tlbtest   TLB shootdown test\n");
+            Efi.Print("  freq      measure effective CPU clock (APERF/MPERF)\n");
+            Efi.Print("  ticktest  Phase 10b: tickless idle, ms sleep, work stealing\n");
+            Efi.Print("  pcidtest  Phase 10b: PCID wrap-around + ring-3 PCID shootdown\n");
             Efi.Print("  stress    SMP stress gate: stress [secs]\n");
             Efi.Print("  burn      CPU burner processes: burn [n]\n");
             Efi.Print("  storm     doorbell-storm processes: storm [n]\n");
@@ -186,6 +189,9 @@ static unsafe partial class Shell
         else if (Eq(cmd, n, "ipitest")) { IpiTest(); }
         else if (Eq(cmd, n, "smp")) { SmpInfo(); }
         else if (Eq(cmd, n, "tlbtest")) { TlbTest(); }
+        else if (Eq(cmd, n, "freq")) { Clock.MeasureFreq(); }
+        else if (Eq(cmd, n, "ticktest")) { TickTest(); }
+        else if (Eq(cmd, n, "pcidtest")) { PcidTest(); }
         else if (Eq(cmd, n, "threadtest")) { ThreadTest(); }
         else if (Eq(cmd, n, "reboot"))
         {

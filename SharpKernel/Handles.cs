@@ -1,4 +1,4 @@
-// Handles.cs - Phase 7: ONE per-process handle table for everything a process can hold.
+// Handles.cs - ONE per-process handle table for everything a process can hold.
 //
 // A handle is plain data in Proc.Handles (Handles.Max entries). What a process can touch is exactly
 // what is in this table, nothing else (no global path, no global id).

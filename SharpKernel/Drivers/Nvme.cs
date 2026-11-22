@@ -1,4 +1,4 @@
-// Nvme.cs - step 8 + Phase 9a + Phase 10: NVMe driver with an ASYNCHRONOUS I/O queue.
+// Nvme.cs - NVMe driver with an ASYNCHRONOUS I/O queue.
 //
 // Admin queue: polled, one command at a time. Only used during Init().
 // I/O queue (QID 1): up to Slots commands in flight at once.
@@ -47,6 +47,7 @@ static unsafe class Nvme
     public static byte* Model, Serial, Firmware;
     public static ulong Irqs, Strays, PeakInflight;
     public static bool IrqMode => irqMode;
+    public static bool Busy => inflight != 0;
 
     struct Q { public ulong Sq, Cq; public uint Size, Tail, Head, Phase, Id; }
 
@@ -532,8 +533,9 @@ static unsafe class Nvme
     {
         if (inflight == 0) return;
         bool late = false;
+        ulong nowT = Cpu.Ticks;
         for (uint i = 0; i < Slots; i++)
-            if (req[i].State == 1 && Cpu.Ticks - req[i].Tick > 200) { late = true; break; }
+            if (req[i].State == 1 && nowT > req[i].Tick && nowT - req[i].Tick > 200) { late = true; break; }
         if (!late) return;
 
         for (uint i = 0; i < Slots; i++)
@@ -897,7 +899,7 @@ static unsafe class Nvme
         return true;
     }
 
-    // ------------------------------------------------------------ writes (Phase 9a, staged in Phase 10)
+    // ------------------------------------------------------------ writes
 
     public static bool WriteOk;                        // guarded by NvmeMutex
     public static ulong WriteLo, WriteHi;              // LBA range [Lo, Hi) that writes may touch

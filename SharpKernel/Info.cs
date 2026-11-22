@@ -1,4 +1,4 @@
-// Info.cs - Phase 4b: one read-only page every process sees at Rings.InfoVa.
+// Info.cs - one read-only page every process sees at Rings.InfoVa.
 //
 // Ring-3 code reads time and system facts with plain loads, no syscall. The kernel is the only
 // writer, and it only writes from the timer interrupt (IF=0, one CPU), so there is never more
@@ -41,22 +41,18 @@ static unsafe class Info
         return true;
     }
 
-    // Interrupt context (timer tick). No locks, no heap, no printing.
     public static void Update()
     {
         ulong* q = w;
         if (q == null) return;
-
+        if (Cpu.Xchg((uint*)(q + 12), 1) != 0) return;     // another CPU is writing, it publishes fresh values
         uint* seq = (uint*)q;
-        *seq = *seq + 1;                   // odd: a reader that sees this retries
+        *seq = *seq + 1;
         Barrier();
-        q[1] = Cpu.Ticks;
-        q[2] = Apic.TscKhz;
-        q[7] = Procs.Count;
-        q[8] = Sched.Switches;
-        q[9] = Rings.Doorbells;
-        q[10] = Rings.Ops;
+        q[1] = Cpu.Ticks; q[2] = Apic.TscKhz; q[7] = Procs.Count;
+        q[8] = Sched.Switches; q[9] = Rings.Doorbells; q[10] = Rings.Ops;
         Barrier();
-        *seq = *seq + 1;                   // even again: the snapshot is consistent
+        *seq = *seq + 1;
+        *(uint*)(q + 12) = 0;
     }
 }

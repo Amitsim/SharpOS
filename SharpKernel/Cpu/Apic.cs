@@ -12,6 +12,51 @@ static unsafe class Apic
     public static ulong TimerPerMs;      // LAPIC timer counts per ms at divide-by-16
     public static ulong TscKhz;          // TSC cycles per ms
     public static bool KbdIrq;
+    public static bool Tickless, TscDeadline;
+
+    public static bool StartTickless()               // BSP, after Sched.Init and Clock.Init
+    {
+        if (!Active || TscKhz == 0) return false;
+        uint* r = stackalloc uint[4];
+        Cpu.Cpuid(1, r);
+        TscDeadline = (r[2] & (1u << 24)) != 0;
+        ulong fl = Cpu.SaveFlags();
+        Cpu.Cli();
+        SetTimerMode();
+        Tickless = true;
+        ArmAt(Cpu.Rdtsc());                          // enter the scheduler at once, it arms the real deadline
+        Cpu.RestoreFlags(fl);
+        return true;
+    }
+
+    static void SetTimerMode()                       // this CPU only
+    {
+        Wr(0x320, 0x10000 | VecTimer);
+        Wr(0x380, 0);
+        Wr(0x3E0, 3);
+        Wr(0x320, (TscDeadline ? 0x40000u : 0u) | VecTimer);
+        Rd(0x320);                                   // the LVT write must land before the first arm
+        uint bar = 0; Cpu.Xchg(&bar, 0);
+    }
+
+    public static void ArmAt(ulong tsc)
+    {
+        if (!Tickless) return;
+        if (TscDeadline) { Cpu.Wrmsr(0x6E0, tsc); return; }
+        ulong now = Cpu.Rdtsc(), khz = Clock.Khz;
+        ulong d = tsc > now ? tsc - now : 0;
+        if (d > 100 * khz) d = 100 * khz;            // far away: wake early and look again
+        ulong cnt = d * TimerPerMs / khz;
+        if (cnt < 1) cnt = 1;
+        if (cnt > 0xFFFFFFFFUL) cnt = 0xFFFFFFFFUL;
+        Wr(0x380, (uint)cnt);
+    }
+
+    public static void Disarm()
+    {
+        if (!Tickless) return;
+        if (TscDeadline) Cpu.Wrmsr(0x6E0, 0); else Wr(0x380, 0);
+    }
 
     const byte VecKbd = 33, VecTimer = 34, VecSpurious = 47;
 
@@ -97,6 +142,7 @@ static unsafe class Apic
         Wr(0xF0, 0x100 | VecSpurious);
         Wr(0x350, 0x10000);
         Wr(0x360, 0x10000);
+        if (Tickless) { SetTimerMode(); return; }
         Wr(0x3E0, 3);
         Wr(0x320, 0x20000 | VecTimer);
         Wr(0x380, (uint)(TimerPerMs * 10));

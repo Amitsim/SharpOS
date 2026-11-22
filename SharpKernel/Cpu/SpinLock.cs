@@ -19,6 +19,15 @@ static unsafe class Lock
         l->Locked = 0;
         Cpu.RestoreFlags(flags);        // interrupts come back on only if they were on before
     }
+
+    public static bool TryAcquire(SpinLock* l, ulong* flags)
+    {
+        ulong f = Cpu.SaveFlags();
+        Cpu.Cli();
+        if (Cpu.Xchg(&l->Locked, 1) != 0) { Cpu.RestoreFlags(f); return false; }
+        *flags = f;
+        return true;
+    }
 }
 
 // Threads sleeping until something happens. Guard protects the queue AND whatever condition

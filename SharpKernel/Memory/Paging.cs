@@ -1,4 +1,4 @@
-// Paging.cs - our own identity map, plus 4 KiB map / unmap / translate.
+// Paging.cs - identity map, plus 4 KiB map / unmap / translate.
 //
 // Boot map: 2 MiB pages, covers max(4 GiB, highest RAM, framebuffer end), capped at 512 GiB.
 // RAM = write-back, framebuffer = write-through, everything else (MMIO, holes) = uncached.
@@ -22,10 +22,10 @@ enum PageFlags : ulong
 
 enum UserMap : uint
 {
-    None = 0, 
-    Write = 1,  
-    Owned = 2, 
-    Exec = 4,  
+    None = 0,
+    Write = 1,
+    Owned = 2,
+    Exec = 4,
 }
 
 static unsafe class Paging
@@ -34,6 +34,12 @@ static unsafe class Paging
     public static ulong Tables;      // page-table pages allocated so far
     public static ulong Splits;      // 2 MiB pages split into 4 KiB pages
     static ulong pdpt;
+    public static bool PcidOn;
+    struct AsInfo { public ulong TlbGen, Gen; public uint InUse, Pad; }
+    const uint MaxPcid = 64;
+    static AsInfo* asTab;
+    static ulong asGen;
+    static uint PcidOf(ulong pml4) => PcidOn ? (uint)((((ulong*)pml4)[511] >> 1) & 0x3F) : 0;
 
     const ulong Mask = 0x000FFFFFFFFFF000UL;      // physical address bits of a 4 KiB entry
     const ulong Mask2M = 0x000FFFFFFFE00000UL;    // physical address bits of a 2 MiB entry
@@ -103,11 +109,12 @@ static unsafe class Paging
                 ulong attr = 0;
                 if (addr >= fbStart && addr < fbEnd) attr = 0x08;       // PWT
                 else if (!IsRam(addr)) attr = 0x18;                     // PCD | PWT
-                ((ulong*)pd)[e] = addr | 0x83 | attr;                   // present | writable | 2 MiB page
+                ((ulong*)pd)[e] = addr | 0x183 | attr;                  // present | writable | 2 MiB page | global
             }
         }
 
         Cpu.WriteCr3(Pml4);
+        Cpu.WriteCr4(Cpu.Cr4() | 0x80);                               // PGE
         return true;
     }
 
@@ -165,7 +172,7 @@ static unsafe class Paging
         ulong pt = NewTable();
         if (pt == 0) return null;
         ulong b = e & Mask2M;
-        ulong attr = e & 0x18;                              // keep PWT / PCD
+        ulong attr = e & 0x118;                                       // keep PWT / PCD / G
         ulong* p = (ulong*)pt;
         for (ulong i = 0; i < 512; i++) p[i] = (b + i * 4096) | 3 | attr;
         *pde = pt | 3;
@@ -198,7 +205,7 @@ static unsafe class Paging
     public static void ShootService()
     {
         ulong a = shootAddr;
-        if (a == ~0UL) Cpu.WriteCr3(Cpu.Cr3()); else Cpu.Invlpg(a);
+        if (a == ~0UL) Cpu.FlushAll(); else Cpu.Invlpg(a);
         Cpu.Xchg(&Cpu.This()->TlbAck, 1);
     }
 
@@ -206,9 +213,14 @@ static unsafe class Paging
     // Kernel space (pml4 == Pml4): every CPU. A user space: only CPUs that have it loaded.
     static void Shoot(ulong pml4, ulong addr)
     {
+        bool all = pml4 == Pml4;
+        if (!all && PcidOn)
+        {
+            uint pcid = PcidOf(pml4);
+            if (pcid != 0) Cpu.Xadd(&asTab[pcid].TlbGen, 1UL);        // CPUs that already switched away compare this at switch-in
+        }
         uint n = Cpu.Count;
         if (n < 2) return;
-        bool all = pml4 == Pml4;
 
         ulong fl = Cpu.SaveFlags();
         Cpu.Cli();                                   // our CPU id must not change under us
@@ -359,7 +371,7 @@ static unsafe class Paging
             }
             a += 4096;
         }
-        Cpu.WriteCr3(Pml4);
+        Cpu.FlushAll();
         return PageResult.Ok;
     }
 
@@ -443,13 +455,52 @@ static unsafe class Paging
         return PageResult.Ok;
     }
 
+    public static bool EnablePcid()                               // BSP, thread context, before Smp.Start
+    {
+        uint* r = stackalloc uint[4];
+        Cpu.Cpuid(1, r);
+        if ((r[2] & (1u << 17)) == 0) return false;
+        asTab = (AsInfo*)Heap.AllocZero((ulong)sizeof(AsInfo) * MaxPcid);
+        ulong* seen = (ulong*)Heap.AllocZero(MaxPcid * 16);
+        if (asTab == null || seen == null) return false;
+        Cpu.Bsp->PcidSeen = seen;
+        Cpu.WriteCr4(Cpu.Cr4() | (1UL << 17));                    // CR3[11:0] is 0 here
+        PcidOn = true;
+        return true;
+    }
+
+    public static void Load(PerCpu* pc, ulong pml4)               // Schedule(), IF off
+    {
+        pc->Cr3 = pml4;                                           // publish first: shootdowns for this space now come to us
+        uint pcid = PcidOf(pml4);
+        if (pcid == 0) { Cpu.WriteCr3(pml4); return; }            // flushes PCID 0 (kernel mappings are global, they stay)
+        uint bar = 0; Cpu.Xchg(&bar, 0);                          // publish visible before we read the generation
+        AsInfo* ai = asTab + pcid;
+        ulong tg = ai->TlbGen, g = ai->Gen;
+        ulong* seen = pc->PcidSeen + pcid * 2;
+        bool keep = seen[0] == g && seen[1] == tg;
+        Cpu.WriteCr3(pml4 | pcid | (keep ? 1UL << 63 : 0UL));
+        seen[0] = g; seen[1] = tg;
+    }
+
     // New address space: empty user half, kernel half shared by copying PML4 entry 0.
     public static ulong NewAddressSpace()
     {
         Mutex* m = Locks.PagingMutex();
         Mutex.Acquire(m);
         ulong p = NewTable();
-        if (p != 0) ((ulong*)p)[0] = ((ulong*)Pml4)[0];
+        if (p != 0)
+        {
+            ((ulong*)p)[0] = ((ulong*)Pml4)[0];
+            if (PcidOn)
+                for (uint i = 1; i < MaxPcid; i++)
+                    if (asTab[i].InUse == 0)
+                    {
+                        asTab[i].InUse = 1; asTab[i].Gen = ++asGen;
+                        ((ulong*)p)[511] = (ulong)i << 1;                 // P = 0, hardware ignores it; FreeAddressSpace skips it too
+                        break;
+                    }
+        }
         Mutex.Release(m);
         return p;
     }
@@ -484,6 +535,8 @@ static unsafe class Paging
             }
             FreeTable((ulong)l3);
         }
+        uint fp = PcidOf(pml4);
+        if (fp != 0) asTab[fp].InUse = 0;
         FreeTable(pml4);
         Mutex.Release(m);
     }

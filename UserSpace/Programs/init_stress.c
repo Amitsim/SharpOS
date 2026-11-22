@@ -1,4 +1,4 @@
-/* init_stress.c - Phase 8c, user side. Add to init.c, after cmd_selftest. */
+/* init_stress.c - user side. Add to init.c, after cmd_selftest. */
 
 static int fails;                        /* reset at the start of every selftest round */
 

@@ -1,4 +1,4 @@
-// MemObj.cs - Phase 7: memory objects. The only way a process gets more memory after launch.
+// MemObj.cs - memory objects. The only way a process gets more memory after launch.
 //
 // An object is a list of physical frames (not necessarily contiguous). It is created by OpMemCreate,
 // mapped by OpMemMap at an address the PROCESS chooses, shared by sending its handle through a channel,

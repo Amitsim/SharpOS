@@ -1,4 +1,4 @@
-// FatShell.cs - Phase 9d: shell commands for the write path.
+// FatShell.cs - shell commands for the write path.
 
 static unsafe class FatShell
 {

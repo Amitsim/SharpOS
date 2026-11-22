@@ -1,4 +1,4 @@
-// Elf.cs - Phase 6 + Phase 7: static ELF64 loader and the `run` / `link` shell commands.
+// Elf.cs - static ELF64 loader and the `run` / `link` shell commands.
 //
 // Thread context only (the shell calls it). It never runs on the ring worker, so RingMutex is not held
 // across disk reads. Lock order is unchanged: nothing here holds a lock while it calls Files/Fat.
@@ -17,7 +17,7 @@
 //   Rings.SysVa ...            stub / rings / info page, as for every process
 // Every page above is charged to the process quota (Proc.Quota).
 //
-// Authority (Phase 7): a new process gets NO ambient file access. What it can touch is exactly what the
+// Authority: a new process gets NO ambient file access. What it can touch is exactly what the
 // launcher hands it:
 //   run [-r] <path> [args...]
 //   An argument that starts with '@' becomes a startup handle at slots 0, 1, 2, ... in order (argv shows
@@ -183,7 +183,7 @@ static unsafe class Elf
 
     // ------------------------------------------------------------ loader
 
-    // Old signature, kept for callers outside this file: ambient access, as before Phase 7.
+    // Old signature, kept for callers outside this file: ambient access.
     public static ulong Start(char* c, int n) => Start(c, n, true);
 
     // Loads and starts the program named by the first word of c, the other words become argv[1..].

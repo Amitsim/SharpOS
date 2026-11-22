@@ -262,7 +262,7 @@ static unsafe class Rings
         if (action == ActExit || selfKill) Sched.Exit();      // never returns (ExitKind 1 = exited, 0 = killed)
         if (Sched.EndKernelOp(t)) { while (true) Sched.Yield(); }   // a kill arrived meanwhile: we are Dead now
 
-        if (action == ActSleep) Sched.SleepTicks((uint)sleepTicks);
+        if (action == ActSleep) Sched.SleepMs((uint)sleepTicks);
         else if ((fl & FlYield) != 0) Sched.Yield();
         return 0;
     }
@@ -310,8 +310,7 @@ static unsafe class Rings
         if (e->Op == OpSleep)
         {
             ulong ms = e->A0 > 60000 ? 60000UL : e->A0;
-            ulong ticks = (ms + 9) / 10 + 1;
-            if (*action != ActExit) { *action = ActSleep; if (ticks > *sleepTicks) *sleepTicks = ticks; }
+            if (*action != ActExit) { *action = ActSleep; if (ms > *sleepTicks) *sleepTicks = ms; }
             return 0;
         }
         if (e->Op == OpChanWait) return Channels.Wait(p, e->A0);

@@ -6,13 +6,13 @@ unsafe struct Proc
     public uint SqHeadK, CqTailK;   // the kernel's own indices
     public WaitQueue Done;          // the main thread waits here during a wait-doorbell
     public Proc* NextReg;           // ring registry link
-    public Handle* Handles;         // Handles.Max entries (Phase 7): the ONLY thing a process can touch
+    public Handle* Handles;         // Handles.Max entries the ONLY thing a process can touch
     public uint WaitSlot;           // parked in OpChanWait on handle slot WaitSlot-1, 0 = not parked
     public ulong ExitCode;
     public uint ExitKind;           // 0 = no OpExit seen (killed or faulted), 1 = exited
     public ulong Quota;             // max Pages
     public uint Ambient;            // 1 = OpOpen (path from the volume root) allowed
-    public ProcRef* Ref;            // exit state, outlives this Proc (Phase 8)
+    public ProcRef* Ref;            // exit state, outlives this Proc
     public uint Trusted;            // 1 = init: may call OpInputOpen, ctrl-c is delivered to it, not fatal
     public ulong ParentId;          // spawner, for the quota refund
     public ulong Reserved;          // pages reserved against the parent's budget, refunded in Unregister

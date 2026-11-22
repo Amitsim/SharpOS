@@ -1,4 +1,4 @@
-// Files.cs - Phase 5 + Phase 7: file and directory handles (entries of the unified table, see Handles.cs).
+// Files.cs - file and directory handles (entries of the unified table, see Handles.cs).
 //
 // A file/dir handle is plain data: it carries its own position, so closing it releases nothing.
 //
@@ -248,7 +248,7 @@ static unsafe class Files
         return 1;
     }
 
-    // ------------------------------------------------------------ writes (Phase 9c)
+    // ------------------------------------------------------------ writes
 
     public static int OpenPathRw(char* path, int len, Handle* h, bool rw)
     {

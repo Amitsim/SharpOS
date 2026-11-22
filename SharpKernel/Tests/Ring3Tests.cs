@@ -1,4 +1,4 @@
-// Ring3Tests.cs - Phase 4b: info page reads and memory protection test.
+// Ring3Tests.cs - info page reads and memory protection test.
 // Hooked into Shell.Execute:
 //     else if (Ring3Tests.Handle(cmd, n)) { }
 

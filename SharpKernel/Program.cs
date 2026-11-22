@@ -252,6 +252,10 @@ unsafe class Program
         if (!Rings.Init()) { Efi.Print("rings init FAILED\n"); Efi.Halt(); }
         if (!Procs.Init()) { Efi.Print("procs init FAILED\n"); Efi.Halt(); }
         Efi.Print("scheduler: running, input thread started\n");
+        Clock.Init();
+        Paging.EnablePcid();
+        Efi.Print(Apic.StartTickless() ? (Apic.TscDeadline ? "timer: tickless, TSC-deadline\n" : "timer: tickless, one-shot\n") : "timer: periodic 100 Hz\n");
+        Efi.Print(Paging.PcidOn ? "tlb: PGE + PCID\n" : "tlb: PGE\n");
         Smp.Start();
 
         if (!Xhci.KbdActive) Keyboard.LiveTest(10);      // QEMU has a USB keyboard, so it skips this

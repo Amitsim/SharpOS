@@ -179,4 +179,171 @@ static unsafe partial class Shell
 
         if (c->Done != 0) { Paging.Unmap(A); Pmm.Free(f1, 1); Pmm.Free(f2, 1); Heap.Free(c); }   // else leak: the reader may still use them
     }
+
+    static void TickWorker(ulong arg)
+    {
+        TestCtl* c = (TestCtl*)arg;
+        ulong fl = Cpu.SaveFlags(); Cpu.Cli();
+        uint cpu = Cpu.This()->Id;
+        Cpu.RestoreFlags(fl);
+
+        ulong end = Clock.Ms() + 25;
+        while (Clock.Ms() < end) Cpu.Pause();
+
+        Mutex.Acquire(&c->M);
+        c->Counter |= 1UL << (int)cpu;
+        c->Done++;
+        Mutex.Release(&c->M);
+    }
+
+    static void TickTest()
+    {
+        Efi.Print("  clock ready: "); Efi.Print(Clock.Ready ? "yes" : "NO");
+        Efi.Print(", tickless: "); Efi.Print(Apic.Tickless ? (Apic.TscDeadline ? "TSC-deadline\n" : "one-shot\n") : "no (100 Hz)\n");
+        if (!Clock.Ready) { Efi.Print("  ticktest FAIL (Clock not ready)\n"); return; }
+
+        // 1. Sub-10ms & 200ms sleep accuracy
+        ulong m0 = Clock.Ms();
+        Sched.SleepMs(5);
+        ulong dt5 = Clock.Ms() - m0;
+
+        ulong m1 = Clock.Ms();
+        Sched.SleepMs(200);
+        ulong dt200 = Clock.Ms() - m1;
+
+        bool okSleep = dt5 >= 4 && dt5 < 40 && dt200 >= 190 && dt200 < 270;
+        Efi.Print("  SleepMs(5)   : "); Efi.PrintDec((uint)dt5); Efi.Print(" ms\n");
+        Efi.Print("  SleepMs(200) : "); Efi.PrintDec((uint)dt200); Efi.Print(" ms");
+        Efi.Print(okSleep ? "  OK\n" : "  FAIL\n");
+
+        // 2. Tickless idle check on APs
+        bool okIdle = true;
+        if (Cpu.Count >= 2)
+        {
+            ulong ap0 = 0, ap1 = 0;
+            for (uint i = 1; i < Cpu.Count; i++) ap0 += Cpu.Table[i]->Ticks;
+            ulong c0 = Clock.Ms();
+            Sched.SleepMs(500);
+            ulong dc = Clock.Ms() - c0;
+            for (uint i = 1; i < Cpu.Count; i++) ap1 += Cpu.Table[i]->Ticks;
+            ulong apIrqs = ap1 - ap0;
+
+            if (Apic.Tickless) okIdle = apIrqs <= 4 && dc >= 480;
+            Efi.Print("  idle 500ms   : clock +"); Efi.PrintDec((uint)dc);
+            Efi.Print(" ms, AP timer IRQs "); Efi.PrintDec((uint)apIrqs);
+            Efi.Print(okIdle ? "  OK\n" : "  FAIL\n");
+        }
+
+        // 3. Work stealing across CPUs
+        TestCtl* c = (TestCtl*)Heap.AllocZero((ulong)sizeof(TestCtl));
+        if (c == null) { Efi.Print("  out of memory\n"); return; }
+        ulong total = Cpu.Count * 2;
+        for (ulong i = 0; i < total; i++)
+            Sched.Create((void*)(delegate*<ulong, void>)&TickWorker, (ulong)c);
+
+        for (int w = 0; w < 200 && c->Done < total; w++) Sched.SleepMs(10);
+        bool okSteal = c->Done == total && (Cpu.Count < 2 || (c->Counter & (c->Counter - 1)) != 0);
+        Efi.Print("  work-steal   : "); Efi.PrintDec((uint)c->Done); Efi.Print("/"); Efi.PrintDec((uint)total);
+        Efi.Print(" done, cpu mask "); Efi.PrintHex(c->Counter);
+        Efi.Print(okSteal ? "  OK\n" : "  FAIL\n");
+
+        if (c->Done == total) { Sched.Reap(); Heap.Free(c); }
+        Efi.Print(okSleep && okIdle && okSteal ? "  ticktest PASS\n" : "  ticktest FAIL\n");
+    }
+
+    static void PcidTest()
+    {
+        Efi.Print("  PCID enabled : "); Efi.Print(Paging.PcidOn ? "yes\n" : "no (fallback PCID 0)\n");
+
+        // 1. Wrap-around test: allocate and free 80 address spaces (> 63 PCIDs)
+        bool okWrap = true;
+        for (int i = 0; i < 80; i++)
+        {
+            ulong pml = Paging.NewAddressSpace();
+            if (pml == 0) { okWrap = false; break; }
+            Paging.FreeAddressSpace(pml);
+        }
+        Efi.Print("  80 AS wrap   : "); Efi.Print(okWrap ? "OK\n" : "FAIL\n");
+
+        // 2. Ring-3 PCID shootdown test across context switches
+        ulong f1 = Pmm.AllocPage(), f2 = Pmm.AllocPage();
+        if (f1 == 0 || f2 == 0) { Efi.Print("  out of memory\n"); return; }
+        *(ulong*)f1 = 0x1111111111111111UL;
+        *(ulong*)f2 = 0x2222222222222222UL;
+
+        Proc* p1 = Procs.Create();
+        Proc* p2 = Procs.Create();
+        if (p1 == null || p2 == null) { Efi.Print("  proc create failed\n"); return; }
+
+        const ulong CodeVa = Rings.UserLow;
+        const ulong StackVa = Rings.UserLow + 0x1000;
+        const ulong DataVa = Rings.UserLow + 0x2000;
+        const ulong FlagVa = Rings.UserLow + 0x3000;
+
+        ulong c1 = Procs.MapNew(p1, CodeVa, true);
+        ulong s1 = Procs.MapNewX(p1, StackVa, true, false);
+        ulong flg = Procs.MapNewX(p1, FlagVa, true, false);
+        bool m1 = c1 != 0 && s1 != 0 && flg != 0 && Paging.MapUser(p1->Pml4, DataVa, f1, UserMap.None) == PageResult.Ok;
+
+        ulong c2 = Procs.MapNew(p2, CodeVa, true);
+        ulong s2 = Procs.MapNewX(p2, StackVa, true, false);
+        if (!m1 || c2 == 0 || s2 == 0) { Efi.Print("  map failed\n"); return; }
+
+        // p1 loop: wait for Old, set flag[0]=1, wait for New, set flag[1]=1, syscall(0) exit
+        Cpu.Put((byte*)c1,
+            "488B81 00200000 " +             // mov rax, [rcx+0x2000]
+            "483B81 10300000 " +             // cmp rax, [rcx+0x3010]
+            "75 0F " +                       // jne check_new
+            "48C781 00300000 01000000 " +    // mov qword [rcx+0x3000], 1
+            "F390 " +                        // pause
+            "EB E1 " +                       // jmp loop
+            "483B81 18300000 " +             // cmp rax, [rcx+0x3018]
+            "75 D8 " +                       // jne loop
+            "48C781 08300000 01000000 " +    // mov qword [rcx+0x3008], 1
+            "31C0 0F05 EBFE");               // xor eax, eax ; syscall ; jmp $
+
+        // p2: immediate exit (forces another PCID load on a CPU)
+        Cpu.Put((byte*)c2, "31C0 0F05 EBFE");
+
+        ulong* fp = (ulong*)flg;
+        fp[0] = 0; fp[1] = 0;
+        fp[2] = 0x1111111111111111UL;
+        fp[3] = 0x2222222222222222UL;
+
+        ulong id1 = p1->Id, id2 = p2->Id;
+        ulong pml1 = p1->Pml4;
+
+        if (Sched.CreateUserIn(p1, CodeVa, StackVa + 4096, CodeVa) == null) { Efi.Print("  thread1 failed\n"); return; }
+        for (int w = 0; w < 100 && fp[0] == 0; w++) Sched.SleepMs(5);
+
+        // Run p2 to force PCID switches, then remap DataVa in p1 from f1 -> f2
+        if (Sched.CreateUserIn(p2, CodeVa, StackVa + 4096, 0) != null)
+        {
+            ulong code2 = 0;
+            for (int w = 0; w < 100 && Procs.TakeExit(id2, &code2) == 0; w++) Sched.SleepMs(5);
+        }
+
+        Paging.MapUser(pml1, DataVa, f2, UserMap.None);
+
+        ulong code1 = 0;
+        uint exit1 = 0;
+        for (int w = 0; w < 200; w++)
+        {
+            exit1 = Procs.TakeExit(id1, &code1);
+            if (exit1 != 0) break;
+            Sched.SleepMs(5);
+        }
+        bool sawNew = fp[1] != 0;
+        if (exit1 == 0)
+        {
+            Rings.KillId(id1);
+            for (int w = 0; w < 100 && exit1 == 0; w++) { exit1 = Procs.TakeExit(id1, &code1); Sched.SleepMs(5); }
+        }
+        if (exit1 != 0) { Pmm.Free(f1, 1); Pmm.Free(f2, 1); }
+
+        Efi.Print("  user shoot   : old cached="); Efi.Print(fp[0] != 0 ? "yes" : "NO");
+        Efi.Print(", new seen="); Efi.Print(sawNew ? "yes" : "NO");
+        Efi.Print(sawNew ? "  OK\n" : "  FAIL\n");
+        Efi.Print(okWrap && sawNew ? "  pcidtest PASS\n" : "  pcidtest FAIL\n");
+    }
 }

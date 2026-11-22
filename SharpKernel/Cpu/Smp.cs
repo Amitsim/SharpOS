@@ -1,4 +1,4 @@
-// Smp.cs - Phase 8b: application processor bring-up.
+// Smp.cs - application processor bring-up.
 //
 // Two pages below 1 MiB, claimed from the firmware in Cpu.Prepare (before ExitBootServices):
 //   Tramp+0x0000  code (real -> protected -> long mode) and a tiny GDT, +0xF00.. parameters
@@ -106,6 +106,8 @@ static unsafe class Smp
         pc->Id = Cpu.Count;
         pc->ApicId = apicId;
         pc->Idle = idle;
+        idle->Home = pc->Id;
+        if (Paging.PcidOn) { pc->PcidSeen = (ulong*)Heap.AllocZero(1024); if (pc->PcidSeen == null) return false; }
         pc->Current = idle;
         pc->Cr3 = Paging.Pml4;
         pc->KernelRsp = top;

@@ -1,4 +1,4 @@
-﻿// Pmm.cs - step 5: physical page allocator.
+﻿// Pmm.cs - physical page allocator.
 //
 // One bit per 4 KiB frame, 1 = used, 0 = free. Everything starts as "used"; pages
 // become free only when explicitly handed over with Free()/AddRegion.
