@@ -77,8 +77,8 @@ static unsafe class ProcRefs
     public static int DoWait(Proc* p, ulong slot)
     {
         if (p->WaitSlot != 0) return Rings.EBusy;
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Proc)) return Rings.EType;
         if (!h->Has(Right.Wait)) return Rings.ENoCap;
 
@@ -94,8 +94,8 @@ static unsafe class ProcRefs
 
     public static int DoKill(Proc* p, ulong slot)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Proc)) return Rings.EType;
         if (!h->Has(Right.Kill)) return Rings.ENoCap;
 
@@ -130,8 +130,8 @@ static unsafe class ProcRefs
     public static int DoSpawn(Proc* p, Sqe* e)
     {
         if (p->Handles == null) return Rings.EInval;
-        Handle* f = Handles.Get(p, e->A0);
-        if (f == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, e->A0, out Handle* f))
+            return Rings.EBadObj;
         if (!f->Is(HandleKind.File)) return Rings.EType;
         if (!f->Has(Right.Read)) return Rings.ENoCap;
 
@@ -168,8 +168,8 @@ static unsafe class ProcRefs
                 return Rings.EFault;
             for (uint i = 0; i < hcnt; i++)
             {
-                Handle* h = Handles.Get(p, raw[i * 2]);
-                if (h == null) return Rings.EBadObj;
+                if (!Handles.TryGet(p, raw[i * 2], out Handle* h))
+                    return Rings.EBadObj;
                 if (!h->Has(Right.Transfer)) return Rings.ENoCap;
                 for (uint j = 0; j < i; j++) if (pslot[j] == raw[i * 2]) return Rings.EInval;   // twice = a moved end would vanish
                 pslot[i] = raw[i * 2];

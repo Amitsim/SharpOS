@@ -164,8 +164,7 @@ static unsafe class Channels
     {
         uint ws = p->WaitSlot;
         if (ws == 0) return;
-        Handle* h = Handles.Get(p, (ulong)ws - 1);
-        if (h != null)
+        if (Handles.TryGet(p, (ulong)ws - 1, out Handle* h))
         {
             if (h->Is(HandleKind.Proc)) ProcRefs.CancelWait(p, (ProcRef*)h->Obj);
             else if (h->Is(HandleKind.Chan))
@@ -215,8 +214,8 @@ static unsafe class Channels
 
     public static int DoSend(Proc* p, Sqe* e)
     {
-        Handle* h = Handles.Get(p, e->A0);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, e->A0, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Chan)) return Rings.EType;
         if (!h->Has(Right.Send)) return Rings.ENoCap;
 
@@ -228,8 +227,8 @@ static unsafe class Channels
         Handle* tx = null;
         if (e->A4 < Handles.Max)
         {
-            tx = Handles.Get(p, e->A4);
-            if (tx == null) return Rings.EBadObj;
+            if (!Handles.TryGet(p, e->A4, out tx))
+                return Rings.EBadObj;
             if (!tx->Has(Right.Transfer)) return Rings.ENoCap;
             if (tx->Is(HandleKind.Chan) && tx->Obj == (void*)c) return Rings.EInval;
             if (tx->Is(HandleKind.Chan) && p->WaitSlot == e->A4 + 1) return Rings.EBusy;
@@ -289,8 +288,8 @@ static unsafe class Channels
 
     public static int DoRecv(Proc* p, ulong slot, ulong va)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Chan)) return Rings.EType;
         if (!h->Has(Right.Recv)) return Rings.ENoCap;
 
@@ -334,8 +333,8 @@ static unsafe class Channels
     public static int Wait(Proc* p, ulong slot)
     {
         if (p->WaitSlot != 0) return Rings.EBusy;
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Chan)) return Rings.EType;
         if (!h->Has(Right.Recv)) return Rings.ENoCap;
 

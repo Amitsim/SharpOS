@@ -45,11 +45,28 @@ static unsafe class Handles
     public const uint Max = 16;                                     // handles per process
     public const uint Size = 56;
 
+    public static bool TryGet(Proc* p, ulong slot, out Handle* handle)
+    {
+        if (p->Handles == null || slot >= Max)
+        {
+            handle = null;
+            return false;
+        }
+
+        Handle* h = p->Handles + slot;
+        if (h->Is(HandleKind.None))
+        {
+            handle = null;
+            return false;
+        }
+
+        handle = h;
+        return true;
+    }
+
     public static Handle* Get(Proc* p, ulong slot)
     {
-        if (p->Handles == null || slot >= Max) return null;
-        Handle* h = p->Handles + slot;
-        return h->Is(HandleKind.None) ? null : h;
+        return TryGet(p, slot, out Handle* h) ? h : null;
     }
 
     // First free slot, or -1.

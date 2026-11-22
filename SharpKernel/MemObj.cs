@@ -129,8 +129,8 @@ static unsafe class MemObjs
 
     public static int DoMap(Proc* p, ulong slot, ulong va, ulong flags)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Mem)) return Rings.EType;
         if (flags > 1) return Rings.EInval;
 
@@ -153,8 +153,8 @@ static unsafe class MemObjs
 
     public static int DoUnmap(Proc* p, ulong slot)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Mem)) return Rings.EType;
         if (h->Va == 0) return Rings.EInval;
 

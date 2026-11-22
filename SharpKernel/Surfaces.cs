@@ -53,8 +53,8 @@ static unsafe class Surfaces
     // RingMutex held. OpSurfDestroy: close, but only if it really is a surface.
     public static int DestroyLocked(Proc* p, ulong slot)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Mem) || ((MemObj*)h->Obj)->W == 0) return Rings.EType;
         Handles.Release(p, h, true);
         return 0;
@@ -63,8 +63,8 @@ static unsafe class Surfaces
     // OpPresent, worker thread. The SQE is already a private copy.
     public static int Present(Proc* p, Sqe* e)
     {
-        Handle* hd = Handles.Get(p, e->A0);
-        if (hd == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, e->A0, out Handle* hd))
+            return Rings.EBadObj;
         if (!hd->Is(HandleKind.Mem)) return Rings.EType;
         MemObj* s = (MemObj*)hd->Obj;
         if (s->W == 0 || s->Contig == 0) return Rings.EType;       // not a surface

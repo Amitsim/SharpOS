@@ -179,8 +179,8 @@ static unsafe class Files
 
     public static int DoOpenAt(Proc* p, ulong dirSlot, ulong va, ulong len, ulong flags)
     {
-        Handle* d = Handles.Get(p, dirSlot);
-        if (d == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, dirSlot, out Handle* d))
+            return Rings.EBadObj;
         if (!d->Is(HandleKind.Dir)) return Rings.EType;
         if (!d->Has(Right.Lookup)) return Rings.ENoCap;
         if (!Fresh(d)) return Rings.EBadObj;
@@ -189,8 +189,9 @@ static unsafe class Files
 
     public static int DoRead(Proc* p, ulong slot, ulong va, ulong n)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
+
         if (!h->Is(HandleKind.File)) return Rings.EType;
         if (!h->Has(Right.Read)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
@@ -224,8 +225,8 @@ static unsafe class Files
 
     public static int DoSeek(Proc* p, ulong slot, long off, ulong whence)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.File)) return Rings.EType;
         if (!Fresh(h)) return Rings.EBadObj;
         return SeekTo(h, off, whence);
@@ -233,8 +234,8 @@ static unsafe class Files
 
     public static int DoReadDir(Proc* p, ulong slot, ulong va)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.Dir)) return Rings.EType;
         if (!h->Has(Right.Read)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
@@ -314,8 +315,8 @@ static unsafe class Files
     public static int DoFCreate(Proc* p, ulong dirSlot, ulong va, ulong len, ulong flags)
     {
         if (p->Handles == null) return Rings.EInval;
-        Handle* d = Handles.Get(p, dirSlot);
-        if (d == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, dirSlot, out Handle* d))
+            return Rings.EBadObj;
         if (!d->Is(HandleKind.Dir)) return Rings.EType;
         if (!d->Has(Right.Lookup | Right.Write)) return Rings.ENoCap;
         if (flags > 1) return Rings.EInval;
@@ -337,8 +338,8 @@ static unsafe class Files
 
     public static int DoFWrite(Proc* p, ulong slot, ulong va, ulong n)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.File)) return Rings.EType;
         if (!h->Has(Right.Write)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
@@ -365,8 +366,8 @@ static unsafe class Files
 
     public static int DoFTrunc(Proc* p, ulong slot, ulong size)
     {
-        Handle* h = Handles.Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, slot, out Handle* h))
+            return Rings.EBadObj;
         if (!h->Is(HandleKind.File)) return Rings.EType;
         if (!h->Has(Right.Write)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
@@ -378,8 +379,8 @@ static unsafe class Files
 
     public static int DoUnlink(Proc* p, ulong dirSlot, ulong va, ulong len, ulong flags)
     {
-        Handle* d = Handles.Get(p, dirSlot);
-        if (d == null) return Rings.EBadObj;
+        if (!Handles.TryGet(p, dirSlot, out Handle* d))
+            return Rings.EBadObj;
         if (!d->Is(HandleKind.Dir)) return Rings.EType;
         if (!d->Has(Right.Lookup | Right.Write)) return Rings.ENoCap;
         if (flags > 1) return Rings.EInval;
