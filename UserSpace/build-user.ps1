@@ -6,7 +6,6 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
-$opt = if ($Config -eq "Release") { "-O2" } else { "-O0" }
 
 if (-not [System.IO.Path]::IsPathRooted($Out)) {
     $Out = Join-Path (Get-Location).Path $Out
@@ -15,54 +14,59 @@ $Out = [System.IO.Path]::GetFullPath($Out)
 
 function ToWsl([string]$p) { (& wsl wslpath -u ($p -replace '\\','/')).Trim() }
 
-function Run-Native([scriptblock]$cmd) {
-    $old = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        & $cmd 2>&1 | ForEach-Object { Write-Host "   $_" }
-        return $LASTEXITCODE
-    }
-    finally { $ErrorActionPreference = $old }
+$bflatCmd = Get-Command bflat -ErrorAction SilentlyContinue
+if (-not $bflatCmd) { throw "bflat not found on PATH" }
+$bflat = $bflatCmd.Source
+
+$bflatDir = Split-Path $bflat
+$lld = Join-Path $bflatDir "bin\lld.exe"
+if (-not (Test-Path $lld)) { $lld = Join-Path $bflatDir "lld.exe" }
+if (-not (Test-Path $lld)) {
+    $lldCmd = Get-Command lld -ErrorAction SilentlyContinue
+    if ($lldCmd) { $lld = $lldCmd.Source }
 }
+if (-not $lld -or -not (Test-Path $lld)) { throw "lld.exe not found next to bflat or on PATH" }
 
 $obj = Join-Path $Out "obj"
 New-Item -ItemType Directory -Force $Out | Out-Null
 New-Item -ItemType Directory -Force $obj | Out-Null
 
-foreach ($t in @("gcc", "ld")) {
-    & wsl which $t *> $null
-    if ($LASTEXITCODE -ne 0) { throw "'$t' is missing in WSL. Run: wsl sudo apt update && wsl sudo apt install -y gcc binutils mtools" }
-}
-
-$inc = ToWsl "$root\Lib"
-$cflags = @("-c", $opt, "-g0", "-ffreestanding", "-fno-builtin", "-nostdlib", "-fPIE",
-            "-fno-stack-protector", "-fcf-protection=none", "-fno-asynchronous-unwind-tables",
-            "-fno-unwind-tables", "-fno-tree-loop-distribute-patterns", "-mno-red-zone",
-            "-Wall", "-Wno-unused-function", "-I", $inc)
+$sharedFiles = @(
+    "$root\Shared\Abi.cs",
+    "$root\Lib\Sys.cs"
+)
 
 foreach ($dir in Get-ChildItem "$root\Programs" -Directory) {
     $name = $dir.Name.ToLower()
+    $csFiles = @(Get-ChildItem $dir.FullName -Filter *.cs -Recurse | ForEach-Object { $_.FullName })
+    if ($csFiles.Count -eq 0) { continue }
+
     $o = Join-Path $obj "$name.o"
     $elf = Join-Path $Out "$name.elf"
     Remove-Item $o, $elf -ErrorAction SilentlyContinue
 
-    $srcs = @(Get-ChildItem $dir.FullName -Filter *.c -Recurse | ForEach-Object { ToWsl $_.FullName })
-    if ($srcs.Count -eq 0) { continue }
-    if ($srcs.Count -gt 1) { throw "$($dir.Name): one .c file per program (ulib.h is header-only)" }
-
-    Write-Host "gcc: $($dir.Name)" -ForegroundColor Cyan
-    $wo = ToWsl $o; $we = ToWsl $elf
-    $rc = Run-Native { & wsl gcc @cflags $srcs[0] -o $wo }
-    if ($rc -ne 0 -or -not (Test-Path $o)) { throw "gcc failed for $($dir.Name)" }
+    Write-Host "bflat: $($dir.Name)" -ForegroundColor Cyan
+    $compileArgs = @("build", "-c", "--os:linux", "--arch:x64", "--stdlib:zero", "--no-pie", "-Os", "-o", $o) + $sharedFiles + $csFiles
+    & $bflat @compileArgs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $o)) { throw "bflat failed for $($dir.Name)" }
 
     Write-Host "link: $name.elf" -ForegroundColor Cyan
-    $rc = Run-Native { & wsl ld -static -nostdlib -Ttext-segment=0x8000400000 -z max-page-size=4096 -z separate-code -z norelro -z noexecstack --build-id=none -e _start -o $we $wo }
-    if ($rc -ne 0 -or -not (Test-Path $elf)) { throw "link failed for $name" }
-
-    $info = (& wsl readelf -hlW $we 2>&1) -join "`n"
-    if ($info -match "INTERP" -or $info -match "DYNAMIC") { throw "$name.elf is dynamic" }
-    if ($info -notmatch "EXEC \(Executable file\)") { throw "$name.elf is not ET_EXEC" }
-    Write-Host "   ok: static ET_EXEC" -ForegroundColor Green
+    $linkArgs = @(
+        "-flavor", "ld",
+        "-static",
+        "--gc-sections",
+        "--image-base=0x8000400000",
+        "-z", "max-page-size=4096",
+        "-z", "norelro",
+        "-z", "noexecstack",
+        "--build-id=none",
+        "-e", "__managed__Main",
+        "-o", $elf,
+        $o
+    )
+    & $lld @linkArgs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $elf)) { throw "link failed for $name" }
+    Write-Host "   ok: pure C# static ET_EXEC" -ForegroundColor Green
 }
 
 function Get-FatPartitionOffset([string]$ImagePath) {

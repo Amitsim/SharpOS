@@ -265,7 +265,7 @@ static unsafe partial class Fat
             uint lc = locBuf[i];
             uint li = locBuf[22 + i];
             if (!ReadCluster(lc)) return Rings.EIo;
-            cbuf[li * 32] = 0xE5;
+            cbuf[li * 32] = 0xE5; // <--- The name is un-linked
             if (!StoreRange(lc, li * 32, 1)) return Rings.EIo;
         }
 

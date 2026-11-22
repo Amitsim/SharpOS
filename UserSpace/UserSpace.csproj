@@ -1,26 +1,28 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
-    <PropertyGroup>
-        <OutputType>Library</OutputType>
-        <TargetFramework>net10.0</TargetFramework>
-        <ImplicitUsings>disable</ImplicitUsings>
-        <Nullable>enable</Nullable>
-        <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-        <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
-        <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+	<PropertyGroup>
+		<OutputType>Library</OutputType>
+		<TargetFramework>net10.0</TargetFramework>
+		<ImplicitUsings>disable</ImplicitUsings>
+		<Nullable>disable</Nullable>
+		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+		<GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+		<EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+		<!-- Leave DiskImg empty to build the .elf files only. -->
+		<DiskImg>$(MSBuildProjectDirectory)\..\SharpKernel\bin\$(Configuration)\net10.0\disk.img</DiskImg>
+		<DiskMount>Z:</DiskMount>
+	</PropertyGroup>
 
-        <!-- Leave DiskImg empty to build the .elf files only. -->
-        <DiskImg>$(MSBuildProjectDirectory)\..\SharpKernel\bin\$(Configuration)\net10.0\disk.img</DiskImg>
-        <DiskMount>Z:</DiskMount>
-    </PropertyGroup>
+	<!-- The real build is bflat (build-user.ps1). Compiling the same files with csc here only gives Visual Studio
+         IntelliSense and early type errors with line numbers; the output DLL is not used. -->
+	<ItemGroup>
+		<Compile Include="Shared\**\*.cs;Lib\**\*.cs;Programs\**\*.cs" />
+		<None Include="build-user.ps1" />
+	</ItemGroup>
 
-    <ItemGroup>
-        <Compile Include="Empty.cs" />
-        <None Include="Programs\**\*.c;Lib\**\*.h;build-user.ps1" />
-    </ItemGroup>
-
-    <Target Name="BuildUserSpace" AfterTargets="Build">
-        <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\build-user.ps1&quot; -Out &quot;$(OutDir)volume&quot; -Config $(Configuration) -Img &quot;$(DiskImg)&quot; -Mount $(DiskMount)" />
-    </Target>
+	<Target Name="BuildUserSpace" AfterTargets="Build">
+		<Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\build-user.ps1&quot; -Out &quot;$(OutDir)volume&quot; -Config $(Configuration) -Img &quot;$(DiskImg)&quot; -Mount $(DiskMount)" />
+	</Target>
 
 </Project>

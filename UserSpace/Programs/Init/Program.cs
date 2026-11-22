@@ -1,0 +1,343 @@
+using System;
+
+namespace UserSpace.Init;
+
+static unsafe class Program
+{
+    const int ROOT = 0;
+    static uint inSlot;
+    static bool haveIn;
+    static int fails;
+
+    static bool StrEq(byte* a, string s)
+    {
+        unchecked
+        {
+            int i = 0;
+            for (; i < s.Length; i++)
+                if (a[i] != (byte)s[i]) return false;
+            return a[i] == 0;
+        }
+    }
+
+    static bool StartsWith(byte* a, string s)
+    {
+        unchecked
+        {
+            for (int i = 0; i < s.Length; i++)
+                if (a[i] != (byte)s[i]) return false;
+            return true;
+        }
+    }
+
+    static uint GetKey()
+    {
+        unchecked
+        {
+            uint* rec = stackalloc uint[16];
+            while (true)
+            {
+                if (!haveIn)
+                {
+                    int s = Sys.InputOpen();
+                    if (s < 0) { Sys.Sleep(100); continue; }
+                    inSlot = (uint)s;
+                    haveIn = true;
+                }
+                Sys.ChanWait((int)inSlot);
+                int r = Sys.ChanRecv((int)inSlot, rec);
+                if (r == 1 && rec[0] == 1) return rec[4];  // EvKeyDown: payload word 0 = key
+                if (r == Abi.EClosed) { Sys.Close((int)inSlot); haveIn = false; }
+            }
+        }
+    }
+
+    static void ReadLine(byte* line, int max)
+    {
+        unchecked
+        {
+            int n = 0;
+            byte c;
+            while (true)
+            {
+                uint k = GetKey();
+                if (k == '\n') { c = (byte)'\n'; Sys.Write(&c, 1); line[n] = 0; return; }
+                if (k == '\b') { if (n > 0) { n--; Sys.Print("\b \b"); } continue; }
+                if (k >= ' ' && k < 0x7F && n < max - 1)
+                {
+                    line[n++] = (byte)k; c = (byte)k; Sys.Write(&c, 1);
+                }
+            }
+        }
+    }
+
+    static int Split(byte* s)
+    {
+        unchecked
+        {
+            byte* start = s, d = s;
+            bool inWord = false;
+            for (; *s != 0; s++)
+            {
+                if (*s == (byte)' ')
+                {
+                    if (inWord) { *d++ = 0; inWord = false; }
+                }
+                else
+                {
+                    inWord = true;
+                    *d++ = *s;
+                }
+            }
+            if (inWord) *d++ = 0;
+            return (int)(d - start);
+        }
+    }
+
+    static int SpawnLine(byte* line, bool kb, ulong quota)
+    {
+        unchecked
+        {
+            byte* blk = stackalloc byte[256];
+            int n = 0;
+            while (line[n] != 0 && n < 250) n++;
+            if (line[n] != 0) return Abi.E2Big;
+            for (int i = 0; i <= n; i++) blk[i] = line[i];
+            n = Split(blk);
+            if (n == 0) return Abi.EInval;
+
+            int nameLen = 0;
+            while (blk[nameLen] != 0) nameLen++;
+            int f = Sys.OpenAt(ROOT, blk, nameLen);
+            if (f < 0) return f;
+
+            byte* hb = stackalloc byte[16];
+            SpawnH* hl = (SpawnH*)hb;
+            hl[0].Slot = ROOT;
+            hl[0].Mask = (uint)(Right.Read | Right.Lookup);
+            int hn = 1;
+
+            int ci = -1;
+            if (kb)
+            {
+                int s = Sys.InputOpen();
+                if (s >= 0)
+                {
+                    ci = s;
+                    hl[1].Slot = (uint)ci;
+                    hl[1].Mask = 0;
+                    hn = 2;
+                }
+            }
+
+            int ph = Sys.Spawn(f, blk, n, hl, hn, quota);
+            Sys.Close(f);
+            if (kb && ci >= 0)
+            {
+                if (haveIn) Sys.Close((int)inSlot);
+                if (ph < 0) { inSlot = (uint)ci; haveIn = true; }
+                else haveIn = false;
+            }
+            return ph;
+        }
+    }
+
+    static int SpawnLit(string s, bool kb, ulong quota)
+    {
+        unchecked
+        {
+            byte* b = stackalloc byte[128];
+            int n = 0;
+            while (n < s.Length && n < 127) { b[n] = (byte)s[n]; n++; }
+            b[n] = 0;
+            return SpawnLine(b, kb, quota);
+        }
+    }
+
+    static void CmdRun(byte* line)
+    {
+        unchecked
+        {
+            int ph = SpawnLine(line, true, 0);
+            if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); return; }
+            Sys.Wait(ph);
+            uint* info = stackalloc uint[4];
+            Sys.HandleInfo(ph, info);
+            Sys.Print(info[2] == 1 ? "exited, code " : "killed, code ");
+            Sys.PrintI((long)info[3]);
+            Sys.Print("\n");
+            Sys.Close(ph);
+        }
+    }
+
+    static void CmdLs(byte* path)
+    {
+        unchecked
+        {
+            int n = 0;
+            while (path[n] != 0) n++;
+            int d = Sys.OpenAt(ROOT, path, n);
+            if (d < 0) { Sys.Print("cannot open\n"); return; }
+            uint* rec = stackalloc uint[68]; // 272 bytes
+            while (Sys.ReadDir(d, rec) == 1)
+            {
+                Sys.Print((rec[1] & 0x10) != 0 ? "  <DIR>  " : "         ");
+                Sys.Print((byte*)rec + 12);
+                Sys.Print("\n");
+            }
+            Sys.Close(d);
+        }
+    }
+
+    static void CmdCat(byte* path)
+    {
+        unchecked
+        {
+            int n = 0;
+            while (path[n] != 0) n++;
+            int f = Sys.OpenAt(ROOT, path, n);
+            if (f < 0) { Sys.Print("cannot open\n"); return; }
+            byte* buf = stackalloc byte[512];
+            int got;
+            while ((got = Sys.Read(f, buf, 512)) > 0) Sys.Write(buf, got);
+            Sys.Print("\n");
+            Sys.Close(f);
+        }
+    }
+
+    static void Check(string name, bool ok)
+    {
+        unchecked
+        {
+            if (!ok) fails++;
+            Sys.Print(ok ? "  ok   " : "  FAIL ");
+            Sys.Print(name);
+            Sys.Print("\n");
+        }
+    }
+
+    static void CmdSelftest()
+    {
+        unchecked
+        {
+            uint* info = stackalloc uint[4];
+            int ph = SpawnLit("child.elf one two", false, 0);
+            Check("spawn child.elf", ph >= 0);
+            if (ph >= 0)
+            {
+                Sys.Wait(ph); Sys.HandleInfo(ph, info);
+                Check("exit code 42 through the handle", info[2] == 1 && info[3] == 42);
+                Sys.Close(ph);
+            }
+
+            ph = SpawnLit("spin.elf", false, 0);
+            if (ph >= 0)
+            {
+                Sys.Sleep(50); Sys.HandleInfo(ph, info);
+                Check("spin.elf running", info[2] == 0);
+                Check("kill", Sys.Kill(ph) == 0);
+                Sys.Wait(ph); Sys.HandleInfo(ph, info);
+                Check("state killed", info[2] == 2);
+                Sys.Close(ph);
+            }
+
+            Check("quota above the parent's budget refused", SpawnLit("child.elf", false, 1000000) == Abi.EQuota);
+            ph = SpawnLit("child.elf", false, 64);
+            Check("minimum quota still runs a child", ph >= 0);
+            if (ph >= 0) { Sys.Wait(ph); Sys.Close(ph); }
+
+            int* slots = stackalloc int[12];
+            int n = 0;
+            int err = 0;
+            while (n < 12)
+            {
+                int s = SpawnLit("spin.elf", false, 0);
+                if (s < 0) { err = s; break; }
+                slots[n] = s;
+                n++;
+            }
+            Check("parent budget runs out with EQuota", n >= 4 && n < 12 && err == Abi.EQuota);
+            for (int i = 0; i < n; i++) { Sys.Kill(slots[i]); Sys.Wait(slots[i]); Sys.Close(slots[i]); }
+            ph = SpawnLit("child.elf", false, 0);
+            if (ph < 0) { Sys.Print("spawn err "); Sys.PrintI(-ph); Sys.Print("\n"); }
+            Check("budget refunded after the children died", ph >= 0);
+            if (ph >= 0) { Sys.Wait(ph); Sys.Close(ph); }
+            Sys.Print("selftest done\n");
+        }
+    }
+
+    static uint ParseUint(byte* s)
+    {
+        unchecked
+        {
+            uint v = 0;
+            while (*s == (byte)' ') s++;
+            while (*s >= (byte)'0' && *s <= (byte)'9') { v = v * 10 + (uint)(*s - (byte)'0'); s++; }
+            return v;
+        }
+    }
+
+    static void CmdStress(byte* arg)
+    {
+        unchecked
+        {
+            uint rounds = ParseUint(arg);
+            if (rounds == 0) rounds = 10;
+
+            int* bg = stackalloc int[8];
+            int nbg = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                int s = SpawnLit("spin.elf", false, 128);
+                if (s < 0) break;
+                bg[nbg] = s;
+                nbg++;
+            }
+            Sys.Print("stress: "); Sys.PrintI(nbg); Sys.Print(" background spinners\n");
+
+            uint bad = 0;
+            for (uint r = 1; r <= rounds; r++)
+            {
+                fails = 0;
+                CmdSelftest();
+                if (fails != 0)
+                {
+                    bad++;
+                    Sys.Print("round "); Sys.PrintI(r); Sys.Print(" FAILED, checks failed: ");
+                    Sys.PrintI(fails); Sys.Print("\n");
+                }
+            }
+
+            for (int i = 0; i < nbg; i++) { Sys.Kill(bg[i]); Sys.Wait(bg[i]); Sys.Close(bg[i]); }
+
+            Sys.Print("stress: "); Sys.PrintI(rounds); Sys.Print(" rounds, ");
+            Sys.PrintI(bad); Sys.Print(bad != 0 ? " failed\nstress FAIL\n" : " failed\nstress PASS\n");
+        }
+    }
+
+    static void Main()
+    {
+        unchecked
+        {
+            Sys.Print("init: ready, type help\n");
+            byte* line = stackalloc byte[128];
+            while (true)
+            {
+                Sys.Print("# ");
+                ReadLine(line, 128);
+                if (line[0] == 0) continue;
+                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  exit\n");
+                else if (StrEq(line, "ls")) CmdLs(line + 2);
+                else if (StartsWith(line, "ls ")) CmdLs(line + 3);
+                else if (StartsWith(line, "cat ")) CmdCat(line + 4);
+                else if (StartsWith(line, "run ")) CmdRun(line + 4);
+                else if (StrEq(line, "clear")) Sys.Clear();
+                else if (StrEq(line, "selftest")) CmdSelftest();
+                else if (StrEq(line, "exit")) Sys.Exit(0);
+                else if (StrEq(line, "stress")) CmdStress(line + 6);
+                else if (StartsWith(line, "stress ")) CmdStress(line + 7);
+                else Sys.Print("unknown command\n");
+            }
+        }
+    }
+}

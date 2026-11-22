@@ -183,9 +183,6 @@ static unsafe class Elf
 
     // ------------------------------------------------------------ loader
 
-    // Old signature, kept for callers outside this file: ambient access.
-    public static ulong Start(char* c, int n) => Start(c, n, true);
-
     // Loads and starts the program named by the first word of c, the other words become argv[1..].
     // Words starting with '@' are opened here and handed over as startup handles.
     // Returns the process id, or 0 with Err set. The process id stays valid for Procs.TakeExit.
@@ -475,8 +472,10 @@ static unsafe class Elf
         ulong sp0 = strBase & ~15UL;
         uint words = argc + 9;                                      // argc, argv[argc+1], envp NULL, 3 auxv pairs
         ulong sp = (sp0 - (ulong)words * 8) & ~15UL;
-        if (StackTop - sp > 4096) return Fail(proc, 11);
+        ulong entryRsp = sp - 8;
+        if (StackTop - entryRsp > 4096) return Fail(proc, 11);
         *(ulong*)(topFrame + 4096 - 8) = sp;                           // user code reads this to find argc/argv/auxv
+        *(ulong*)(topFrame + (entryRsp - baseVa)) = 0;                 // SysV function ABI: rsp % 16 == 8 on entry
 
         byte* t2 = (byte*)(topFrame + (strBase - baseVa));
         for (uint k = 0; k < ab; k++) t2[k] = strs[k];
@@ -498,7 +497,7 @@ static unsafe class Elf
             if (ic == null) return Fail(proc, 10);
         }
 
-        Thread* th = Sched.CreateUserIn(proc, entry, sp, 0, tp);
+        Thread* th = Sched.CreateUserIn(proc, entry, entryRsp, 0, tp);
         if (th == null)
         {
             ulong rc = Fail(proc, 12);                              // closes the process's end
