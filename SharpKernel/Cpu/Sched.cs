@@ -71,7 +71,7 @@ static unsafe class Sched
 
     static Thread* Make(void* entry, ulong arg)
     {
-        Thread* t = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
+        Thread* t = Heap.AllocZero<Thread>();
         if (t == null) return null;
 
         ulong guard = 0, top = 0;
@@ -110,7 +110,7 @@ static unsafe class Sched
         if (Ready) return true;
         PerCpu* pc = Cpu.Bsp;
 
-        Thread* b = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
+        Thread* b = Heap.AllocZero<Thread>();
         if (b == null) return false;
         b->Id = 0;
         b->State = ThreadState.Running;
@@ -158,7 +158,7 @@ static unsafe class Sched
 
     static Thread* MakeUser(Proc* p, ulong rip, ulong userRsp, ulong arg, ulong fs)
     {
-        Thread* t = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
+        Thread* t = Heap.AllocZero<Thread>();
         if (t == null) return null;
 
         ulong guard = 0, top = 0;
@@ -217,7 +217,7 @@ static unsafe class Sched
     // BSP, thread context. The AP's boot stack becomes its idle thread's stack; the first interrupt saves its frame.
     public static Thread* MakeApIdle(ulong guard, ulong top)
     {
-        Thread* t = (Thread*)Heap.AllocZero((ulong)sizeof(Thread));
+        Thread* t = Heap.AllocZero<Thread>();
         if (t == null) return null;
         SpinLock* sl = Locks.SchedLock();
         ulong f = Lock.Acquire(sl);

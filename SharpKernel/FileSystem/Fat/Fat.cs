@@ -154,11 +154,11 @@ static unsafe partial class Fat
 
         if (cbuf != null) { Heap.Free(cbuf); cbuf = null; }
         if (fbuf != null) { Heap.Free(fbuf); fbuf = null; }
-        if (nm == null) { nm = (byte*)Heap.Alloc(272); lfn = (byte*)Heap.Alloc(272); }
-        if (locBuf == null) locBuf = (uint*)Heap.Alloc(176);
+        if (nm == null) { nm = Heap.Alloc<byte>(272); lfn = Heap.Alloc<byte>(272); }
+        if (locBuf == null) locBuf = Heap.Alloc<uint>(44);
 
-        cbuf = (byte*)Heap.Alloc(cb);
-        fbuf = (byte*)Heap.Alloc(bps);
+        cbuf = Heap.Alloc<byte>(cb);
+        fbuf = Heap.Alloc<byte>(bps);
         if (cbuf == null || fbuf == null || nm == null || lfn == null || locBuf == null)
             return Fail(7);
 

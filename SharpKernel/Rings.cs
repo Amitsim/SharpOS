@@ -53,8 +53,7 @@ static unsafe class Rings
 
     public static bool Init()
     {
-        stats = (ulong*)Heap.AllocZero(16);
-        if (stats == null) return false;
+        if (!Heap.TryAllocZero(2, out stats)) return false;
         stub = Pmm.AllocPage();
         if (stub == 0) return false;
         Pmm.Zero(stub, 1);

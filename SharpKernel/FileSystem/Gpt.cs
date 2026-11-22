@@ -63,8 +63,7 @@ static unsafe class Gpt
 
         ulong total = (ulong)num * esz;
         if (table != null) { Heap.Free(table); table = null; }
-        table = (byte*)Heap.Alloc(total);
-        if (table == null) { Err = 6; return false; }
+        if (!Heap.TryAlloc(total, out table)) { Err = 6; return false; }
         if (!Nvme.ReadBytes(EntriesLba * Nvme.LbaSize, total, table)) { Err = 2; return false; }
 
         ArrayCrcOk = Crc32(table, total) == *(uint*)(h + 88);

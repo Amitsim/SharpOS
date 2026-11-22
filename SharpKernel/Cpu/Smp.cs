@@ -95,8 +95,7 @@ static unsafe class Smp
 
     static bool StartOne(uint apicId)
     {
-        PerCpu* pc = (PerCpu*)Heap.AllocZero((ulong)sizeof(PerCpu));
-        if (pc == null) return false;
+        if (!Heap.TryAllocZero(out PerCpu* pc)) return false;
 
         ulong guard = 0, top = 0;
         if (!KStack.Alloc(Sched.StackPages, &guard, &top)) return false;

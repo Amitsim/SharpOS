@@ -58,7 +58,7 @@ static unsafe class Procs
     public static bool Init()
     {
         if ((ulong)sizeof(Handle) != Handles.Size) return false;   // channel messages embed a Handle at a fixed layout
-        exits = (ExitRec*)Heap.AllocZero((ulong)sizeof(ExitRec) * ExitSlots);
+        exits = Heap.AllocZero<ExitRec>(ExitSlots);
         return exits != null;
     }
 
@@ -71,11 +71,9 @@ static unsafe class Procs
     // Elf.Start overrides it.
     public static Proc* Create()
     {
-        Proc* p = (Proc*)Heap.AllocZero((ulong)sizeof(Proc));
-        if (p == null) return null;
+        if (!Heap.TryAllocZero(out Proc* p)) return null;
 
-        p->Handles = (Handle*)Heap.AllocZero((ulong)sizeof(Handle) * Handles.Max);
-        if (p->Handles == null) { Heap.Free(p); return null; }
+        if (!Heap.TryAllocZero(Handles.Max, out p->Handles)) { Heap.Free(p); return null; }
 
         p->Pml4 = Paging.NewAddressSpace();
         if (p->Pml4 == 0) { FreeTables(p); Heap.Free(p); return null; }

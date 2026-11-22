@@ -201,8 +201,7 @@ static unsafe class Files
         if (n == 0) return 0;
         if (!UserWritable(p->Pml4, va, n)) return Rings.EFault;
 
-        byte* buf = (byte*)Heap.Alloc(Chunk);
-        if (buf == null) return Rings.ENoMem;
+        if (!Heap.TryAlloc(Chunk, out byte* buf)) return Rings.ENoMem;
 
         uint done = 0;
         int res = 0;
@@ -343,8 +342,7 @@ static unsafe class Files
         if (n == 0) return 0;
         if (!Rings.UserRange(p->Pml4, va, n)) return Rings.EFault;
 
-        byte* buf = (byte*)Heap.Alloc(Chunk);
-        if (buf == null) return Rings.ENoMem;
+        if (!Heap.TryAlloc(Chunk, out byte* buf)) return Rings.ENoMem;
         uint done = 0;
         int res = 0;
         while (done < n)

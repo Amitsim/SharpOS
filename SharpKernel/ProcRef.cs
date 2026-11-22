@@ -19,8 +19,7 @@ static unsafe class ProcRefs
 
     public static ProcRef* New(Proc* p)
     {
-        ProcRef* r = (ProcRef*)Heap.AllocZero((ulong)sizeof(ProcRef));
-        if (r == null) return null;
+        if (!Heap.TryAllocZero(out ProcRef* r)) return null;
         r->Id = p->Id; r->Refs = 1; r->Live = p;
         return r;
     }

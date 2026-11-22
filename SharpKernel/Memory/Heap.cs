@@ -47,7 +47,7 @@ static unsafe class Heap
         return true;
     }
 
-        public static void* Alloc(ulong size)
+    public static void* Alloc(ulong size)
     {
         Mutex* m = Locks.HeapMutex();
         Mutex.Acquire(m);
@@ -104,6 +104,40 @@ static unsafe class Heap
         void* p = Alloc(size);
         if (p != null) Fill(p, 0, size);
         return p;
+    }
+
+    public static T* Alloc<T>() where T : unmanaged => (T*)Alloc((ulong)sizeof(T));
+
+    public static T* Alloc<T>(ulong count) where T : unmanaged
+        => (T*)Alloc(unchecked(count * (ulong)sizeof(T)));
+
+    public static T* AllocZero<T>() where T : unmanaged => (T*)AllocZero((ulong)sizeof(T));
+
+    public static T* AllocZero<T>(ulong count) where T : unmanaged
+        => (T*)AllocZero(unchecked(count * (ulong)sizeof(T)));
+
+    public static bool TryAlloc<T>(out T* ptr) where T : unmanaged
+    {
+        ptr = Alloc<T>();
+        return ptr != null;
+    }
+
+    public static bool TryAlloc<T>(ulong count, out T* ptr) where T : unmanaged
+    {
+        ptr = Alloc<T>(count);
+        return ptr != null;
+    }
+
+    public static bool TryAllocZero<T>(out T* ptr) where T : unmanaged
+    {
+        ptr = AllocZero<T>();
+        return ptr != null;
+    }
+
+    public static bool TryAllocZero<T>(ulong count, out T* ptr) where T : unmanaged
+    {
+        ptr = AllocZero<T>(count);
+        return ptr != null;
     }
 
     private static void FreeLocked(void* ptr)
