@@ -49,6 +49,7 @@ static unsafe class Locks
     public static Mutex* RegMutex()   => (Mutex*)(page + 0x200);   // process registry (was RingMutex's slot)
     public static Mutex* InputMutex() => (Mutex*)(page + 0x340);
     public static Mutex* LoadMutex()  => (Mutex*)(page + 0x380);   // ELF loader (Elf.Build)
+    public static WaitQueue* NvmeQueue() => (WaitQueue*)(page + 0x3C0);
     public static Mutex* FatMutex() => (Mutex*)(page + 0x240);      // Phase 5: guards all Fat state
     public static SpinLock* ExitLock() => (SpinLock*)(page + 0x280); // Phase 6: guards the exit records
     public static SpinLock* ConsoleLock() => (SpinLock*)(page + 0x2C0);   // IRQ-safe, leaf: nothing is taken inside it

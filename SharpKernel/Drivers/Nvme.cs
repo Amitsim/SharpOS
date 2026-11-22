@@ -1,23 +1,40 @@
-// Nvme.cs - step 8 + Phase 9a: NVMe driver (READ ONLY unless armed).
+// Nvme.cs - step 8 + Phase 9a + Phase 10: NVMe driver with an ASYNCHRONOUS I/O queue.
 //
-// Polled: one admin queue pair, one I/O queue pair, one command in flight, one 4 KiB bounce
-// page for data. Pin/MSI interrupts are masked (INTMS), nothing is ever delivered to the CPU.
+// Admin queue: polled, one command at a time. Only used during Init().
+// I/O queue (QID 1): up to Slots commands in flight at once.
 //
-// Nothing here can modify the disk. Cmd() is the only way a command reaches a ring and it
-// panics on any opcode outside a tiny whitelist:
+//   SubmitIo()     builds an SQE, rings the SQ doorbell and returns. It only sleeps if all slots are busy.
+//   DrainLocked()  retires finished commands from the CQ. Called from the MSI-X handler (OnIrq), from a
+//                  waiter that is polling (no MSI-X), and from Tick() (safety net + timeout).
+//   WaitGroup(g)   sleeps until every command of group g is done. The interrupt wakes it.
+//
+// A "group" is whatever the caller waits for as one unit: one cache line (groups 0..Lines-1), the write
+// staging buffer (GStage) or a synchronous one-off command (GMisc).
+//
+// Locking:
+//   Locks.NvmeQueue()->Guard (spinlock, IF off while held) protects the slot table, SQ tail, CQ head/phase,
+//   inflight, gpend[] and gerr[]. It is also the lock of the WaitQueue the waiters sleep on.
+//   NvmeMutex (sleeping mutex) still serialises the thread-level state: cache tags/stamps, the staging
+//   buffer, the bounce page, Init. It is held while a thread sleeps for I/O, which is fine for a mutex.
+//   Lock order: ... -> FatMutex -> NvmeMutex -> HeapMutex ; Guard is a leaf (nothing is taken inside it).
+//
+// Nothing here can modify the disk unless armed. SubmitIo() and Cmd() panic on any opcode outside a whitelist:
 //     admin queue : Identify (06), Set Features (09), Create IO CQ (05), Create IO SQ (01)
-//     I/O queue   : Read (02)
-// No Write, Write Zeroes, Write Uncorrectable, Dataset Management (TRIM), Flush, Format NVM,
-// Sanitize, Firmware Commit, Delete queue. To add one, you must edit Allowed() on purpose.
+//     I/O queue   : Read (02); Write (01) and Flush (00) only while a partition is armed (EnableWrites)
+// and WriteBytes checks every write against the armed LBA range before it is queued.
 //
-// Needs Paging.Init() (so after ExitBootServices) and Locks.Init(). Init() resets the
+// Completion path: MSI-X table entry 1 -> vector Cpu.VecNvme (52) on the BSP. If the device has no usable
+// MSI-X (table not in BAR0, fewer than 2 vectors, no APIC), waiters poll the CQ themselves. Either way
+// queue depth is > 1. MSI (non-X) is not implemented.
+//
+// Needs Paging.Init() (so after ExitBootServices), Locks.Init() and the scheduler. Init() resets the
 // controller (CC.EN = 0 then 1): that clears queue state, it does not touch stored data.
-// Thread context only (Pmm/Heap/Paging are used, the mutex may sleep). R4/R5 in the rules.
+// Thread context only (Pmm/Heap/Paging are used, the mutex may sleep).
 
 static unsafe class Nvme
 {
     public static bool Ready;                  // admin + I/O queues exist, reads work
-    public static uint Err, LastStatus;        // LastStatus = SCT << 8 | SC of the last failed command
+    public static uint Err, LastStatus;        // LastStatus = SCT << 8 | SC of the last failed command (0xFFF = timeout)
     public static uint Index;                  // which controller (n-th, class 01:08:02) is initialised
     public static uint Bus, Dev, Fn, PciId;
     public static ulong Bar, BarSize;
@@ -26,10 +43,15 @@ static unsafe class Nvme
     public static ulong NsLbas;
     public static ulong Commands, Reads, BytesRead;
     public static uint RaidSeen;               // 01:04 controllers seen by the last PCI walk (BIOS hint)
-    public static uint Result;                 // DW0 of the last completion
+    public static uint Result;                 // DW0 of the last admin completion
     public static byte* Model, Serial, Firmware;
+    public static ulong Irqs, Strays, PeakInflight;
+    public static bool IrqMode => irqMode;
 
     struct Q { public ulong Sq, Cq; public uint Size, Tail, Head, Phase, Id; }
+
+    // One command in flight. State: 0 free, 1 in flight, 2 abandoned after a timeout (until the next Init).
+    struct Req { public uint State, Cid, Group, Status; public ulong Tick; }
 
     static byte* regs;
     static uint stride;                        // doorbell stride in bytes
@@ -37,15 +59,29 @@ static unsafe class Nvme
     static ulong pgQ, pgAsq, pgAcq, pgIsq, pgIcq, pgData, pgInfo;
     static Q* adm;
     static Q* io;
-    static uint nextCid;
+    static uint nextCid;                       // admin command ids
     const uint LineBytes = 65536, Lines = 16;
     static ulong cacheBase;                    // Lines * LineBytes, physically contiguous (identity-mapped)
-    static ulong pgPrp;                        // PRP list page for multi-page commands
     static ulong* ctag;                        // line index + 1, 0 = empty
     static ulong* cuse;                        // LRU stamp
     static uint* clen;                         // valid bytes in the line (last line of the disk can be short)
     static ulong useTick, maxCmd;
     public static ulong CacheHits, CacheMisses;
+
+    // ---- async I/O state ----
+    const uint Slots = 32;                     // power of two: the low 5 bits of a command id are the slot
+    const uint StageBytes = 65536;             // write staging buffer
+    const uint WinLines = 8;                   // lines a single read request keeps pinned at once
+    const uint RaLines = 4;                    // read-ahead depth
+    const uint GStage = Lines, GMisc = Lines + 1, Groups = Lines + 2;
+    static Req* req;                           // Slots entries
+    static uint* gpend;                        // per group: commands in flight (Guard)
+    static uint* gerr;                         // per group: first failing status, 0xFFF = timed out (Guard)
+    static uint inflight, depth, cidSeq;       // Guard
+    static bool irqMode, dead;
+    static ulong prpBase;                      // Slots pages: one PRP list page per slot
+    static ulong stage;                        // StageBytes, physically contiguous
+    static ulong lastEnd = ~0UL;               // last cache line touched by the previous read (sequential detection)
 
     public static string ErrText()
     {
@@ -76,6 +112,7 @@ static unsafe class Nvme
         if (e == 24) return "LBA out of range";
         if (e == 25) return "writes are not armed";
         if (e == 26) return "write outside the armed partition";
+        if (e == 27) return "no cache line available (all in flight)";
         return "unknown error";
     }
 
@@ -83,7 +120,7 @@ static unsafe class Nvme
 
     static uint Rd(uint off) => *(uint*)(regs + off);
     static void Wr(uint off, uint v) { *(uint*)(regs + off) = v; }
-    static void Barrier() => Cpu.Pause();      // opaque call: no compiler reordering of ring stores
+    static void Barrier() => Cpu.Pause();      // opaque call: no compiler reordering / caching across it
     static ulong PerMs() => Apic.TscKhz != 0 ? Apic.TscKhz : 2000000UL;
 
     // Polls CSTS until (value & mask) == want. Wait loops call Cpu.Rdtsc so reads are never cached.
@@ -167,7 +204,7 @@ static unsafe class Nvme
 
     public static uint Count() => Walk(0xFFFFFFFF, null, null, null);
 
-    // ------------------------------------------------------------ command submission
+    // ------------------------------------------------------------ the whitelist
 
     // The read/write gate. Anything not listed never reaches a ring.
     static bool Allowed(uint qid, uint op)
@@ -177,10 +214,13 @@ static unsafe class Nvme
         return WriteOk && (op == 0x01 || op == 0x00);        // Write, Flush: only while a partition is armed
     }
 
+    // ------------------------------------------------------------ admin commands (polled, QD1)
+
     // Builds one 64-byte SQE, rings the SQ doorbell and polls for the completion (2 s timeout).
+    // ADMIN QUEUE ONLY, called from Init with nothing else in flight. I/O goes through SubmitIo().
     static bool Cmd(Q* q, uint op, uint nsid, ulong prp1, ulong prp2, uint c10, uint c11, uint c12)
     {
-        if (!Allowed(q->Id, op)) Sched.Panic("nvme: opcode not on the read-only whitelist");
+        if (!Allowed(q->Id, op)) Sched.Panic("nvme: opcode not on the whitelist");
         if (!up) { Err = 19; return false; }
 
         Commands++;
@@ -223,6 +263,52 @@ static unsafe class Nvme
         return true;
     }
 
+    // ------------------------------------------------------------ MSI-X
+
+    // Entry 0 (admin CQ) stays masked; entry 1 is the I/O completion vector, delivered to the BSP.
+    // Needs the table in BAR0 (the whole BAR is already mapped uncached) and at least 2 vectors.
+    static bool SetupMsix()
+    {
+        if (!Apic.Active || !Sched.Ready) return false;
+        uint b = Bus, d = Dev, f = Fn;
+        if (((Pci.Read32(b, d, f, 4) >> 16) & 0x10) == 0) return false;     // no capability list
+
+        uint ptr = Pci.Read32(b, d, f, 0x34) & 0xFC;
+        uint cap = 0;
+        for (int g = 0; g < 48 && ptr >= 0x40; g++)
+        {
+            uint hdr = Pci.Read32(b, d, f, ptr);
+            if ((hdr & 0xFF) == 0x11) { cap = ptr; break; }
+            ptr = (hdr >> 8) & 0xFC;
+        }
+        if (cap == 0) return false;
+
+        uint h0 = Pci.Read32(b, d, f, cap);
+        uint ctl = h0 >> 16;
+        uint count = (ctl & 0x7FF) + 1;
+        uint tb = Pci.Read32(b, d, f, cap + 4);
+        uint toff = tb & ~7u;
+        if ((tb & 7) != 0 || count < 2) return false;                       // table not in BAR0, or < 2 vectors
+        if ((ulong)toff + (ulong)count * 16 > BarSize) return false;
+
+        // enable + function mask while the entries are written
+        Pci.Write32(b, d, f, cap, (h0 & 0xFFFF) | ((ctl | 0xC000u) << 16));
+
+        byte* t = regs + toff;
+        for (uint i = 0; i < 2; i++)
+        {
+            uint* e = (uint*)(t + i * 16);
+            e[3] = 1;                                                       // masked while we change it
+            e[0] = 0xFEE00000u | (Apic.Id << 12);                           // fixed delivery to the BSP
+            e[1] = 0;
+            e[2] = i == 1 ? (uint)Cpu.VecNvme : 0u;
+            e[3] = i == 1 ? 0u : 1u;                                        // entry 1 on, entry 0 stays masked
+        }
+
+        Pci.Write32(b, d, f, cap, (h0 & 0xFFFF) | (((ctl | 0x8000u) & ~0x4000u) << 16));   // enable, unmask function
+        return true;
+    }
+
     // ------------------------------------------------------------ init
 
     // Initialises the index-th NVMe controller. Safe to call again (it resets the controller).
@@ -237,7 +323,7 @@ static unsafe class Nvme
 
     static bool InitLocked(uint index)
     {
-        Ready = false; up = false; Err = 0; WriteOk = false;
+        Ready = false; up = false; Err = 0; WriteOk = false; irqMode = false; dead = false;
         if (Paging.Pml4 == 0) return Fail(1);
 
         uint b = 0, d = 0, f = 0;
@@ -268,7 +354,7 @@ static unsafe class Nvme
         BarSize = ~mask + 1;
         Bar = (ulong)(o0 & 0xFFFFFFF0u) | (is64 ? (ulong)o1 << 32 : 0UL);
 
-        // memory decode + bus master on, legacy INTx off (we poll)
+        // memory decode + bus master on, legacy INTx off (MSI-X or polling)
         Pci.Write32(b, d, f, 4, cmd | 6 | 0x400);
 
         if (Bar == 0) return Fail(4);
@@ -277,7 +363,7 @@ static unsafe class Nvme
         if (va == 0) return Fail(6);
 
         // ---- capabilities ----
-        regs = (byte*)va;                                    // alias in PML4 slot 0: valid under every CR3
+        regs = (byte*)va;                                    // alias in PML4 slot 0: valid under every CR3 (the IRQ handler needs that)
         uint capLo = Rd(0), capHi = Rd(4);
         if (capLo == 0xFFFFFFFF && capHi == 0xFFFFFFFF) return Fail(7);
 
@@ -296,11 +382,11 @@ static unsafe class Nvme
         if (!WaitCsts(1, 0, waitMs)) return Fail(11);
 
         pgQ = Page(pgQ); pgAsq = Page(pgAsq); pgAcq = Page(pgAcq); pgIsq = Page(pgIsq);
-        pgIcq = Page(pgIcq); pgData = Page(pgData); pgInfo = Page(pgInfo); pgPrp = Page(pgPrp);
-        if (pgQ == 0 || pgAsq == 0 || pgAcq == 0 || pgIsq == 0 || pgIcq == 0 || pgData == 0 || pgInfo == 0 || pgPrp == 0)
+        pgIcq = Page(pgIcq); pgData = Page(pgData); pgInfo = Page(pgInfo);
+        if (pgQ == 0 || pgAsq == 0 || pgAcq == 0 || pgIsq == 0 || pgIcq == 0 || pgData == 0 || pgInfo == 0)
             return Fail(12);
         Pmm.Zero(pgQ, 1); Pmm.Zero(pgAsq, 1); Pmm.Zero(pgAcq, 1); Pmm.Zero(pgIsq, 1);
-        Pmm.Zero(pgIcq, 1); Pmm.Zero(pgData, 1); Pmm.Zero(pgInfo, 1); Pmm.Zero(pgPrp, 1);
+        Pmm.Zero(pgIcq, 1); Pmm.Zero(pgData, 1); Pmm.Zero(pgInfo, 1);
 
         if (cacheBase == 0)
         {
@@ -314,6 +400,21 @@ static unsafe class Nvme
             else if (meta != null) Heap.Free(meta);                    // no cache: the direct path is used
         }
         if (cacheBase != 0) for (uint i = 0; i < Lines; i++) { ctag[i] = 0; clen[i] = 0; cuse[i] = 0; }
+
+        // ---- async state: slot table, per-group counters, PRP list pages, write staging buffer ----
+        ulong reqBytes = (ulong)sizeof(Req) * Slots + (ulong)Groups * 8;
+        if (req == null)
+        {
+            req = (Req*)Heap.AllocZero(reqBytes);
+            if (req == null) return Fail(12);
+            gpend = (uint*)(req + Slots);
+            gerr = gpend + Groups;
+        }
+        else Heap.Fill(req, 0, reqBytes);
+        if (prpBase == 0) prpBase = Pmm.AllocPages(Slots);
+        if (stage == 0) stage = Pmm.AllocPages(StageBytes / 4096);
+        if (prpBase == 0 || stage == 0) return Fail(12);
+        inflight = 0; cidSeq = 0; lastEnd = ~0UL;
 
         if (Mqes < 1) return Fail(15);
         uint asz = 64;
@@ -373,38 +474,237 @@ static unsafe class Nvme
         if (!Cmd(adm, 0x09, 0, 0, 0, 0x07, 0, 0)) return false;       // Set Features: Number of Queues (1 + 1)
         uint isz = 64;
         if (isz > Mqes + 1) isz = Mqes + 1;
+        depth = Slots;
+        if (depth > isz - 1) depth = isz - 1;                         // the SQ can never be full
         io->Sq = pgIsq; io->Cq = pgIcq; io->Size = isz; io->Tail = 0; io->Head = 0; io->Phase = 1; io->Id = 1;
 
-        if (!Cmd(adm, 0x05, 0, pgIcq, 0, ((isz - 1) << 16) | 1, 1, 0)) return false;               // Create IO CQ: contiguous, no IRQ
-        if (!Cmd(adm, 0x01, 0, pgIsq, 0, ((isz - 1) << 16) | 1, (1u << 16) | 1, 0)) return false;  // Create IO SQ -> CQ 1
+        irqMode = SetupMsix();                                        // false = waiters poll the CQ
+        uint cqFlags = irqMode ? ((1u << 16) | 2u | 1u) : 1u;         // IV 1, IEN, PC  /  PC only
+
+        if (!Cmd(adm, 0x05, 0, pgIcq, 0, ((isz - 1) << 16) | 1, cqFlags, 0)) return false;          // Create IO CQ
+        if (!Cmd(adm, 0x01, 0, pgIsq, 0, ((isz - 1) << 16) | 1, (1u << 16) | 1, 0)) return false;   // Create IO SQ -> CQ 1
 
         Ready = true;
         return true;
     }
 
-    // ------------------------------------------------------------ reads
+    // ------------------------------------------------------------ async core
 
-    // Reads `count` blocks into physically contiguous, page-aligned memory at dst (identity-mapped).
-    // count * LbaSize <= 64 KiB. NvmeMutex held.
-    static bool ReadRun(ulong lba, uint count, ulong dst)
+    // Guard held. Retires every finished command on the I/O CQ and wakes the sleepers. Returns how many.
+    static uint DrainLocked()
     {
-        if (!Ready) { Err = 23; return false; }
-        if (count == 0 || lba >= NsLbas || lba + count > NsLbas) { Err = 24; return false; }
-
-        ulong bytes = (ulong)count * LbaSize;
-        ulong pages = (bytes + 4095) / 4096;
-        ulong prp2 = 0;
-        if (pages == 2) prp2 = dst + 4096;
-        else if (pages > 2)
+        if (io == null || io->Size == 0 || req == null) return 0;
+        Barrier();
+        uint n = 0;
+        while (true)
         {
-            ulong* l = (ulong*)pgPrp;                                   // entries for pages 1..n-1
-            for (ulong i = 1; i < pages; i++) l[i - 1] = dst + i * 4096;
-            prp2 = pgPrp;
+            uint d3 = *(uint*)(io->Cq + (ulong)io->Head * 16 + 12);
+            if (((d3 >> 16) & 1) != io->Phase) break;
+
+            uint cid = d3 & 0xFFFF;
+            uint status = (d3 >> 17) & 0x7FF;
+            Req* r = req + (cid & (Slots - 1));
+            if (r->State == 1 && r->Cid == cid)
+            {
+                r->State = 0;
+                r->Status = status;
+                uint g = r->Group;
+                if (status != 0 && gerr[g] == 0) gerr[g] = status;
+                if (gpend[g] != 0) gpend[g]--;
+                if (inflight != 0) inflight--;
+            }
+            else Strays++;
+
+            io->Head++;
+            if (io->Head == io->Size) { io->Head = 0; io->Phase ^= 1; }
+            n++;
         }
-        Reads++;
-        BytesRead += bytes;
-        return Cmd(io, 0x02, Nsid, dst, prp2, (uint)lba, (uint)(lba >> 32), count - 1);
+        if (n != 0)
+        {
+            Wr(0x1000u + (2 * io->Id + 1) * stride, io->Head);          // CQ head doorbell
+            if (Sched.Ready) Sched.WakeAllLocked(Locks.NvmeQueue());
+        }
+        return n;
     }
+
+    // Guard held. A command older than 2 s: give up on everything in flight, like the old polled timeout did.
+    static void CheckTimeoutLocked()
+    {
+        if (inflight == 0) return;
+        bool late = false;
+        for (uint i = 0; i < Slots; i++)
+            if (req[i].State == 1 && Cpu.Ticks - req[i].Tick > 200) { late = true; break; }
+        if (!late) return;
+
+        for (uint i = 0; i < Slots; i++)
+        {
+            if (req[i].State != 1) continue;
+            req[i].State = 2;                          // abandoned: never reused until the next Init
+            uint g = req[i].Group;
+            gerr[g] = 0xFFF;
+            if (gpend[g] != 0) gpend[g]--;
+        }
+        inflight = 0;
+        dead = true; up = false; Ready = false; Err = 20;
+        if (Sched.Ready) Sched.WakeAllLocked(Locks.NvmeQueue());
+    }
+
+    // Vector Cpu.VecNvme, interrupt context (called by Cpu.Dispatch before the EOI).
+    public static void OnIrq()
+    {
+        if (!irqMode || io == null) return;
+        WaitQueue* q = Locks.NvmeQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        Irqs++;
+        DrainLocked();
+        Lock.Release(&q->Guard, f);
+    }
+
+    // Keyboard.InputThread, every tick. Catches a lost interrupt and enforces the command timeout.
+    public static void Tick()
+    {
+        if (!Ready || io == null || inflight == 0) return;
+        WaitQueue* q = Locks.NvmeQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        DrainLocked();
+        CheckTimeoutLocked();
+        Lock.Release(&q->Guard, f);
+    }
+
+    // No MSI-X: collect finished commands now (cheap when nothing is in flight).
+    static void PollNow()
+    {
+        if (irqMode || inflight == 0) return;
+        WaitQueue* q = Locks.NvmeQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        DrainLocked();
+        Lock.Release(&q->Guard, f);
+    }
+
+    // Guard held with flags f. Waits for "something happened" and returns with the Guard held again
+    // (new flags). MSI-X: sleep on the queue, the interrupt wakes us. Otherwise: yield and poll.
+    static ulong Block(WaitQueue* q, ulong f)
+    {
+        if (irqMode && Sched.Ready && (f & 0x200) != 0)
+        {
+            Sched.Wait(q, f);                          // releases the Guard
+            return Lock.Acquire(&q->Guard);
+        }
+        Lock.Release(&q->Guard, f);
+        if (Sched.Ready) Sched.Yield(); else Cpu.Pause();
+        ulong nf = Lock.Acquire(&q->Guard);
+        DrainLocked();
+        CheckTimeoutLocked();
+        return nf;
+    }
+
+    // Starts a new round for group g. Precondition: nothing of g is in flight.
+    static void GroupReset(uint g)
+    {
+        WaitQueue* q = Locks.NvmeQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        gerr[g] = 0;
+        Lock.Release(&q->Guard, f);
+    }
+
+    // Sleeps until every command of group g has finished. False if one failed or timed out (Err set).
+    static bool WaitGroup(uint g)
+    {
+        WaitQueue* q = Locks.NvmeQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        while (gpend[g] != 0) f = Block(q, f);
+        uint e = gerr[g];
+        Lock.Release(&q->Guard, f);
+        if (e != 0) { LastStatus = e; Err = e == 0xFFF ? 20u : 21u; return false; }
+        return true;
+    }
+
+    // Sleeps until at least one command has finished. False if nothing is in flight (nothing would wake us).
+    static bool WaitProgress()
+    {
+        WaitQueue* q = Locks.NvmeQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        uint before = inflight;
+        bool ok = before != 0;
+        while (ok && inflight >= before && !dead) f = Block(q, f);
+        Lock.Release(&q->Guard, f);
+        return ok;
+    }
+
+    // Queues ONE command of group g and returns without waiting for it. Sleeps only if every slot is busy.
+    // buf = page-aligned memory (identity-mapped), bytes = transfer size (<= 64 KiB, 0 for Flush).
+    // NvmeMutex held by the caller: it owns the buffer for as long as g has commands in flight.
+    static bool SubmitIo(uint g, uint op, ulong lba, uint count, ulong buf, ulong bytes)
+    {
+        if (!Allowed(1, op)) Sched.Panic("nvme: opcode not on the whitelist");
+        if (bytes > 65536) Sched.Panic("nvme: transfer larger than 64 KiB");
+
+        WaitQueue* q = Locks.NvmeQueue();
+        ulong f = Lock.Acquire(&q->Guard);
+        uint s = Slots;
+        while (true)
+        {
+            if (dead || !up) { Err = dead ? 20u : 19u; Lock.Release(&q->Guard, f); return false; }
+            if (inflight < depth)
+            {
+                s = 0;
+                while (s < Slots && req[s].State != 0) s++;
+                if (s < Slots) break;
+            }
+            f = Block(q, f);                           // all slots busy: wait for a completion
+        }
+
+        cidSeq++;
+        uint cid = ((cidSeq & 0x7FF) << 5) | s;
+        Req* r = req + s;
+        r->State = 1; r->Cid = cid; r->Group = g; r->Status = 0; r->Tick = Cpu.Ticks;
+        gpend[g]++;
+        inflight++;
+        if (inflight > PeakInflight) PeakInflight = inflight;
+        Commands++;
+        if (op == 0x02) { Reads++; BytesRead += bytes; }
+        else if (op == 0x01) { Writes++; BytesWritten += bytes; }
+
+        ulong prp2 = 0;
+        if (bytes != 0)
+        {
+            ulong pages = (bytes + 4095) / 4096;
+            if (pages == 2) prp2 = buf + 4096;
+            else if (pages > 2)
+            {
+                ulong list = prpBase + (ulong)s * 4096;                 // this slot's own PRP list page
+                ulong* l = (ulong*)list;
+                for (ulong i = 1; i < pages; i++) l[i - 1] = buf + i * 4096;
+                prp2 = list;
+            }
+        }
+
+        uint* e = (uint*)(io->Sq + (ulong)io->Tail * 64);
+        for (int i = 0; i < 16; i++) e[i] = 0;
+        e[0] = op | (cid << 16);
+        e[1] = Nsid;
+        e[6] = (uint)buf; e[7] = (uint)(buf >> 32);
+        e[8] = (uint)prp2; e[9] = (uint)(prp2 >> 32);
+        e[10] = (uint)lba; e[11] = (uint)(lba >> 32);
+        e[12] = count == 0 ? 0u : count - 1;
+        Barrier();
+
+        io->Tail++;
+        if (io->Tail == io->Size) io->Tail = 0;
+        Wr(0x1000u + 2 * io->Id * stride, io->Tail);                    // SQ tail doorbell
+        Lock.Release(&q->Guard, f);
+        return true;
+    }
+
+    // One command, waited for (misc group: bounce-page reads, flush).
+    static bool IoSync(uint op, ulong lba, uint count, ulong buf, ulong bytes)
+    {
+        GroupReset(GMisc);
+        if (!SubmitIo(GMisc, op, lba, count, buf, bytes)) return false;
+        return WaitGroup(GMisc);
+    }
+
+    // ------------------------------------------------------------ cache
 
     static int FindLine(ulong li)
     {
@@ -413,39 +713,65 @@ static unsafe class Nvme
         return -1;
     }
 
-    // Loads line li into a free or least-recently-used slot. Returns the slot, or -1 (Err set).
-    static int FillLine(ulong li)
+    // A line that may be reused right now: nothing in flight on it and not touched by the current
+    // request (cuse <= pin). -1 if there is none. NvmeMutex held.
+    static int Victim(ulong pin)
     {
-        uint v = 0;
+        PollNow();
+        Barrier();
+        int v = -1;
         ulong best = ~0UL;
         for (uint i = 0; i < Lines; i++)
         {
-            if (ctag[i] == 0) { v = i; break; }
-            if (cuse[i] < best) { best = cuse[i]; v = i; }
+            if (gpend[i] != 0) continue;                // the controller may still be writing into it
+            if (ctag[i] == 0) return (int)i;
+            if (cuse[i] > pin) continue;                // belongs to the request in progress
+            if (cuse[i] < best) { best = cuse[i]; v = (int)i; }
         }
-        ctag[v] = 0; clen[v] = 0;                                       // stays empty if a read fails below
+        return v;
+    }
 
+    // Like Victim, but sleeps until one is free.
+    static int GetVictim(ulong pin)
+    {
+        while (true)
+        {
+            int v = Victim(pin);
+            if (v >= 0) return v;
+            if (!WaitProgress()) { Err = 27; return -1; }
+        }
+    }
+
+    // Claims line slot v for line li and queues the reads for it (one or more commands). Does NOT wait.
+    // On failure the line is left empty; commands already queued keep the slot reserved until they land.
+    static bool StartLine(int v, ulong li)
+    {
         ulong start = li * LineBytes;
         ulong total = NsLbas * LbaSize;
-        if (start >= total) { Err = 24; return -1; }
-        ulong len = total - start;
+        ulong len = total - start;                      // caller guarantees start < total
         if (len > LineBytes) len = LineBytes;
+
+        ctag[v] = li + 1; clen[v] = (uint)len; cuse[v] = ++useTick;
+        GroupReset((uint)v);
 
         ulong dst = cacheBase + (ulong)v * LineBytes;
         ulong done = 0;
-        while (done < len)                                              // one command, or several if MDTS is small
+        while (done < len)                              // one command, or several if MDTS is small
         {
             ulong n = len - done;
             if (n > maxCmd) n = maxCmd;
-            if (!ReadRun((start + done) / LbaSize, (uint)(n / LbaSize), dst + done)) return -1;
+            if (!SubmitIo((uint)v, 0x02, (start + done) / LbaSize, (uint)(n / LbaSize), dst + done, n))
+            {
+                ctag[v] = 0; clen[v] = 0;
+                return false;
+            }
             done += n;
         }
-        ctag[v] = li + 1;
-        clen[v] = (uint)len;
-        return (int)v;
+        return true;
     }
 
-    // Drops every line that overlaps [off, off+len). NvmeMutex held.
+    // Drops every line that overlaps [off, off+len). NvmeMutex held. A line with reads still in flight stays
+    // reserved (Victim skips it) but is no longer found, so stale data is never served.
     static void InvalidateRange(ulong off, ulong len)
     {
         if (cacheBase == 0 || len == 0) return;
@@ -457,14 +783,15 @@ static unsafe class Nvme
             if (t >= a && t <= b) { ctag[i] = 0; clen[i] = 0; }
         }
     }
-    // Reads `count` blocks (count * LbaSize <= 4096) into the bounce page.
+
+    // ------------------------------------------------------------ reads
+
+    // Reads `count` blocks (count * LbaSize <= 4096) into the bounce page, synchronously.
     static bool ReadBlocks(ulong lba, uint count)
     {
         if (!Ready) { Err = 23; return false; }
         if (count == 0 || count > 4096 / LbaSize || lba >= NsLbas || lba + count > NsLbas) { Err = 24; return false; }
-        Reads++;
-        BytesRead += (ulong)count * LbaSize;
-        return Cmd(io, 0x02, Nsid, pgData, 0, (uint)lba, (uint)(lba >> 32), count - 1);   // PRP1 = bounce page
+        return IoSync(0x02, lba, count, pgData, (ulong)count * LbaSize);
     }
 
     // Reads any byte range of the namespace (offsets are from the start of the disk).
@@ -477,6 +804,11 @@ static unsafe class Nvme
         return ok;
     }
 
+    // The read pipeline, per window of up to WinLines lines:
+    //   A. restamp the lines that are already cached (so they cannot be chosen as victims)
+    //   B. claim a victim for every missing line and queue its read: all of them are in flight together
+    //   R. read-ahead: queue the next RaLines lines too (only for sequential access or multi-line requests)
+    //   C. wait for each window line in order and copy it out while the others are still arriving
     static bool ReadBytesLocked(ulong off, ulong len, byte* dst)
     {
         if (!Ready) { Err = 23; return false; }
@@ -484,25 +816,67 @@ static unsafe class Nvme
 
         ulong total = NsLbas * LbaSize;
         if (off >= total || len > total - off) { Err = 24; return false; }
+        if (len == 0) return true;
+
+        ulong maxLine = (total - 1) / LineBytes;
+        ulong firstLine = off / LineBytes;
+        ulong lastLine = (off + len - 1) / LineBytes;
+        bool ra = firstLine == lastEnd || firstLine == lastEnd + 1 || lastLine > firstLine;
 
         while (len > 0)
         {
-            ulong li = off / LineBytes;
-            int s = FindLine(li);
-            if (s < 0) { CacheMisses++; s = FillLine(li); if (s < 0) return false; }
-            else CacheHits++;
-            cuse[s] = ++useTick;
+            ulong li0 = off / LineBytes;
+            ulong liLast = (off + len - 1) / LineBytes;
+            ulong liEnd = li0 + WinLines - 1;
+            if (liEnd > liLast) liEnd = liLast;
+            ulong pin = useTick;                        // lines stamped after this belong to this window
 
-            ulong inOff = off % LineBytes;
-            ulong avail = clen[s] - inOff;                              // clen > inOff because off < total
-            ulong take = len < avail ? len : avail;
-            Heap.Copy(dst, (byte*)(cacheBase + (ulong)s * LineBytes + inOff), take);
-            dst += take; off += take; len -= take;
+            for (ulong li = li0; li <= liEnd; li++)     // A
+            {
+                int s = FindLine(li);
+                if (s >= 0) { CacheHits++; cuse[s] = ++useTick; }
+            }
+
+            for (ulong li = li0; li <= liEnd; li++)     // B
+            {
+                if (FindLine(li) >= 0) continue;
+                CacheMisses++;
+                int v = GetVictim(pin);
+                if (v < 0) return false;
+                if (!StartLine(v, li)) return false;
+            }
+
+            if (ra)                                     // R
+            {
+                ulong raEnd = liEnd + RaLines;
+                if (raEnd > maxLine) raEnd = maxLine;
+                for (ulong li = liEnd + 1; li <= raEnd; li++)
+                {
+                    if (FindLine(li) >= 0) continue;
+                    int v = Victim(pin);                // never sleeps for read-ahead
+                    if (v < 0) break;
+                    if (!StartLine(v, li)) break;
+                }
+            }
+
+            for (ulong li = li0; li <= liEnd; li++)     // C
+            {
+                int s = FindLine(li);
+                if (s < 0) { Err = 27; return false; }  // cannot happen: window lines are pinned
+                if (!WaitGroup((uint)s)) { ctag[s] = 0; clen[s] = 0; return false; }
+
+                ulong inOff = off % LineBytes;
+                ulong avail = clen[s] - inOff;          // clen > inOff because off < total
+                ulong take = len < avail ? len : avail;
+                Heap.Copy(dst, (byte*)(cacheBase + (ulong)s * LineBytes + inOff), take);
+                dst += take; off += take; len -= take;
+            }
         }
+        lastEnd = lastLine;
         return true;
     }
 
-    // The old 4 KiB-per-command path, used only if the cache could not be allocated.
+    // Used only if the cache could not be allocated: one bounce-page command at a time.
     static bool ReadBytesDirect(ulong off, ulong len, byte* dst)
     {
         ulong bs = LbaSize;
@@ -522,7 +896,8 @@ static unsafe class Nvme
         }
         return true;
     }
-    // ------------------------------------------------------------ writes (Phase 9a)
+
+    // ------------------------------------------------------------ writes (Phase 9a, staged in Phase 10)
 
     public static bool WriteOk;                        // guarded by NvmeMutex
     public static ulong WriteLo, WriteHi;              // LBA range [Lo, Hi) that writes may touch
@@ -545,19 +920,27 @@ static unsafe class Nvme
         Mutex.Release(m);
     }
 
-    // Writes `count` blocks from the bounce page (already filled) to lba. Mutex held.
-    static bool WriteBlocks(ulong lba, uint count)
+    // Writes `span` bytes from the stage buffer to lba: one command per maxCmd bytes, all in flight together.
+    // Always waits for all of them before returning, because the stage buffer is reused by the next call.
+    static bool WriteStage(ulong lba, ulong span)
     {
-        if (!Ready) { Err = 23; return false; }
-        if (!WriteOk) { Err = 25; return false; }
-        if (count == 0 || count > 4096 / LbaSize || lba >= NsLbas || lba + count > NsLbas) { Err = 24; return false; }
-        if (lba < WriteLo || lba + count > WriteHi) { Err = 26; return false; }
-        Writes++;
-        BytesWritten += (ulong)count * LbaSize;
-        return Cmd(io, 0x01, Nsid, pgData, 0, (uint)lba, (uint)(lba >> 32), count - 1);   // NVM Write, PRP1 = bounce page
+        GroupReset(GStage);
+        ulong done = 0;
+        bool ok = true;
+        while (done < span)
+        {
+            ulong n = span - done;
+            if (n > maxCmd) n = maxCmd;
+            if (!SubmitIo(GStage, 0x01, lba + done / LbaSize, (uint)(n / LbaSize), stage + done, n)) { ok = false; break; }
+            done += n;
+        }
+        bool w = WaitGroup(GStage);
+        return ok && w;
     }
 
-    // Writes any byte range (offsets from the start of the disk). Partial blocks are read-modify-write.
+    // Writes any byte range (offsets from the start of the disk), up to 64 KiB per round.
+    // Partial first / last blocks are read-modify-write (through the bounce page), the rest goes straight
+    // from the stage buffer.
     public static bool WriteBytes(ulong off, ulong len, byte* src)
     {
         Mutex* m = Locks.NvmeMutex();
@@ -573,20 +956,33 @@ static unsafe class Nvme
         if (!Ready) { Err = 23; return false; }
         if (!WriteOk) { Err = 25; return false; }
         ulong bs = LbaSize;
-        ulong perCmd = 4096 / bs;
-        byte* data = (byte*)pgData;
+        byte* stg = (byte*)stage;
+
         while (len > 0)
         {
             ulong lba = off / bs;
             ulong inOff = off % bs;
-            ulong need = (inOff + len + bs - 1) / bs;
-            uint cnt = need > perCmd ? (uint)perCmd : (uint)need;
-            ulong avail = (ulong)cnt * bs - inOff;
-            ulong take = len < avail ? len : avail;
-            bool whole = inOff == 0 && take == (ulong)cnt * bs;
-            if (!whole && !ReadBlocks(lba, cnt)) return false;        // keep the bytes we are not changing
-            Heap.Copy(data + inOff, src, take);
-            if (!WriteBlocks(lba, cnt)) return false;
+            ulong take = StageBytes - inOff;
+            if (take > len) take = len;
+            ulong span = (inOff + take + bs - 1) / bs * bs;          // bytes covered by whole blocks, <= StageBytes
+            uint count = (uint)(span / bs);
+
+            if (lba >= NsLbas || lba + count > NsLbas) { Err = 24; return false; }
+            if (lba < WriteLo || lba + count > WriteHi) { Err = 26; return false; }
+
+            if (inOff != 0)                                          // keep the bytes before us in the first block
+            {
+                if (!ReadBlocks(lba, 1)) return false;
+                Heap.Copy(stg, (byte*)pgData, bs);
+            }
+            if (((inOff + take) % bs) != 0 && !(count == 1 && inOff != 0))   // ...and after us in the last block
+            {
+                if (!ReadBlocks(lba + count - 1, 1)) return false;
+                Heap.Copy(stg + span - bs, (byte*)pgData, bs);
+            }
+
+            Heap.Copy(stg + inOff, src, take);
+            if (!WriteStage(lba, span)) return false;
             src += take; off += take; len -= take;
         }
         return true;
@@ -600,7 +996,7 @@ static unsafe class Nvme
         bool ok;
         if (!Ready) { Err = 23; ok = false; }
         else if (!WriteOk) { Err = 25; ok = false; }
-        else ok = Cmd(io, 0x00, Nsid, 0, 0, 0, 0, 0);
+        else ok = IoSync(0x00, 0, 0, 0, 0);
         Mutex.Release(m);
         return ok;
     }
@@ -620,13 +1016,20 @@ static unsafe class Nvme
         Efi.PrintDec(stride); Efi.Print(" B, timeout "); Efi.PrintDec((Timeout500 + 1) * 500); Efi.Print(" ms\n");
         Efi.Print("  max xfer   : ");
         if (Mdts == 0) Efi.Print("no limit"); else { Efi.PrintDec(4u << (int)Mdts); Efi.Print(" KiB"); }
-        Efi.Print("   (we use 4 KiB per command)\n");
+        Efi.Print("   (we use up to "); Efi.PrintDec((uint)(maxCmd / 1024)); Efi.Print(" KiB per command)\n");
         Efi.Print("  namespace  : #"); Efi.PrintDec(Nsid); Efi.Print(" of "); Efi.PrintDec(Nn); Efi.Print(", ");
         PrintSize(NsLbas * LbaSize); Efi.Print(", "); Efi.PrintDec(LbaSize); Efi.Print(" B blocks, ");
         Efi.PrintHex(NsLbas); Efi.Print(" blocks\n");
+        Efi.Print("  async io   : depth "); Efi.PrintDec(depth); Efi.Print(", peak in flight "); Efi.PrintDec((uint)PeakInflight);
+        Efi.Print(", completion ");
+        if (irqMode) { Efi.Print("MSI-X vector "); Efi.PrintDec(Cpu.VecNvme); Efi.Print(" ("); Efi.PrintDec((uint)Irqs); Efi.Print(" irqs)"); }
+        else Efi.Print("polled (no usable MSI-X)");
+        Efi.Print(", stray "); Efi.PrintDec((uint)Strays); Efi.Print("\n");
         Efi.Print("  cache      : "); Efi.PrintDec((uint)CacheHits); Efi.Print(" hits, ");
-        Efi.PrintDec((uint)CacheMisses); Efi.Print(" misses ("); Efi.PrintDec(Lines * LineBytes / 1024); Efi.Print(" KiB)\n");
+        Efi.PrintDec((uint)CacheMisses); Efi.Print(" misses ("); Efi.PrintDec(Lines * LineBytes / 1024); Efi.Print(" KiB, read-ahead ");
+        Efi.PrintDec(RaLines); Efi.Print(" lines)\n");
         Efi.Print("  commands   : "); Efi.PrintDec((uint)Commands); Efi.Print("  reads "); Efi.PrintDec((uint)Reads);
-        Efi.Print("  (read-only whitelist active)\n");
+        Efi.Print("  writes "); Efi.PrintDec((uint)Writes);
+        Efi.Print("  (whitelist active)\n");
     }
 }

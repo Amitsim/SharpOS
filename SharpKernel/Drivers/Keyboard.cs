@@ -119,6 +119,7 @@ static unsafe class Keyboard
         while (Cpu.Ticks - t0 < ticks)
         {
             Poll();
+            Nvme.Tick();
             Cpu.Pause();
         }
     }
@@ -314,6 +315,7 @@ static unsafe class Keyboard
         {
             Xhci.Poll();
             Poll();
+            Nvme.Tick();
             Input.Pump();
             Sched.Reap();
             Sched.SleepTicks(1);
