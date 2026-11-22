@@ -139,6 +139,8 @@ static unsafe class Cpu
     public static void Memcpy(void* dst, void* src, ulong n) => ((delegate* unmanaged<void*, void*, ulong, void>)Fn(0x480))(dst, src, n);
     public static void Memset(void* dst, byte v, ulong n)    => ((delegate* unmanaged<void*, ulong, ulong, void>)Fn(0x490))(dst, v, n);
     public static void Wbinvd()                              => ((delegate* unmanaged<void>)Fn(0x4A0))();
+    public static ulong Xadd(ulong* p, ulong d) => ((delegate* unmanaged<ulong*, ulong, ulong>)Fn(0x4B0))(p, d);
+    public static uint Xadd(uint* p, uint d)    => ((delegate* unmanaged<uint*, uint, uint>)Fn(0x4C0))(p, d);
 
     // Called by the scheduler on every switch: where the CPU lands on a ring 3 -> 0 transition.
     public static void SetKernelStack(ulong top)
@@ -287,6 +289,8 @@ static unsafe class Cpu
         Put(p + 0x480, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3");   // memcpy(dst=rcx, src=rdx, n=r8)  16 bytes
         Put(p + 0x490, "57 88D0 4889CF 4C89C1 F3AA 5F C3");           // memset(dst=rcx, val=dl, n=r8)   13 bytes
         Put(p + 0x4A0, "0F09 C3");                                    // wbinvd (used in step 2)
+        Put(p + 0x4B0, "F0 480FC1 11 4889D0 C3");   // lock xadd [rcx], rdx ; mov rax, rdx   (returns the OLD value)
+        Put(p + 0x4C0, "F0 0FC1 11 89D0 C3");       // lock xadd [rcx], edx ; mov eax, edx
         Syscall.Emit(code);
 
         gdtPage = Pmm.AllocPage();

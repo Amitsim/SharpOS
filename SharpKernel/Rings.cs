@@ -1,4 +1,4 @@
-﻿// Rings.cs - per-process SQ/CQ rings and the doorbell.
+// Rings.cs - per-process SQ/CQ rings and the doorbell.
 //
 // A doorbell is a syscall (see Syscall.cs). The kernel runs the queued ops ON THE CALLING THREAD, in thread
 // context, under RingMutex. There is no worker thread: nothing blocks, wakes or switches for a doorbell that
@@ -41,28 +41,20 @@ static unsafe class Rings
     const uint ActNone = 0, ActSleep = 1, ActExit = 2;
     const uint FlYield = 1;
 
-    public static ulong Doorbells, Ops;                   // both written under RingMutex
+    static ulong* stats;                                   // [0] doorbells, [1] ops
+    public static ulong Doorbells => stats == null ? 0 : stats[0];
+    public static ulong Ops => stats == null ? 0 : stats[1];
     static ulong stub;                                    // the shared doorbell frame
     static Proc* head;                                    // registry, guarded by RingMutex
 
     // ------------------------------------------------------------ setup
 
-    // Takes RingMutex unless the current thread already holds it. Pass the result to Leave.
-    public static bool Enter()
-    {
-        Mutex* m = Locks.RingMutex();
-        if (Sched.Ready && Cpu.IrqDepth == 0 && m->Owner == Sched.Current) return false;
-        Mutex.Acquire(m);
-        return true;
-    }
-
-    public static void Leave(bool took)
-    {
-        if (took) Mutex.Release(Locks.RingMutex());
-    }
+    
 
     public static bool Init()
     {
+        stats = (ulong*)Heap.AllocZero(16);
+        if (stats == null) return false;
         stub = Pmm.AllocPage();
         if (stub == 0) return false;
         Pmm.Zero(stub, 1);
@@ -87,31 +79,37 @@ static unsafe class Rings
         p->Ring = r;
         ((uint*)r)[4] = 1;                                // Flags.NEEDS_WAKEUP (reserved for a future polling mode)
 
-        bool took = Enter();
+        Mutex* m = Locks.RegMutex();
+        Mutex.Acquire(m);
         p->NextReg = head; head = p;
-        Leave(took);
+        Mutex.Release(m);
         return true;
     }
 
     // Takes RingMutex (so it waits for an op of p that is still running), then closes every handle:
     // channel ends (waking a parked peer), memory objects (freeing them when this was the last holder).
     // Safe to call twice.
-    public static void Unregister(Proc* p)
+        public static void Unregister(Proc* p)
     {
-        bool took = Enter();
+        Mutex* m = Locks.RegMutex();
+        Mutex.Acquire(m);
         if (head == p) head = p->NextReg;
         else for (Proc* q = head; q != null; q = q->NextReg)
             if (q->NextReg == p) { q->NextReg = p->NextReg; break; }
         p->NextReg = null;
+        Mutex.Release(m);
+
         p->WaitSlot = 0;
         Handles.CloseAll(p);
+
         if (p->Reserved != 0)
         {
-            Proc* par = FindProc(p->ParentId);              // p is already unlinked, the parent still is
-            if (par != null && par->Pages >= p->Reserved) par->Pages -= p->Reserved;
-            p->Reserved = 0;                                // idempotent: Unregister can run twice
+            Mutex.Acquire(m);
+            Proc* par = FindProc(p->ParentId);
+            if (par != null) Procs.Refund(par, p->Reserved);
+            Mutex.Release(m);
+            p->Reserved = 0;
         }
-        Leave(took);
     }
 
     // RingMutex held. A registered process by id, or null (it is gone, or not registered yet).
@@ -137,22 +135,24 @@ static unsafe class Rings
         return null;
     }
 
-    // Thread context. Kills one process (not init). 1 = killed, 0 = gone or already dead.
+        // Thread context. Kills one process (not init). 1 = killed, 0 = gone or already dead.
     public static int KillId(ulong id)
     {
-        bool took = Enter();
+        Mutex* m = Locks.RegMutex();
+        Mutex.Acquire(m);
         Proc* p = FindProc(id);
         int r = 0;
         if (p != null && p->Trusted == 0 && p->Main != null && p->Main->State != ThreadState.Dead)
         { Sched.Kill(&p->Done, p->Main); r = 1; }
-        Leave(took);
+        Mutex.Release(m);
         return r;
     }
 
     // Thread context. Kills every process except init. Returns how many.
     public static uint KillAll()
     {
-        bool took = Enter();
+        Mutex* m = Locks.RegMutex();
+        Mutex.Acquire(m);
         uint n = 0;
         for (Proc* q = head; q != null; q = q->NextReg)
         {
@@ -160,7 +160,7 @@ static unsafe class Rings
             Sched.Kill(&q->Done, q->Main);
             n++;
         }
-        Leave(took);
+        Mutex.Release(m);
         return n;
     }
 
@@ -195,7 +195,7 @@ static unsafe class Rings
             if (e.Op == OpYield) *fl |= FlYield;
 
             int res = Execute(p, &e, action, sleepTicks);
-            Ops++;
+            Cpu.Xadd(stats + 1, 1UL);
             if (res < 0)
             {
                 Efi.Print("  [ring] proc "); Efi.PrintDec((uint)p->Id);
@@ -225,24 +225,20 @@ static unsafe class Rings
         uint* h = (uint*)p->Ring;
         if (p->SqHeadK == h[1]) return 0;                     // nothing queued: no lock, ordinary syscall cost
 
-        // From here the thread may hold RingMutex, so nobody may mark it Dead (Sched.Kill defers instead).
         if (!Sched.BeginKernelOp(t)) { while (true) Sched.Yield(); }
-
-        Mutex* m = Locks.RingMutex();
-        Mutex.Acquire(m);
 
         uint action = ActNone, fl = 0;
         ulong sleepTicks = 0;
         bool selfKill = false, park = false;
 
-        if (t->KillPending != 0) selfKill = true;             // killed while we waited for the mutex
+        if (t->KillPending != 0) selfKill = true;
         else
         {
-            Doorbells++;
-            uint tail = h[1];                                 // each shared word is read ONCE
+            Cpu.Xadd(stats, 1UL);                             // doorbells
+            uint tail = h[1];
             uint cqHead = h[2];
 
-            if (tail - p->SqHeadK > SqEntries)                // app lied about SqTail
+            if (tail - p->SqHeadK > SqEntries)
             {
                 Efi.Print("  [ring] proc "); Efi.PrintDec((uint)p->Id); Efi.Print(": corrupt SqTail, killed\n");
                 selfKill = true;
@@ -250,23 +246,18 @@ static unsafe class Rings
             else
             {
                 RunBatch(p, tail, cqHead, &action, &sleepTicks, &fl);
-                h[0] = p->SqHeadK;                            // publish for the app to read
+                h[0] = p->SqHeadK;
                 h[3] = p->CqTailK;
             }
         }
 
-        if (p->WaitSlot != 0)                                 // an OpChanWait / OpWait found nothing yet
+        if (p->WaitSlot != 0)
         {
             if (wait && action == ActNone && !selfKill && t->KillPending == 0)
-            {
-                Sched.Park(&p->Done);                         // queued + Blocked while we still own RingMutex: a wake cannot be lost
-                park = true;
-            }
-            else Channels.Unpark(p);                          // async doorbell, exit/sleep wins, or we are dying
+                park = Sched.ParkIf(&p->Done, &p->WaitSlot);
+            if (park) Sched.Yield();                       // returns once woken or killed
+            if (p->WaitSlot != 0) Channels.Unpark(p);      // async doorbell, exit/sleep wins, kill, or ParkIf refused
         }
-        Mutex.Release(m);
-
-        if (park) Sched.Yield();                              // returns once Sched.Wake / Sched.Kill made us Ready
 
         // ---- no lock held from here on ----
         if (action == ActExit || selfKill) Sched.Exit();      // never returns (ExitKind 1 = exited, 0 = killed)

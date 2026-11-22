@@ -236,7 +236,7 @@ static unsafe class Elf
         }
 
         Channel* ic = null;
-        ulong id = Build(&fh, strs, off, argc, ab, ih, kind, hk, inputSlot, ambient, null, null, null, &ic, 0);
+        ulong id = Build(&fh, strs, off, argc, ab, ih, kind, hk, inputSlot, ambient, null, null, null, &ic, 0, null, null);
         if (id != 0 && ic != null) Input.SetFocus(ic);
         return id;
     }
@@ -247,8 +247,23 @@ static unsafe class Elf
     // Returns the process id or 0 with Err set. *icOut = the kernel end of the input channel, for Start to focus.
     public static ulong Build(Handle* fh, byte* strs, uint* off, uint argc, uint ab,
                               Handle* ih, byte* kind, uint hk, int inputSlot, bool ambient,
-                              Proc* parent, uint* pslot, uint* pmask, Channel** icOut, ulong quota)
+                              Proc* parent, uint* pslot, uint* pmask, Channel** icOut, ulong quota,
+                              ProcRef** refOut, uint* errOut)
     {
+        Mutex* m = Locks.LoadMutex();                   // Err / PendingLink / PendingInit are loader-global
+        Mutex.Acquire(m);
+        ulong id = BuildLocked(fh, strs, off, argc, ab, ih, kind, hk, inputSlot, ambient, parent, pslot, pmask, icOut, quota, refOut);
+        if (errOut != null) *errOut = Err;
+        Mutex.Release(m);
+        return id;
+    }
+
+    public static ulong BuildLocked(Handle* fh, byte* strs, uint* off, uint argc, uint ab,
+                                    Handle* ih, byte* kind, uint hk, int inputSlot, bool ambient,
+                                    Proc* parent, uint* pslot, uint* pmask, Channel** icOut, ulong quota,
+                                    ProcRef** refOut)
+    {
+        if (refOut != null) *refOut = null;
         *icOut = null;
         // ---- ELF header ----
         byte* eh = stackalloc byte[64];
@@ -319,6 +334,7 @@ static unsafe class Elf
         Proc* proc = Procs.Create();
         if (proc == null) return Fail(null, 10);
         ulong id = proc->Id;                                        // proc may be gone once the thread dies
+        if (refOut != null) { *refOut = proc->Ref; Cpu.Xadd(&proc->Ref->Refs, 1u); }
 
         proc->Ambient = ambient ? 1u : 0u;
         if (PendingInit) { proc->Trusted = 1; PendingInit = false; }
@@ -327,7 +343,7 @@ static unsafe class Elf
             proc->ParentId = parent->Id;
             proc->Quota = quota;                                       // the image is charged against the child's quota
             proc->Reserved = quota;
-            parent->Pages += quota;                                    // refunded in Rings.Unregister
+            Cpu.Xadd(&parent->Pages, quota);                                    // refunded in Rings.Unregister
         }
         for (uint k = 0; k < hk; k++)
         {

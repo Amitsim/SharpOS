@@ -1,15 +1,15 @@
-﻿// ProcRef.cs - Phase 8: process handles. A ProcRef outlives its Proc: it carries the exit state, so a
+// ProcRef.cs - Phase 8: process handles. A ProcRef outlives its Proc: it carries the exit state, so a
 // parent can wait on a child that has already been reaped, and a child can outlive its parent.
 // Refs: one for the Proc itself (dropped in Procs.Record), one per KProc handle (including in-flight ones).
 // Everything runs under RingMutex.
 
 unsafe struct ProcRef
 {
+    public Mutex Mu;                // guards Kind/Code/Waiter
     public ulong Id, Code;
-    public uint Kind;               // 0 = running, 1 = exited, 2 = killed
-    public uint Refs;
-    public Proc* Live;              // null once the process is gone
-    public Proc* Waiter;            // process parked in OpWait on this, at most one
+    public uint Kind, Refs;         // Refs is atomic
+    public Proc* Live;              // unused now (kill goes through the registry)
+    public Proc* Waiter;
 }
 
 static unsafe class ProcRefs
@@ -27,38 +27,54 @@ static unsafe class ProcRefs
 
     public static void Unref(ProcRef* r)
     {
-        if (r->Refs == 0) return;
-        if (--r->Refs == 0) Heap.Free(r);
+        if (Cpu.Xadd(&r->Refs, 0xFFFFFFFFu) == 1) Heap.Free(r);
     }
 
+    // A KProc handle is gone. p = its process (null if it was in flight).
+    public static void Detach(Proc* p, ProcRef* r)
+    {
+        if (p != null)
+        {
+            Mutex.Acquire(&r->Mu);
+            if (r->Waiter == p) r->Waiter = null;
+            Mutex.Release(&r->Mu);
+        }
+        Unref(r);
+    }
+
+    public static void CancelWait(Proc* p, ProcRef* r)
+    {
+        Mutex.Acquire(&r->Mu);
+        if (r->Waiter == p) r->Waiter = null;
+        Mutex.Release(&r->Mu);
+    }
+
+    // r->Mu held.
     static void WakeWaiter(ProcRef* r)
     {
         Proc* w = r->Waiter;
         if (w == null) return;
         r->Waiter = null;
-        w->WaitSlot = 0;
         Thread* t = w->Main;
-        if (t != null) Sched.Wake(&w->Done, t);
+        if (t != null) Sched.WakeClear(&w->Done, t, &w->WaitSlot);
+        else w->WaitSlot = 0;
     }
 
-    // Called from Procs.Record (takes RingMutex itself via Rings.Enter): the process is gone.
+    // Procs.Record: the process is gone.
     public static void Finish(Proc* p)
     {
-        bool took = Rings.Enter();
         ProcRef* r = p->Ref;
-        if (r != null)
-        {
-            r->Kind = p->ExitKind == 0 ? 2u : p->ExitKind;
-            r->Code = p->ExitCode;
-            r->Live = null;
-            WakeWaiter(r);
-            p->Ref = null;
-            Unref(r);
-        }
-        Rings.Leave(took);
+        if (r == null) return;
+        p->Ref = null;
+        Mutex.Acquire(&r->Mu);
+        r->Code = p->ExitCode;                          // Code first: lock-free readers (DoInfo) read Kind first
+        r->Kind = p->ExitKind == 0 ? 2u : p->ExitKind;
+        r->Live = null;
+        WakeWaiter(r);
+        Mutex.Release(&r->Mu);
+        Unref(r);
     }
 
-    // OpWait: 0 = already finished (OpHandleInfo has kind/code), 1 = parked until it finishes.
     public static int DoWait(Proc* p, ulong slot)
     {
         if (p->WaitSlot != 0) return Rings.EBusy;
@@ -68,14 +84,15 @@ static unsafe class ProcRefs
         if ((h->Rights & Handles.RWait) == 0) return Rings.ENoCap;
 
         ProcRef* r = (ProcRef*)h->Obj;
-        if (r->Kind != 0) return 0;
-        if (r->Waiter != null) return Rings.EBusy;
-        r->Waiter = p;
-        p->WaitSlot = (uint)slot + 1;
-        return 1;
+        int res;
+        Mutex.Acquire(&r->Mu);
+        if (r->Kind != 0) res = 0;
+        else if (r->Waiter != null) res = Rings.EBusy;
+        else { r->Waiter = p; p->WaitSlot = (uint)slot + 1; res = 1; }
+        Mutex.Release(&r->Mu);
+        return res;
     }
 
-    // OpKill
     public static int DoKill(Proc* p, ulong slot)
     {
         Handle* h = Handles.Get(p, slot);
@@ -84,13 +101,21 @@ static unsafe class ProcRefs
         if ((h->Rights & Handles.RKill) == 0) return Rings.ENoCap;
 
         ProcRef* r = (ProcRef*)h->Obj;
-        Proc* t = r->Live;
-        if (r->Kind != 0 || t == null) return 0;                    // already gone: success
-        if (t == p) return Rings.EInval;                            // use OpExit
-        if (t->Main == null || t->Main->State == ThreadState.Dead) return 0;
-        Efi.Print("  [kill] proc "); Efi.PrintDec((uint)p->Id); Efi.Print(" killed proc "); Efi.PrintDec((uint)t->Id); Efi.Print("\n");
-        Sched.Kill(&t->Done, t->Main);
-        return 0;
+        int res = 0;
+        Mutex* rm = Locks.RegMutex();
+        Mutex.Acquire(rm);                              // a registered process cannot be freed while we hold this
+        Proc* t = Rings.FindProc(r->Id);
+        if (t != null && r->Kind == 0)
+        {
+            if (t == p) res = Rings.EInval;
+            else if (t->Main != null && t->Main->State != ThreadState.Dead)
+            {
+                Efi.Print("  [kill] proc "); Efi.PrintDec((uint)p->Id); Efi.Print(" killed proc "); Efi.PrintDec((uint)t->Id); Efi.Print("\n");
+                Sched.Kill(&t->Done, t->Main);
+            }
+        }
+        Mutex.Release(rm);
+        return res;
     }
 
     // ------------------------------------------------------------ OpSpawn
@@ -154,25 +179,24 @@ static unsafe class ProcRefs
             }
         }
 
-        Handle fh = *f;                                             // the loader reads through its own copy
+                Handle fh = *f;
         Channel* ic = null;
-        ulong id = Elf.Build(&fh, strs, off, argc, (uint)alen, null, kind, (uint)hcnt, -1, false, p, pslot, pmask, &ic, q);
+        ProcRef* rf = null;
+        uint er = 0;
+        ulong id = Elf.Build(&fh, strs, off, argc, (uint)alen, null, kind, (uint)hcnt, -1, false, p, pslot, pmask, &ic, q, &rf, &er);
         if (id == 0)
         {
-            uint er = Elf.Err;
+            if (rf != null) Unref(rf);
             if (er == 10 || er == 12) return Rings.ENoMem;
             if (er == 13) return Rings.EIo;
             return Rings.EInval;
         }
 
-        Proc* ch = Rings.FindProc(id);                              // still registered: its Unregister waits for our mutex
-        if (ch == null || ch->Ref == null) return Rings.EInval;
         Handle* hd = p->Handles + ps;
-        hd->Obj = ch->Ref;
-        ch->Ref->Refs++;
+        hd->Obj = rf;                                       // reference taken inside Build, before the child could run
         hd->Va = 0;
         hd->Rights = Handles.RWait | Handles.RKill | Handles.RTransfer;
-        hd->Kind = Handles.KProc;                                   // last
+        hd->Kind = Handles.KProc;                           // last
         return ps;
     }
 }

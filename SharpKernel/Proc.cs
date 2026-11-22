@@ -24,6 +24,29 @@ static unsafe class Procs
 {
     public static ulong Count;
     static ulong nextId = 1;
+    static ulong NextId()
+    {
+        Mutex* m = Locks.RegMutex();
+        Mutex.Acquire(m);
+        ulong id = nextId++;
+        Mutex.Release(m);
+        return id;
+    }
+
+    static void Bump(int d)
+    {
+        Mutex* m = Locks.RegMutex();
+        Mutex.Acquire(m);
+        if (d > 0) Count++; else Count--;
+        Mutex.Release(m);
+    }
+
+    // Quota refunds come from other threads (object freed elsewhere, child exit), so they are atomic.
+    public static void Refund(Proc* p, ulong pages)
+    {
+        if (p->Pages >= pages) Cpu.Xadd(&p->Pages, 0UL - pages);
+    }
+
 
     public const ulong DefaultQuota = 16384;   // 64 MiB: a full 8192-page image + stack + TLS + room for memory objects
 
@@ -58,10 +81,10 @@ static unsafe class Procs
         if (p->Pml4 == 0) { FreeTables(p); Heap.Free(p); return null; }
         p->Quota = DefaultQuota;
         p->Ambient = 1;
-        p->Id = nextId++;
+        p->Id = NextId();
         p->Ref = ProcRefs.New(p);
         if (p->Ref == null) { FreeTables(p); Paging.FreeAddressSpace(p->Pml4); Heap.Free(p); return null; }
-        Count++;
+        Bump(1);
         if (!Rings.Attach(p)) { Destroy(p); return null; }
         return p;
     }
@@ -75,7 +98,7 @@ static unsafe class Procs
         if (f == 0) return 0;
         Pmm.Zero(f, 1);
         if (Paging.MapUser(p->Pml4, va, f, write, true, exec) != PageResult.Ok) { Pmm.Free(f, 1); return 0; }
-        p->Pages++;
+        Cpu.Xadd(&p->Pages, 1UL);
         return f;
     }
 
@@ -91,7 +114,7 @@ static unsafe class Procs
         FreeTables(p);
         Record(p);
         Heap.Free(p);
-        Count--;
+        Bump(-1);
     }
 
     static void Record(Proc* p)

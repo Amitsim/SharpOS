@@ -18,6 +18,25 @@ static unsafe class Locks
         Ready = true;
         return true;
     }
+    
+    public static string NameOf(Mutex* m)
+    {
+        ulong a = (ulong)m, b = (ulong)page;
+        if (a >= b && a < b + 4096)
+        {
+            ulong o = a - b;
+            if (o == 0x000) return "Pmm";
+            if (o == 0x040) return "Heap";
+            if (o == 0x080) return "Paging";
+            if (o == 0x180) return "Nvme";
+            if (o == 0x200) return "Reg";
+            if (o == 0x240) return "Fat";
+            if (o == 0x340) return "Input";
+            if (o == 0x380) return "Load";
+            return "other global";
+        }
+        return "per-object (Channel.Mu or ProcRef.Mu)";
+    }
 
     public static Mutex* PmmMutex() => (Mutex*)(page + 0x000);
     public static Mutex* HeapMutex() => (Mutex*)(page + 0x040);
@@ -27,7 +46,9 @@ static unsafe class Locks
     public static SpinLock* SchedLock() => (SpinLock*)(page + 0x140);
     public static Mutex* NvmeMutex() => (Mutex*)(page + 0x180);
     public static WaitQueue* RingQueue() => (WaitQueue*)(page + 0x1C0);
-    public static Mutex* RingMutex() => (Mutex*)(page + 0x200);
+    public static Mutex* RegMutex()   => (Mutex*)(page + 0x200);   // process registry (was RingMutex's slot)
+    public static Mutex* InputMutex() => (Mutex*)(page + 0x340);
+    public static Mutex* LoadMutex()  => (Mutex*)(page + 0x380);   // ELF loader (Elf.Build)
     public static Mutex* FatMutex() => (Mutex*)(page + 0x240);      // Phase 5: guards all Fat state
     public static SpinLock* ExitLock() => (SpinLock*)(page + 0x280); // Phase 6: guards the exit records
     public static SpinLock* ConsoleLock() => (SpinLock*)(page + 0x2C0);   // IRQ-safe, leaf: nothing is taken inside it

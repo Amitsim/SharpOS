@@ -21,14 +21,7 @@ static unsafe class Surfaces
     public static ulong Va(uint slot) => BaseVa + (ulong)slot * Stride;
 
     // Thread context (shell, tests). Returns the slot, or a negative Rings.E* code.
-    public static int Create(Proc* p, ulong w, ulong h)
-    {
-        Mutex* m = Locks.RingMutex();
-        Mutex.Acquire(m);
-        int r = CreateLocked(p, w, h);
-        Mutex.Release(m);
-        return r;
-    }
+    public static int Create(Proc* p, ulong w, ulong h) => CreateLocked(p, w, h);
 
     // RingMutex held (the worker's OpSurfCreate calls this directly).
     public static int CreateLocked(Proc* p, ulong w, ulong h)

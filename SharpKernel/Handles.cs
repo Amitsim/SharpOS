@@ -75,24 +75,20 @@ static unsafe class Handles
             MemObjs.Unref(o);                                       // may free o
             return;
         }
-        if (k == KProc)
+                if (k == KProc)
         {
             ProcRef* r = (ProcRef*)h->Obj;
             Heap.Fill(h, 0, (ulong)sizeof(Handle));
-            if (p != null && r->Waiter == p) r->Waiter = null;
-            ProcRefs.Unref(r);
+            ProcRefs.Detach(p, r);
             return;
         }
         Heap.Fill(h, 0, (ulong)sizeof(Handle));
     }
 
     // Thread context, takes RingMutex. For a handle the shell made and never installed.
-    public static void Drop(Handle* h)
+        public static void Drop(Handle* h)
     {
-        if (h->Kind == KNone) return;
-        bool took = Rings.Enter();
-        Release(null, h, false);
-        Rings.Leave(took);
+        if (h->Kind != KNone) Release(null, h, false);
     }
 
     // RingMutex held (Rings.Unregister, i.e. process teardown).
@@ -110,8 +106,8 @@ static unsafe class Handles
         Heap.Copy(dst, src, (ulong)sizeof(Handle));
         dst->Rights = src->Rights & mask;
         dst->Va = 0;
-        if (src->Kind == KMem) ((MemObj*)src->Obj)->Refs++;
-        else if (src->Kind == KProc) ((ProcRef*)src->Obj)->Refs++;
+        if (src->Kind == KMem) Cpu.Xadd(&((MemObj*)src->Obj)->Refs, 1u);
+        else if (src->Kind == KProc) Cpu.Xadd(&((ProcRef*)src->Obj)->Refs, 1u);
         else if (src->Kind == KChan) Heap.Fill(src, 0, (ulong)sizeof(Handle));
     }
 

@@ -70,21 +70,23 @@ static unsafe class MemObjs
         o->Pages = (uint)pages;
         o->Refs = 1;
         o->OwnerId = p->Id;
-        p->Pages += pages;
+        Cpu.Xadd(&p->Pages, pages);
         return o;
     }
 
     // RingMutex held. Drops one reference; the last one frees the frames and refunds the creator.
-    public static void Unref(MemObj* o)
+        public static void Unref(MemObj* o)
     {
-        if (o->Refs == 0) return;
-        if (--o->Refs != 0) return;
+        if (Cpu.Xadd(&o->Refs, 0xFFFFFFFFu) != 1) return;
 
         if (o->Contig != 0) Pmm.Free(o->Frames[0], o->Pages);
         else for (uint i = 0; i < o->Pages; i++) Pmm.Free(o->Frames[i], 1);
 
-        Proc* owner = Rings.FindProc(o->OwnerId);                   // null if the creator is gone
-        if (owner != null && owner->Pages >= o->Pages) owner->Pages -= o->Pages;
+        Mutex* rm = Locks.RegMutex();
+        Mutex.Acquire(rm);
+        Proc* owner = Rings.FindProc(o->OwnerId);       // null if the creator is gone
+        if (owner != null) Procs.Refund(owner, o->Pages);
+        Mutex.Release(rm);
 
         Heap.Free(o->Frames);
         Heap.Free(o);

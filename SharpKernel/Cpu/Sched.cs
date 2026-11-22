@@ -1,4 +1,4 @@
-﻿// Sched.cs - preemptive round-robin scheduler, SMP-correct. See KERNEL_CPU_RULES.md.
+// Sched.cs - preemptive round-robin scheduler, SMP-correct. See KERNEL_CPU_RULES.md.
 //
 // - One shared run list under SchedLock. Each CPU has an idle thread (not in the list), reached via PerCpu.Idle.
 // - A thread is OnCpu = 1 from the moment a CPU picks it until that CPU has switched to another stack
@@ -485,6 +485,37 @@ static unsafe class Sched
     }
 
     // Makes t Ready if it is parked on q. Any thread context holding the lock that guards the wake condition.
+    // Wakes t if it is parked on q. *slot is cleared under q->Guard, so a thread racing into ParkIf
+    // either sees 0 and does not sleep, or is already queued and is woken here.
+    public static void WakeClear(WaitQueue* q, Thread* t, uint* slot)
+    {
+        ulong f = Lock.Acquire(&q->Guard);
+        *slot = 0;
+        SpinLock* sl = Locks.SchedLock();
+        ulong sf = Lock.Acquire(sl);
+        bool readied = Unpark(q, t);
+        Lock.Release(sl, sf);
+        Lock.Release(&q->Guard, f);
+        if (readied) KickIdle();
+    }
+
+    // Queues the current thread on q and marks it Blocked, but only if *slot is still != 0.
+    // true = queued: the caller must Yield() (no lock may be held). false = already woken, do not sleep.
+    public static bool ParkIf(WaitQueue* q, uint* slot)
+    {
+        Thread* t = Current;
+        ulong f = Lock.Acquire(&q->Guard);
+        if (*slot == 0 || t->KillPending != 0) { Lock.Release(&q->Guard, f); return false; }
+        SpinLock* sl = Locks.SchedLock();
+        ulong sf = Lock.Acquire(sl);
+        t->State = ThreadState.Blocked;
+        t->WaitNext = null;
+        if (q->Tail == null) q->Head = t; else q->Tail->WaitNext = t;
+        q->Tail = t;
+        Lock.Release(sl, sf);
+        Lock.Release(&q->Guard, f);
+        return true;
+    }
     public static void Wake(WaitQueue* q, Thread* t)
     {
         ulong f = Lock.Acquire(&q->Guard);

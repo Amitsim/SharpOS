@@ -1,4 +1,4 @@
-﻿// Input.cs - Phase 7: keyboard input as events on a channel, instead of a byte stream.
+// Input.cs - Phase 7: keyboard input as events on a channel, instead of a byte stream.
 
 static unsafe class Input
 {
@@ -7,8 +7,8 @@ static unsafe class Input
     public static Channel* Focus;      // guarded by RingMutex: the kernel's send end of the focused channel
     public static uint Active;         // read from IRQ context (Keyboard): 1 while an app owns the keyboard
 
-    // RingMutex held.
-    public static void SetFocusLocked(Channel* c)
+        // InputMutex held.
+    static void SetFocusLocked(Channel* c)
     {
         Keyboard.FlushEvents();
         Channel* old = Focus;
@@ -17,20 +17,17 @@ static unsafe class Input
         if (old != null) Channels.CloseEnd(null, old, 0);
     }
 
-    // Thread context. Takes over the keyboard. c = the channel's kernel end (from Channels.CreateKernel);
-    // the previous focus, if any, is released.
     public static void SetFocus(Channel* c)
     {
-        Mutex* m = Locks.RingMutex();
+        Mutex* m = Locks.InputMutex();
         Mutex.Acquire(m);
-        SetFocusLocked(c);
+        SetFocusLocked(c); 
         Mutex.Release(m);
     }
 
-    // Thread context. Gives the keyboard back to the shell.
     public static void ClearFocus()
     {
-        Mutex* m = Locks.RingMutex();
+        Mutex* m = Locks.InputMutex();
         Mutex.Acquire(m);
         Active = 0;
         Channel* old = Focus;
@@ -39,7 +36,6 @@ static unsafe class Input
         Mutex.Release(m);
         Keyboard.FlushEvents();
     }
-
     // Thread context. The channel was created but the process never started: nobody will take the focus.
     public static void ReleaseUnused(Channel* c)
     {
@@ -56,7 +52,7 @@ static unsafe class Input
         Channel* c = Channels.CreateKernel(p->Handles + slot);
         if (c == null) return Rings.ENoMem;
         p->Handles[slot].Rights |= Handles.RTransfer;      // init can hand it to a child
-        SetFocusLocked(c);
+        SetFocus(c);
         return slot;
     }
 
@@ -65,7 +61,7 @@ static unsafe class Input
     {
         if (Active == 0) return;
 
-        Mutex* m = Locks.RingMutex();
+        Mutex* m = Locks.InputMutex();
         Mutex.Acquire(m);
         Channel* c = Focus;
         if (c != null && c->Open1 == 0)                     // the holder died: give the keyboard back
@@ -90,13 +86,20 @@ static unsafe class Input
     }
 
     // RingMutex held. true = the key was consumed.
-    static bool Kill(Channel* c)
+        static bool Kill(Channel* c)
     {
+        bool consumed = true;
+        Mutex* rm = Locks.RegMutex();
+        Mutex.Acquire(rm);
         Proc* p = Rings.HolderOf(c);
-        if (p == null || p->Main == null || p->Main->State == ThreadState.Dead) return true;
-        if (p->Trusted != 0) return false;                  // init sees ctrl-c as an ordinary key
-        Efi.Print("  [input] ctrl-c: killing process "); Efi.PrintDec((uint)p->Id); Efi.Print("\n");
-        Sched.Kill(&p->Done, p->Main);
-        return true;
+        if (p == null || p->Main == null || p->Main->State == ThreadState.Dead) { }
+        else if (p->Trusted != 0) consumed = false;      // init sees ctrl-c as an ordinary key
+        else
+        {
+            Efi.Print("  [input] ctrl-c: killing process "); Efi.PrintDec((uint)p->Id); Efi.Print("\n");
+            Sched.Kill(&p->Done, p->Main);
+        }
+        Mutex.Release(rm);
+        return consumed;
     }
 }

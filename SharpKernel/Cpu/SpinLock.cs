@@ -1,4 +1,4 @@
-﻿unsafe struct SpinLock
+unsafe struct SpinLock
 {
     public uint Locked;
 }
@@ -56,7 +56,14 @@ unsafe struct Mutex
 
             ulong f = Lock.Acquire(&m->Q.Guard);
             if (m->Owner == null) { m->Owner = me; Lock.Release(&m->Q.Guard, f); return; }
-            if (m->Owner == me) { Lock.Release(&m->Q.Guard, f); Sched.Panic("mutex: recursive acquire"); }
+            if (m->Owner == me)
+        {
+            Lock.Release(&m->Q.Guard, f);
+            Efi.Print("\nrecursive: "); Efi.Print(Locks.NameOf(m));
+            Efi.Print("  thread "); Efi.PrintDec((uint)me->Id);
+            Efi.Print(me->IsUser != 0 ? " (user)\n" : " (kernel)\n");
+            Sched.Panic("mutex: recursive acquire");
+        }
 
             Sched.Wait(&m->Q, f);           // returns after Release woke us (or spuriously): look again
         }

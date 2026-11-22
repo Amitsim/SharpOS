@@ -103,8 +103,6 @@ static unsafe class HandleTests
         B->Handles[0] = h1;
         baseline = A->Pages;
 
-        Mutex* m = Locks.RingMutex();
-        Mutex.Acquire(m);
 
         Section("channel queue limits"); QueueLimits();
         Section("memory objects: share + rights"); MemoryShare();
@@ -114,7 +112,6 @@ static unsafe class HandleTests
  Section("process handles");               ProcessHandles();
         Section("closing + hostile slots"); ClosingAndHostile();
 
-        Mutex.Release(m);
 
         Procs.Destroy(A);
         Procs.Destroy(B);
