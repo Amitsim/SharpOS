@@ -36,6 +36,24 @@
 // AT_HANDLES (0x100, private) is the number of startup handles, which occupy slots 0..count-1.
 // Strings sit above it at the top of the stack page. No environment.
 
+unsafe struct ElfLaunch
+{
+    public Handle* Fh;
+    public byte* Strs;
+    public uint* Off;
+    public uint Argc;
+    public uint ArgBytes;
+    public Handle* Handles;
+    public byte* Kinds;
+    public uint HandleCount;
+    public int InputSlot;
+    public bool Ambient;
+    public Proc* Parent;
+    public uint* ParentSlots;
+    public uint* ParentMasks;
+    public ulong Quota;
+}
+
 static unsafe class Elf
 {
     public const ulong ImageLow = Rings.UserLow;                       // 0x8000000000
@@ -235,9 +253,25 @@ static unsafe class Elf
             hk++;
         }
 
+        ElfLaunch l = default;
+        l.Fh = &fh;
+        l.Strs = strs;
+        l.Off = off;
+        l.Argc = argc;
+        l.ArgBytes = ab;
+        l.Handles = ih;
+        l.Kinds = kind;
+        l.HandleCount = hk;
+        l.InputSlot = inputSlot;
+        l.Ambient = ambient;
+
         Channel* ic = null;
-        ulong id = Build(&fh, strs, off, argc, ab, ih, kind, hk, inputSlot, ambient, null, null, null, &ic, 0, null, null);
-        if (id != 0 && ic != null) Input.SetFocus(ic);
+        ulong id = Build(&l, &ic, null, null);
+        if (id != 0 && ic != null)
+        {
+            Input.SetFocus(ic);
+        }
+
         return id;
     }
 
@@ -245,26 +279,50 @@ static unsafe class Elf
     //   0 = ih[k] (opened by Start), 1 = @:input (kernel channel, only if inputSlot >= 0),
     //   2 = PendingLink, 3 = moved/copied from parent->Handles[pslot[k]] with rights & pmask[k].
     // Returns the process id or 0 with Err set. *icOut = the kernel end of the input channel, for Start to focus.
-    public static ulong Build(Handle* fh, byte* strs, uint* off, uint argc, uint ab,
-                              Handle* ih, byte* kind, uint hk, int inputSlot, bool ambient,
-                              Proc* parent, uint* pslot, uint* pmask, Channel** icOut, ulong quota,
-                              ProcRef** refOut, uint* errOut)
+    public static ulong Build(
+        ElfLaunch* l,
+        Channel** icOut,
+        ProcRef** refOut,
+        uint* errOut)
     {
         Mutex* m = Locks.LoadMutex();                   // Err / PendingLink / PendingInit are loader-global
         Mutex.Acquire(m);
-        ulong id = BuildLocked(fh, strs, off, argc, ab, ih, kind, hk, inputSlot, ambient, parent, pslot, pmask, icOut, quota, refOut);
-        if (errOut != null) *errOut = Err;
+        ulong id = BuildLocked(l, icOut, refOut);
+        if (errOut != null)
+        {
+            *errOut = Err;
+        }
+
         Mutex.Release(m);
         return id;
     }
 
-    public static ulong BuildLocked(Handle* fh, byte* strs, uint* off, uint argc, uint ab,
-                                    Handle* ih, byte* kind, uint hk, int inputSlot, bool ambient,
-                                    Proc* parent, uint* pslot, uint* pmask, Channel** icOut, ulong quota,
-                                    ProcRef** refOut)
+    public static ulong BuildLocked(
+        ElfLaunch* l,
+        Channel** icOut,
+        ProcRef** refOut)
     {
-        if (refOut != null) *refOut = null;
+        if (refOut != null)
+        {
+            *refOut = null;
+        }
+
         *icOut = null;
+
+        Handle* fh = l->Fh;
+        byte* strs = l->Strs;
+        uint* off = l->Off;
+        uint argc = l->Argc;
+        uint ab = l->ArgBytes;
+        Handle* ih = l->Handles;
+        byte* kind = l->Kinds;
+        uint hk = l->HandleCount;
+        int inputSlot = l->InputSlot;
+        bool ambient = l->Ambient;
+        Proc* parent = l->Parent;
+        uint* pslot = l->ParentSlots;
+        uint* pmask = l->ParentMasks;
+        ulong quota = l->Quota;
         // ---- ELF header ----
         byte* eh = stackalloc byte[64];
         if (fh->Size < 64) return Fail(null, 3);

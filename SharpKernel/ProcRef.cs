@@ -179,10 +179,25 @@ static unsafe class ProcRefs
         }
 
                 Handle fh = *f;
+        ElfLaunch l = default;
+        l.Fh = &fh;
+        l.Strs = strs;
+        l.Off = off;
+        l.Argc = argc;
+        l.ArgBytes = (uint)alen;
+        l.Kinds = kind;
+        l.HandleCount = (uint)hcnt;
+        l.InputSlot = -1;
+        l.Ambient = false;
+        l.Parent = p;
+        l.ParentSlots = pslot;
+        l.ParentMasks = pmask;
+        l.Quota = q;
+
         Channel* ic = null;
         ProcRef* rf = null;
         uint er = 0;
-        ulong id = Elf.Build(&fh, strs, off, argc, (uint)alen, null, kind, (uint)hcnt, -1, false, p, pslot, pmask, &ic, q, &rf, &er);
+        ulong id = Elf.Build(&l, &ic, &rf, &er);
         if (id == 0)
         {
             if (rf != null) Unref(rf);
