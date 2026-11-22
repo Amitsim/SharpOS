@@ -17,6 +17,8 @@ static unsafe class Gfx
     public static uint Fg, Bg;
 
     static uint* fb;
+    static uint* sh;                 // drawing target: the RAM shadow, or fb itself until InitShadow()
+    static int dirtyLo, dirtyHi;     // dirty scanline range [lo, hi) in the shadow; hi <= lo = clean
     static uint stride;     // pixels per scanline
     static uint width, height, format;
     static bool cursorOn;
@@ -34,6 +36,7 @@ static unsafe class Gfx
         if (m->Info->PixelFormat == EfiPixelFormat.BltOnly) return false;
 
         fb = (uint*)m->FrameBufferBase;
+        sh = fb;
         FbBase = m->FrameBufferBase;
         FbSize = m->FrameBufferSize;
         stride = m->Info->PixelsPerScanLine;
@@ -63,52 +66,108 @@ static unsafe class Gfx
     public static uint ScreenHeight() => height;
     public static uint PixelFormat() => format;
 
+    static void Mark(int y0, int y1)
+    {
+        if (sh == fb) return;
+        if (y0 < 0) y0 = 0;
+        if (y1 > (int)height) y1 = (int)height;
+        if (y1 <= y0) return;
+        if (dirtyHi <= dirtyLo) { dirtyLo = y0; dirtyHi = y1; }
+        else { if (y0 < dirtyLo) dirtyLo = y0; if (y1 > dirtyHi) dirtyHi = y1; }
+    }
+
+    // Copies the dirty scanlines shadow -> framebuffer (write-only to VRAM). Caller holds ConsoleLock if one is in use.
+    static void Flush()
+    {
+        if (sh != fb && dirtyHi > dirtyLo)
+        {
+            ulong off = (ulong)dirtyLo * stride;
+            ulong bytes = (ulong)(dirtyHi - dirtyLo) * stride * 4;
+            Heap.Copy(fb + off, sh + off, bytes);
+        }
+        dirtyLo = 0; dirtyHi = 0;
+    }
+
+    // Call after Heap.Init (needs Pmm, Locks and Cpu.Ready). Same stride as the framebuffer, so offsets are identical.
+    public static bool InitShadow()
+    {
+        if (!Enabled) return false;
+        if (sh != fb) return true;
+        ulong bytes = (ulong)stride * height * 4;
+        ulong a = Pmm.AllocPages((bytes + 4095) / 4096);
+        if (a == 0) return false;
+
+        SpinLock* l = Locks.ConsoleLock();
+        ulong f = Lock.Acquire(l);
+        Heap.Copy((void*)a, fb, bytes);          // one-time read of VRAM keeps the boot text on screen
+        sh = (uint*)a;
+        dirtyLo = 0; dirtyHi = 0;
+        Lock.Release(l, f);
+        return true;
+    }
+
     public static void Blit(int x, int y, int w, int h, uint* src, uint srcStride)
     {
         if (!Enabled || w <= 0 || h <= 0) return;
         SpinLock* l = Locks.ConsoleLock();
         ulong f = Lock.Acquire(l);
         ShowCursor(false);
+        Flush();
         Lock.Release(l, f);
-        for (int j = 0; j < h; j++)
+
+        int x0 = x < 0 ? 0 : x;
+        int x1 = x + w > (int)width ? (int)width : x + w;
+        if (x1 > x0)
         {
-            if ((uint)(y + j) >= height) break;
-            f = Lock.Acquire(l);
-            uint* d = fb + (ulong)(y + j) * stride + (ulong)x;
-            uint* s = src + (ulong)j * srcStride;
-            int x0 = x < 0 ? 0 : x;
-            int x1 = x + w > (int)width ? (int)width : x + w;
-            if (x1 > x0) Heap.Copy(d + (x0 - x), s + (x0 - x), (ulong)(x1 - x0) * 4);
-            Lock.Release(l, f);
+            for (int j = 0; j < h; j++)
+            {
+                if ((uint)(y + j) >= height) break;
+                f = Lock.Acquire(l);                                   // per row: keeps IF-off time short
+                ulong off = (ulong)(y + j) * stride + (ulong)x0;
+                uint* s = src + (ulong)j * srcStride + (ulong)(x0 - x);
+                ulong bytes = (ulong)(x1 - x0) * 4;
+                Heap.Copy(sh + off, s, bytes);                         // keep the shadow in sync...
+                if (sh != fb) Heap.Copy(fb + off, s, bytes);           // ...and write the screen straight from the source
+                Lock.Release(l, f);
+            }
         }
+
         f = Lock.Acquire(l);
         ShowCursor(true);
+        Flush();
         Lock.Release(l, f);
     }
-
     // ------------------------------------------------------------ primitives
 
     public static void PutPixel(int x, int y, uint c)
     {
         if ((uint)x >= width || (uint)y >= height) return;
-        fb[(ulong)y * stride + (ulong)x] = c;
+        ulong i = (ulong)y * stride + (ulong)x;
+        sh[i] = c;
+        if (sh != fb) fb[i] = c;
     }
 
-    public static void FillRect(int x, int y, int w, int h, uint c)
+    static void FillRectSh(int x, int y, int w, int h, uint c)
     {
         for (int j = 0; j < h; j++)
         {
             int yy = y + j;
             if ((uint)yy >= height) continue;
-            uint* row = fb + (ulong)yy * stride;
+            uint* row = sh + (ulong)yy * stride;
             for (int i = 0; i < w; i++)
             {
                 int xx = x + i;
                 if ((uint)xx < width) row[xx] = c;
             }
         }
+        Mark(y, y + h);
     }
 
+    public static void FillRect(int x, int y, int w, int h, uint c)
+    {
+        FillRectSh(x, y, w, h, c);
+        Flush();
+    }
     // ------------------------------------------------------------ text
 
     static int Hex(char c) => c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
@@ -125,13 +184,13 @@ static unsafe class Gfx
         for (int r = 0; r < 16; r++)
         {
             int bits = (Hex(Font8x16.Data[g * 32 + r * 2]) << 4) | Hex(Font8x16.Data[g * 32 + r * 2 + 1]);
-            uint* row = fb + (ulong)(y0 + r) * stride + (ulong)x0;
+            uint* row = sh + (ulong)(y0 + r) * stride + (ulong)x0;
             for (int col = 0; col < 8; col++)
                 row[col] = ((bits >> (7 - col)) & 1) != 0 ? Fg : Bg;
         }
+        Mark(y0, y0 + 16);
     }
 
-    // Underline cursor, drawn by XOR so it erases itself exactly.
     static void ShowCursor(bool on)
     {
         if (on == cursorOn) return;
@@ -140,43 +199,37 @@ static unsafe class Gfx
         int y0 = Row * CellH;
         for (int j = CellH - 2; j < CellH; j++)
         {
-            uint* row = fb + (ulong)(y0 + j) * stride + (ulong)x0;
-            for (int i = 0; i < CellW; i++) row[i] ^= 0x00FFFFFFu;
+            uint* row = sh + (ulong)(y0 + j) * stride + (ulong)x0;
+            for (int i = 0; i < CellW; i++) row[i] ^= 0x00FFFFFFu;    // RAM read-modify-write now, not VRAM
         }
+        Mark(y0 + CellH - 2, y0 + CellH);
     }
 
     public static void Clear()
     {
         cursorOn = false;
-        FillRect(0, 0, (int)width, (int)height, Bg);
+        FillRectSh(0, 0, (int)width, (int)height, Bg);
         Col = 0; Row = 0;
         ShowCursor(true);
+        Flush();
     }
 
     public static void Print(string s)
     {
         ShowCursor(false);
-        for (int i = 0; i < s.Length; i++)
-        {
-            char c = s[i];
-            PutChar(c);
-        }
+        for (int i = 0; i < s.Length; i++) PutChar(s[i]);
         ShowCursor(true);
+        Flush();
     }
 
     static void Scroll()
     {
-        // Move everything up by one text row (forward copy is safe: dst < src).
         int rowsToCopy = (Rows - 1) * CellH;
-        for (int y = 0; y < rowsToCopy; y++)
-        {
-            uint* dst = fb + (ulong)y * stride;
-            uint* src = fb + (ulong)(y + CellH) * stride;
-            Heap.Copy(dst, src, (ulong)width * 4);
-        }
-        FillRect(0, rowsToCopy, (int)width, (int)height - rowsToCopy, Bg);
+        // One memmove (forward, dst < src, so overlap is safe). In the shadow this never touches VRAM.
+        Heap.Copy(sh, sh + (ulong)CellH * stride, (ulong)rowsToCopy * stride * 4);
+        FillRectSh(0, rowsToCopy, (int)width, (int)height - rowsToCopy, Bg);
+        Mark(0, (int)height);
     }
-
     static void NewLine()
     {
         Col = 0;
@@ -201,8 +254,8 @@ static unsafe class Gfx
         ShowCursor(false);
         while (*s != '\0') { PutChar(*s); s++; }
         ShowCursor(true);
+        Flush();
     }
-
     // ------------------------------------------------------------ demo
 
     static uint Bar(int i)
@@ -229,10 +282,11 @@ static unsafe class Gfx
         int y = Row * CellH;
 
         for (int i = 0; i < 8; i++)
-            FillRect(i * barW, y, barW, CellH, Bar(i));
+            FillRectSh(i * barW, y, barW, CellH, Bar(i));
 
         NewLine();
         ShowCursor(true);
+        Flush();
     }
 }
 
