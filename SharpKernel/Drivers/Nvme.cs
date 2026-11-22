@@ -38,6 +38,14 @@ static unsafe class Nvme
     static Q* adm;
     static Q* io;
     static uint nextCid;
+    const uint LineBytes = 65536, Lines = 16;
+    static ulong cacheBase;                    // Lines * LineBytes, physically contiguous (identity-mapped)
+    static ulong pgPrp;                        // PRP list page for multi-page commands
+    static ulong* ctag;                        // line index + 1, 0 = empty
+    static ulong* cuse;                        // LRU stamp
+    static uint* clen;                         // valid bytes in the line (last line of the disk can be short)
+    static ulong useTick, maxCmd;
+    public static ulong CacheHits, CacheMisses;
 
     public static string ErrText()
     {
@@ -288,11 +296,24 @@ static unsafe class Nvme
         if (!WaitCsts(1, 0, waitMs)) return Fail(11);
 
         pgQ = Page(pgQ); pgAsq = Page(pgAsq); pgAcq = Page(pgAcq); pgIsq = Page(pgIsq);
-        pgIcq = Page(pgIcq); pgData = Page(pgData); pgInfo = Page(pgInfo);
-        if (pgQ == 0 || pgAsq == 0 || pgAcq == 0 || pgIsq == 0 || pgIcq == 0 || pgData == 0 || pgInfo == 0)
+        pgIcq = Page(pgIcq); pgData = Page(pgData); pgInfo = Page(pgInfo); pgPrp = Page(pgPrp);
+        if (pgQ == 0 || pgAsq == 0 || pgAcq == 0 || pgIsq == 0 || pgIcq == 0 || pgData == 0 || pgInfo == 0 || pgPrp == 0)
             return Fail(12);
         Pmm.Zero(pgQ, 1); Pmm.Zero(pgAsq, 1); Pmm.Zero(pgAcq, 1); Pmm.Zero(pgIsq, 1);
-        Pmm.Zero(pgIcq, 1); Pmm.Zero(pgData, 1); Pmm.Zero(pgInfo, 1);
+        Pmm.Zero(pgIcq, 1); Pmm.Zero(pgData, 1); Pmm.Zero(pgInfo, 1); Pmm.Zero(pgPrp, 1);
+
+        if (cacheBase == 0)
+        {
+            ulong* meta = (ulong*)Heap.AllocZero(Lines * 20);          // tags + stamps (8 B each) + lengths (4 B each)
+            ulong c = meta != null ? Pmm.AllocPages(Lines * LineBytes / 4096) : 0;
+            if (c != 0)
+            {
+                ctag = meta; cuse = meta + Lines; clen = (uint*)(meta + 2 * Lines);
+                cacheBase = c;
+            }
+            else if (meta != null) Heap.Free(meta);                    // no cache: the direct path is used
+        }
+        if (cacheBase != 0) for (uint i = 0; i < Lines; i++) { ctag[i] = 0; clen[i] = 0; cuse[i] = 0; }
 
         if (Mqes < 1) return Fail(15);
         uint asz = 64;
@@ -320,6 +341,7 @@ static unsafe class Nvme
         CopyTrim(Serial, idc + 4, 20);
         CopyTrim(Firmware, idc + 64, 8);
         Mdts = idc[77];
+        maxCmd = (Mdts == 0 || Mdts >= 5) ? LineBytes : (4096UL << (int)Mdts);   // controller's max transfer, capped at one line
         Nn = *(uint*)(idc + 516);
 
         // ---- first active namespace (CNS 2), falling back to NSID 1 ----
@@ -362,6 +384,79 @@ static unsafe class Nvme
 
     // ------------------------------------------------------------ reads
 
+    // Reads `count` blocks into physically contiguous, page-aligned memory at dst (identity-mapped).
+    // count * LbaSize <= 64 KiB. NvmeMutex held.
+    static bool ReadRun(ulong lba, uint count, ulong dst)
+    {
+        if (!Ready) { Err = 23; return false; }
+        if (count == 0 || lba >= NsLbas || lba + count > NsLbas) { Err = 24; return false; }
+
+        ulong bytes = (ulong)count * LbaSize;
+        ulong pages = (bytes + 4095) / 4096;
+        ulong prp2 = 0;
+        if (pages == 2) prp2 = dst + 4096;
+        else if (pages > 2)
+        {
+            ulong* l = (ulong*)pgPrp;                                   // entries for pages 1..n-1
+            for (ulong i = 1; i < pages; i++) l[i - 1] = dst + i * 4096;
+            prp2 = pgPrp;
+        }
+        Reads++;
+        BytesRead += bytes;
+        return Cmd(io, 0x02, Nsid, dst, prp2, (uint)lba, (uint)(lba >> 32), count - 1);
+    }
+
+    static int FindLine(ulong li)
+    {
+        for (uint i = 0; i < Lines; i++)
+            if (ctag[i] == li + 1) return (int)i;
+        return -1;
+    }
+
+    // Loads line li into a free or least-recently-used slot. Returns the slot, or -1 (Err set).
+    static int FillLine(ulong li)
+    {
+        uint v = 0;
+        ulong best = ~0UL;
+        for (uint i = 0; i < Lines; i++)
+        {
+            if (ctag[i] == 0) { v = i; break; }
+            if (cuse[i] < best) { best = cuse[i]; v = i; }
+        }
+        ctag[v] = 0; clen[v] = 0;                                       // stays empty if a read fails below
+
+        ulong start = li * LineBytes;
+        ulong total = NsLbas * LbaSize;
+        if (start >= total) { Err = 24; return -1; }
+        ulong len = total - start;
+        if (len > LineBytes) len = LineBytes;
+
+        ulong dst = cacheBase + (ulong)v * LineBytes;
+        ulong done = 0;
+        while (done < len)                                              // one command, or several if MDTS is small
+        {
+            ulong n = len - done;
+            if (n > maxCmd) n = maxCmd;
+            if (!ReadRun((start + done) / LbaSize, (uint)(n / LbaSize), dst + done)) return -1;
+            done += n;
+        }
+        ctag[v] = li + 1;
+        clen[v] = (uint)len;
+        return (int)v;
+    }
+
+    // Drops every line that overlaps [off, off+len). NvmeMutex held.
+    static void InvalidateRange(ulong off, ulong len)
+    {
+        if (cacheBase == 0 || len == 0) return;
+        ulong a = off / LineBytes, b = (off + len - 1) / LineBytes;
+        for (uint i = 0; i < Lines; i++)
+        {
+            if (ctag[i] == 0) continue;
+            ulong t = ctag[i] - 1;
+            if (t >= a && t <= b) { ctag[i] = 0; clen[i] = 0; }
+        }
+    }
     // Reads `count` blocks (count * LbaSize <= 4096) into the bounce page.
     static bool ReadBlocks(ulong lba, uint count)
     {
@@ -385,6 +480,31 @@ static unsafe class Nvme
     static bool ReadBytesLocked(ulong off, ulong len, byte* dst)
     {
         if (!Ready) { Err = 23; return false; }
+        if (cacheBase == 0) return ReadBytesDirect(off, len, dst);
+
+        ulong total = NsLbas * LbaSize;
+        if (off >= total || len > total - off) { Err = 24; return false; }
+
+        while (len > 0)
+        {
+            ulong li = off / LineBytes;
+            int s = FindLine(li);
+            if (s < 0) { CacheMisses++; s = FillLine(li); if (s < 0) return false; }
+            else CacheHits++;
+            cuse[s] = ++useTick;
+
+            ulong inOff = off % LineBytes;
+            ulong avail = clen[s] - inOff;                              // clen > inOff because off < total
+            ulong take = len < avail ? len : avail;
+            Heap.Copy(dst, (byte*)(cacheBase + (ulong)s * LineBytes + inOff), take);
+            dst += take; off += take; len -= take;
+        }
+        return true;
+    }
+
+    // The old 4 KiB-per-command path, used only if the cache could not be allocated.
+    static bool ReadBytesDirect(ulong off, ulong len, byte* dst)
+    {
         ulong bs = LbaSize;
         ulong perCmd = 4096 / bs;
         byte* data = (byte*)pgData;
@@ -402,7 +522,6 @@ static unsafe class Nvme
         }
         return true;
     }
-
     // ------------------------------------------------------------ writes (Phase 9a)
 
     public static bool WriteOk;                        // guarded by NvmeMutex
@@ -444,6 +563,7 @@ static unsafe class Nvme
         Mutex* m = Locks.NvmeMutex();
         Mutex.Acquire(m);
         bool ok = WriteBytesLocked(off, len, src);
+        InvalidateRange(off, len);                     // even on failure: a partial write may have landed
         Mutex.Release(m);
         return ok;
     }
@@ -504,6 +624,8 @@ static unsafe class Nvme
         Efi.Print("  namespace  : #"); Efi.PrintDec(Nsid); Efi.Print(" of "); Efi.PrintDec(Nn); Efi.Print(", ");
         PrintSize(NsLbas * LbaSize); Efi.Print(", "); Efi.PrintDec(LbaSize); Efi.Print(" B blocks, ");
         Efi.PrintHex(NsLbas); Efi.Print(" blocks\n");
+        Efi.Print("  cache      : "); Efi.PrintDec((uint)CacheHits); Efi.Print(" hits, ");
+        Efi.PrintDec((uint)CacheMisses); Efi.Print(" misses ("); Efi.PrintDec(Lines * LineBytes / 1024); Efi.Print(" KiB)\n");
         Efi.Print("  commands   : "); Efi.PrintDec((uint)Commands); Efi.Print("  reads "); Efi.PrintDec((uint)Reads);
         Efi.Print("  (read-only whitelist active)\n");
     }
