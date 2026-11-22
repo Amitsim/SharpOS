@@ -20,6 +20,14 @@ enum PageFlags : ulong
     Mmio = Write | Pwt | Pcd,       // uncached
 }
 
+enum UserMap : uint
+{
+    None = 0, 
+    Write = 1,  
+    Owned = 2, 
+    Exec = 4,  
+}
+
 static unsafe class Paging
 {
     public static ulong Pml4;
@@ -364,39 +372,74 @@ static unsafe class Paging
     public const ulong Owned = 1UL << 9;      // software bit (AVL): the process owns this frame
     public const ulong Nx = 1UL << 63;
 
-    public static PageResult MapUser(ulong virt, ulong phys, bool write) => MapUser(Pml4, virt, phys, write, false);
+    public static PageResult MapUser(ulong virt, ulong phys, bool write)
+    {
+        UserMap flags = UserMap.Exec;
+        if (write)
+            flags |= UserMap.Write;
+
+        return MapUser(Pml4, virt, phys, flags);
+    }
 
     public static PageResult MapUser(ulong pml4, ulong virt, ulong phys, bool write, bool owned)
-        => MapUser(pml4, virt, phys, write, owned, true);
+    {
+        UserMap flags = UserMap.Exec;
+        if (write)
+            flags |= UserMap.Write;
+        if (owned)
+            flags |= UserMap.Owned;
 
-    public static PageResult MapUser(ulong pml4, ulong virt, ulong phys, bool write, bool owned, bool exec)
+        return MapUser(pml4, virt, phys, flags);
+    }
+
+    public static PageResult MapUser(ulong pml4, ulong virt, ulong phys, UserMap flags)
     {
         Mutex* m = Locks.PagingMutex();
         Mutex.Acquire(m);
-        PageResult r = MapUserLocked(pml4, virt, phys, write, owned, exec);
+        PageResult r = MapUserLocked(pml4, virt, phys, flags);
         Mutex.Release(m);
         return r;
     }
 
     // U/S must be set at EVERY level. Slot 0 is the supervisor-only identity map, so user
     // addresses must live in PML4 slot 1 or higher.
-    static PageResult MapUserLocked(ulong pml4, ulong virt, ulong phys, bool write, bool owned, bool exec)
+    static PageResult MapUserLocked(ulong pml4, ulong virt, ulong phys, UserMap flags)
     {
-        if (pml4 == 0) return PageResult.NotReady;
-        if (((virt | phys) & 0xFFF) != 0) return PageResult.Misaligned;
-        if (virt < (1UL << 39) || virt >= (1UL << 47)) return PageResult.OutOfRange;
+        if (pml4 == 0)
+            return PageResult.NotReady;
+
+        if (((virt | phys) & 0xFFF) != 0)
+            return PageResult.Misaligned;
+
+        if (virt < (1UL << 39) || virt >= (1UL << 47))
+            return PageResult.OutOfRange;
 
         ulong* l3 = NextUser((ulong*)pml4, (virt >> 39) & 511);
-        if (l3 == null) return PageResult.OutOfPages;
+        if (l3 == null)
+            return PageResult.OutOfPages;
+
         ulong* l2 = NextUser(l3, (virt >> 30) & 511);
-        if (l2 == null) return PageResult.OutOfPages;
+        if (l2 == null)
+            return PageResult.OutOfPages;
+
         ulong* l1 = NextUser(l2, (virt >> 21) & 511);
-        if (l1 == null) return PageResult.OutOfPages;
+        if (l1 == null)
+            return PageResult.OutOfPages;
+
+        ulong pte = phys | 0x5;
+        if ((flags & UserMap.Write) != 0)
+            pte |= 0x2UL;
+        if ((flags & UserMap.Owned) != 0)
+            pte |= Owned;
+        if ((flags & UserMap.Exec) == 0)
+            pte |= Nx;
 
         ulong old = l1[(virt >> 12) & 511];
-        l1[(virt >> 12) & 511] = phys | 0x5 | (write ? 0x2UL : 0) | (owned ? Owned : 0) | (exec ? 0 : Nx);
+        l1[(virt >> 12) & 511] = pte;
         Cpu.Invlpg(virt);
-        if ((old & 1) != 0) Shoot(pml4, virt);
+        if ((old & 1) != 0)
+            Shoot(pml4, virt);
+
         return PageResult.Ok;
     }
 

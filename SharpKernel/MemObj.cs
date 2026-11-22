@@ -95,7 +95,8 @@ static unsafe class MemObjs
     {
         for (ulong i = 0; i < o->Pages; i++)
         {
-            if (Paging.MapUser(p->Pml4, va + i * 4096, o->Frames[i], write, false, false) == PageResult.Ok) continue;
+            if (Paging.MapUser(p->Pml4, va + i * 4096, o->Frames[i], write ? UserMap.Write : UserMap.None) == PageResult.Ok)
+                continue;
             for (ulong j = 0; j < i; j++) Paging.Unmap(p->Pml4, va + j * 4096);
             return false;
         }

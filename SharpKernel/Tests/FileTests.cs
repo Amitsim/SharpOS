@@ -138,7 +138,7 @@ static unsafe class FileTests
         Handle h = default;
         int r = Files.OpenPath(c, n, &h);
         if (r != 0) { Err("open", r); return; }
-        if (h.Kind != Files.KDir) { Efi.Print("  not a directory (try fatcat2)\n"); return; }
+        if (h.Kind != HandleKind.Dir) { Efi.Print("  not a directory (try fatcat2)\n"); return; }
 
         byte* rec = stackalloc byte[272];
         uint shown = 0;
@@ -178,7 +178,7 @@ static unsafe class FileTests
         Handle h = default;
         int r = Files.OpenPath(c, n, &h);
         if (r != 0) { Err("open", r); return; }
-        if (h.Kind != Files.KFile) { Efi.Print("  is a directory (try fatls2)\n"); return; }
+        if (h.Kind != HandleKind.File) { Efi.Print("  is a directory (try fatls2)\n"); return; }
 
         byte* b = stackalloc byte[512];
         char* o = stackalloc char[513];
@@ -221,7 +221,7 @@ static unsafe class FileTests
         Handle h = default;
         int r = Files.OpenPath(c, n, &h);
         if (r != 0) { Err("open", r); return; }
-        if (h.Kind != Files.KFile) { Efi.Print("  is a directory\n"); return; }
+        if (h.Kind != HandleKind.File) { Efi.Print("  is a directory\n"); return; }
         uint size = h.Size;
         if (size == 0) { Efi.Print("  file is empty, nothing to test\n"); return; }
 

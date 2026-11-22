@@ -173,7 +173,7 @@ static unsafe class HandleTests
 
         byte* pa = (byte*)DA;
         pa[0] = (byte)'p'; pa[1] = (byte)'i'; pa[2] = (byte)'n'; pa[3] = (byte)'g';
-        Sqe e = Send(0, D, 4, 7, 1, Handles.RRead | Handles.RTransfer);
+        Sqe e = Send(0, D, 4, 7, 1, (ulong)(Right.Read | Right.Transfer));
         Expect("send mem handle", Channels.DoSend(A, &e), 0);
         MemObj* o = (MemObj*)A->Handles[1].Obj;
         Check("refs = 2 while in flight", o->Refs == 2);
@@ -188,8 +188,8 @@ static unsafe class HandleTests
 
         Expect("info", Handles.DoInfo(B, ns, D + 0x200), 0);
         uint* info = (uint*)(DB + 0x200);
-        Check("info kind = mem", info[0] == Handles.KMem);
-        Check("info rights = R|T", info[1] == (Handles.RRead | Handles.RTransfer));
+        Check("info kind = mem", info[0] == (uint)HandleKind.Mem);
+        Check("info rights = R|T", info[1] == (uint)(Right.Read | Right.Transfer));
         Check("info pages = 4", info[2] == 4);
 
         Expect("write map refused", MemObjs.DoMap(B, ns, MemObjs.MapLow, 1), Rings.ENoCap);
@@ -222,11 +222,11 @@ static unsafe class HandleTests
         Expect("new channel slots", Channels.DoCreate(A), 1 | (2 << 16));
         Sqe e = Send(0, 0, 0, 8, 2, 0);                              // send end 1 (slot 2) to B
         Expect("send channel end", Channels.DoSend(A, &e), 0);
-        Check("sender's slot emptied", A->Handles[2].Kind == Handles.KNone);
+        Check("sender's slot emptied", A->Handles[2].Is(HandleKind.None));
 
         Expect("recv channel end", Channels.DoRecv(B, 0, D + 0x100), 1);
         uint ns = *(uint*)(DB + 0x108);
-        Check("B holds side 1", ns == 1 && B->Handles[ns].Kind == Handles.KChan && B->Handles[ns].Side == 1);
+        Check("B holds side 1", ns == 1 && B->Handles[ns].Is(HandleKind.Chan) && B->Handles[ns].Side == 1);
 
         byte* pb = (byte*)DB;
         pb[0] = (byte)'p'; pb[1] = (byte)'o'; pb[2] = (byte)'n'; pb[3] = (byte)'g';
@@ -248,7 +248,7 @@ static unsafe class HandleTests
 
         Expect("info", Handles.DoInfo(A, (ulong)s, D + 0x200), 0);
         uint* info = (uint*)(DA + 0x200);
-        Check("info is mem", info[0] == Handles.KMem);
+        Check("info is mem", info[0] == (uint)HandleKind.Mem);
         Check("info W|H<<16", info[3] == (16u | (16u << 16)));
 
         int plain = MemObjs.DoCreate(A, 1, 0);
@@ -273,7 +273,7 @@ static unsafe class HandleTests
         Expect("OpOpenAt on a memory handle", Files.DoOpenAt(A, 2, D, 1, 0), Rings.EType);
         Expect("OpRead on a memory handle", Files.DoRead(A, 2, D, 1), Rings.EType);
 
-        A->Handles[2].Rights = Handles.RRead | Handles.RWrite;       // strip RTransfer
+        A->Handles[2].Rights = Right.Read | Right.Write;       // strip RTransfer
         Sqe e = Send(0, 0, 0, 1, 2, 0);
         Expect("send without RTransfer", Channels.DoSend(A, &e), Rings.ENoCap);
         e = Send(0, 0, 0, 1, 0, 0);                                  // an end of this very channel
@@ -321,8 +321,8 @@ static unsafe class HandleTests
         Handle* h = B->Handles + slot;
         h->Obj = c->Ref;
         c->Ref->Refs++;
-        h->Rights = Handles.RWait | Handles.RKill | Handles.RTransfer;
-        h->Kind = Handles.KProc;
+        h->Rights = Right.Wait | Right.Kill | Right.Transfer;
+        h->Kind = HandleKind.Proc;
 
         Expect("wait on a running child parks", ProcRefs.DoWait(B, (ulong)slot), 1);
         Expect("second wait while parked", ProcRefs.DoWait(B, (ulong)slot), Rings.EBusy);
@@ -334,10 +334,10 @@ static unsafe class HandleTests
 
         Expect("info", Handles.DoInfo(B, (ulong)slot, D + 0x200), 0);
         uint* info = (uint*)(DB + 0x200);
-        Check("info kind = proc", info[0] == Handles.KProc);
+        Check("info kind = proc", info[0] == (uint)HandleKind.Proc);
         Check("state = killed", info[2] == 2);
 
-        Handles.Get(B, (ulong)slot)->Rights = Handles.RRead;        // no RWait
+        Handles.Get(B, (ulong)slot)->Rights = Right.Read;        // no RWait
         Expect("wait without RWait", ProcRefs.DoWait(B, (ulong)slot), Rings.ENoCap);
         Expect("wait on a channel handle", ProcRefs.DoWait(B, 0), Rings.EType);
 

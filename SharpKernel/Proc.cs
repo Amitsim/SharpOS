@@ -95,7 +95,17 @@ static unsafe class Procs
         ulong f = Pmm.AllocPage();
         if (f == 0) return 0;
         Pmm.Zero(f, 1);
-        if (Paging.MapUser(p->Pml4, va, f, write, true, exec) != PageResult.Ok) { Pmm.Free(f, 1); return 0; }
+        UserMap flags = UserMap.Owned;
+        if (write)
+            flags |= UserMap.Write;
+        if (exec)
+            flags |= UserMap.Exec;
+
+        if (Paging.MapUser(p->Pml4, va, f, flags) != PageResult.Ok)
+        {
+            Pmm.Free(f, 1);
+            return 0;
+        }
         Cpu.Xadd(&p->Pages, 1UL);
         return f;
     }

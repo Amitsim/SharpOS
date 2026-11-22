@@ -56,7 +56,7 @@ static unsafe class Surfaces
         if (!Handles.TryGet(p, slot, out Handle* h))
             return Rings.EBadObj;
         if (!h->Is(HandleKind.Mem) || ((MemObj*)h->Obj)->W == 0) return Rings.EType;
-        Handles.Release(p, h, true);
+        Handles.Release(p, h, unmap: true);
         return 0;
     }
 

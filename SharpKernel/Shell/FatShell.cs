@@ -127,7 +127,7 @@ static unsafe class FatShell
         if (r == Rings.ENoEnt) r = Make(c + s, plen, false, &h);
         else if (r == 0)
         {
-            if (h.Kind != Files.KFile) { Efi.Print("  is a directory\n"); return; }
+            if (h.Kind != HandleKind.File) { Efi.Print("  is a directory\n"); return; }
             r = Files.TruncateKernel(&h, 0);
         }
         if (r != 0) { PrintErr(r); return; }

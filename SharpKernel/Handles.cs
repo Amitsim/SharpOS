@@ -119,7 +119,7 @@ static unsafe class Handles
     // Thread context, takes RingMutex. For a handle the shell made and never installed.
     public static void Drop(Handle* h)
     {
-        if (!h->Is(HandleKind.None)) Release(null, h, false);
+        if (!h->Is(HandleKind.None)) Release(null, h, unmap: false);
     }
 
     // RingMutex held (Rings.Unregister, i.e. process teardown).
@@ -127,7 +127,7 @@ static unsafe class Handles
     {
         if (p->Handles == null) return;
         for (uint i = 0; i < Max; i++)
-            if (!p->Handles[i].Is(HandleKind.None)) Release(p, p->Handles + i, false);
+            if (!p->Handles[i].Is(HandleKind.None)) Release(p, p->Handles + i, unmap: false);
     }
 
     // RingMutex held. Copies src into *dst (which lives inside a channel message), rights & mask.
@@ -135,8 +135,7 @@ static unsafe class Handles
     public static void Transfer(Handle* src, Handle* dst, Right mask)
     {
         Heap.Copy(dst, src, (ulong)sizeof(Handle));
-        dst->Rights = src->Rights & mask;
-        dst->Va = 0;
+        *dst = *src with { Rights = src->Rights & mask, Va = 0 };
 
         switch (src->Kind)
         {
@@ -161,7 +160,7 @@ static unsafe class Handles
         if (h == null)
             return Rings.EBadObj;
 
-        Release(p, h, true);
+        Release(p, h, unmap: true);
         return 0;
     }
 

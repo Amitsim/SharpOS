@@ -542,12 +542,12 @@ static unsafe class Elf
         if (!Channels.CreatePair(&h0, &h1)) { Efi.Print("  out of memory\n"); return; }
 
         PendingLink = h0;
-        ulong ida = Start(a, an, false);
+        ulong ida = Start(a, an, ambient: false);
         DropPending();                                             // not consumed: start failed early
         if (ida == 0) { Efi.Print("  A: "); PrintStartError(); Handles.Drop(&h1); return; }
 
         PendingLink = h1;
-        ulong idb = Start(b, bn, false);
+        ulong idb = Start(b, bn, ambient: false);
         DropPending();
         if (idb == 0) { Efi.Print("  B: "); PrintStartError(); }
 

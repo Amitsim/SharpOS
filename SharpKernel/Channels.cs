@@ -203,7 +203,7 @@ static unsafe class Channels
             {
                 ChannelMsg* m = r->PeekHead();
                 if (!m->Handle.Is(HandleKind.None))
-                    Handles.Release(null, &m->Handle, false);
+                    Handles.Release(null, &m->Handle, unmap: false);
                 r->Pop();
             }
         }

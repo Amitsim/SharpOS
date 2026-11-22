@@ -69,11 +69,11 @@ static unsafe class Rings
         ulong r = Pmm.AllocPages(2);
         if (r == 0) return false;
         Pmm.Zero(r, 2);
-        if (Paging.MapUser(p->Pml4, RingVa, r, true, true, false) != PageResult.Ok) { Pmm.Free(r, 2); return false; }
-        if (Paging.MapUser(p->Pml4, RingVa + 0x1000, r + 0x1000, true, true, false) != PageResult.Ok)
+        if (Paging.MapUser(p->Pml4, RingVa, r, UserMap.Write | UserMap.Owned) != PageResult.Ok) { Pmm.Free(r, 2); return false; }
+        if (Paging.MapUser(p->Pml4, RingVa + 0x1000, r + 0x1000, UserMap.Write | UserMap.Owned) != PageResult.Ok)
         { Pmm.Free(r + 0x1000, 1); return false; }        // page 0 is mapped + owned: Destroy frees it
-        if (Paging.MapUser(p->Pml4, StubVa, stub, false, false) != PageResult.Ok) return false;   // shared, not owned
-        if (Paging.MapUser(p->Pml4, InfoVa, Info.Phys, false, false, false) != PageResult.Ok) return false; // shared, read-only
+        if (Paging.MapUser(p->Pml4, StubVa, stub, UserMap.Exec) != PageResult.Ok) return false;   // shared, not owned
+        if (Paging.MapUser(p->Pml4, InfoVa, Info.Phys, UserMap.None) != PageResult.Ok) return false; // shared, read-only
 
         p->Ring = r;
         ((uint*)r)[4] = 1;                                // Flags.NEEDS_WAKEUP (reserved for a future polling mode)

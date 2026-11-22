@@ -36,7 +36,7 @@ static unsafe class InitLauncher
         char* cmd = stackalloc char[32];
         ToChars(Line, cmd);
         Elf.PendingInit = true;
-        ulong id = Elf.Start(cmd, Line.Length, false);
+        ulong id = Elf.Start(cmd, Line.Length, ambient: false);
         Elf.PendingInit = false;
         if (id == 0) { Efi.Print("init: start failed: "); Efi.Print(Elf.ErrText()); Efi.Print("\n"); return; }
 
