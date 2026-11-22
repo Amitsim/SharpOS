@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.CompilerServices;
 
 namespace System.Runtime.CompilerServices
@@ -250,7 +250,6 @@ unsafe class Program
         Sched.Create((void*)(delegate*<ulong, void>)&Keyboard.InputThread, 0);
         if (!Rings.Init()) { Efi.Print("rings init FAILED\n"); Efi.Halt(); }
         if (!Procs.Init()) { Efi.Print("procs init FAILED\n"); Efi.Halt(); }
-        Sched.Create((void*)(delegate*<ulong, void>)&Rings.Worker, 0);
         Efi.Print("scheduler: running, input thread started\n");
         Smp.Start();
 

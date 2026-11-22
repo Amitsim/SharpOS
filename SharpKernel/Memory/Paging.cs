@@ -165,6 +165,25 @@ static unsafe class Paging
         return p;
     }
 
+    static ulong mmioNext = 0x7000000000UL;     // 448 GiB: inside slot 0, above the boot identity map
+
+    // Maps [phys, phys+size) uncached at a kernel address in slot 0 (visible in every address space).
+    // Returns the virtual address corresponding to phys, or 0 on failure.
+    public static ulong MapMmioAlias(ulong phys, ulong size)
+    {
+        Mutex* m = Locks.PagingMutex();
+        Mutex.Acquire(m);
+        ulong a = phys & ~0xFFFUL;
+        ulong end = (phys + size + 0xFFF) & ~0xFFFUL;
+        ulong v = mmioNext;
+        ulong res = v + (phys & 0xFFF);
+        for (ulong o = 0; o < end - a; o += 4096)
+            if (MapLocked(Pml4, v + o, a + o, PageFlags.Mmio) != PageResult.Ok) { Mutex.Release(m); return 0; }
+        mmioNext = v + (end - a);
+        Mutex.Release(m);
+        return res;
+    }
+
     static ulong shootAddr;                          // ulong.MaxValue = flush everything
 
     // Interrupt context (vector 50): invalidate, then acknowledge.

@@ -1,4 +1,4 @@
-// ProcRef.cs - Phase 8: process handles. A ProcRef outlives its Proc: it carries the exit state, so a
+﻿// ProcRef.cs - Phase 8: process handles. A ProcRef outlives its Proc: it carries the exit state, so a
 // parent can wait on a child that has already been reaped, and a child can outlive its parent.
 // Refs: one for the Proc itself (dropped in Procs.Record), one per KProc handle (including in-flight ones).
 // Everything runs under RingMutex.
@@ -38,7 +38,7 @@ static unsafe class ProcRefs
         r->Waiter = null;
         w->WaitSlot = 0;
         Thread* t = w->Main;
-        if (t != null) Sched.Complete(&w->Done, t, false, 0);
+        if (t != null) Sched.Wake(&w->Done, t);
     }
 
     // Called from Procs.Record (takes RingMutex itself via Rings.Enter): the process is gone.
@@ -89,7 +89,7 @@ static unsafe class ProcRefs
         if (t == p) return Rings.EInval;                            // use OpExit
         if (t->Main == null || t->Main->State == ThreadState.Dead) return 0;
         Efi.Print("  [kill] proc "); Efi.PrintDec((uint)p->Id); Efi.Print(" killed proc "); Efi.PrintDec((uint)t->Id); Efi.Print("\n");
-        Sched.Complete(&t->Done, t->Main, true, 0);
+        Sched.Kill(&t->Done, t->Main);
         return 0;
     }
 

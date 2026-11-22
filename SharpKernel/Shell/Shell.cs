@@ -167,6 +167,7 @@ static unsafe class Shell
             Efi.Print("  run       run an ELF: run [-r] <path> [args]  (@name = handle, @:input = keys, -r = ambient open)\n");
             Efi.Print("  link      link <A> @:link -- <B> @:link  (two programs joined by a channel)\n");
             Efi.Print("  init      start user-space init.elf\n");
+            Efi.Print("  perf      micro-benchmarks: perf [fb|con|nvme|file <p>|run <p>|all]\n");
         }
         else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
         else if (Eq(cmd, n, "mem")) { Mem(); }
@@ -214,6 +215,7 @@ static unsafe class Shell
         else if (HandleTests.Dispatch(cmd, n)) { }
         else if (Stress.Handle(cmd, n)) { }
         else if (FatShell.Handle(cmd, n)) { }
+        else if (Perf.Handle(cmd, n)) { }
         else
         {
             Efi.Print("  unknown command (try 'help')\n");

@@ -1,6 +1,12 @@
-// Rings.cs - Phase 4: per-process SQ/CQ rings, the doorbell, the kernel worker. Phase 7: new ops.
-// maps the read-only info page. OpChanWait parks the process until a message arrives.
-// SMP (Phase 8): Doorbell queues the app before waking the worker; Drain rechecks SqTail before Complete.
+﻿// Rings.cs - per-process SQ/CQ rings and the doorbell.
+//
+// A doorbell is a syscall (see Syscall.cs). The kernel runs the queued ops ON THE CALLING THREAD, in thread
+// context, under RingMutex. There is no worker thread: nothing blocks, wakes or switches for a doorbell that
+// can be answered at once. Only an op that has to wait parks the caller (OpChanWait / OpWait), and only
+// OpSleep / OpYield / OpExit act on the caller after the batch.
+//
+// Locking: RingMutex covers every op, the process registry and handle teardown (Locks.cs). A thread that is
+// inside Doorbell is marked (Sched.BeginKernelOp) so that a kill is deferred until it holds no lock.
 unsafe struct Sqe { public uint Op, Flags; public ulong UserData, A0, A1, A2, A3, A4, A5; }   // 64 bytes
 unsafe struct Cqe { public ulong UserData; public int Result; public uint Flags; }            // 16 bytes
 
@@ -33,9 +39,9 @@ static unsafe class Rings
     const ulong MaxWrite = 4096, Chunk = 128;
     public const ulong UserLow = 1UL << 39, UserTop = 1UL << 47;
     const uint ActNone = 0, ActSleep = 1, ActExit = 2;
+    const uint FlYield = 1;
 
-    public static ulong Doorbells, Ops;
-    static uint workPending;                              // guarded by RingQueue()->Guard
+    public static ulong Doorbells, Ops;                   // both written under RingMutex
     static ulong stub;                                    // the shared doorbell frame
     static Proc* head;                                    // registry, guarded by RingMutex
 
@@ -62,7 +68,7 @@ static unsafe class Rings
         Pmm.Zero(stub, 1);
         Cpu.Put((byte*)stub, "0F05 C3");                  // syscall ; ret
         Cpu.Put((byte*)stub + 0x10, "89F8 0F05 C3");      // mov eax,edi ; syscall ; ret   -> doorbell(nr) for compiled code
-        if (!Info.Init()) return false;                   // 4b: the shared read-only info page
+        if (!Info.Init()) return false;                   // the shared read-only info page
         return true;
     }
 
@@ -79,7 +85,7 @@ static unsafe class Rings
         if (Paging.MapUser(p->Pml4, InfoVa, Info.Phys, false, false, false) != PageResult.Ok) return false; // shared, read-only
 
         p->Ring = r;
-        ((uint*)r)[4] = 1;                                // Flags.NEEDS_WAKEUP
+        ((uint*)r)[4] = 1;                                // Flags.NEEDS_WAKEUP (reserved for a future polling mode)
 
         bool took = Enter();
         p->NextReg = head; head = p;
@@ -87,7 +93,7 @@ static unsafe class Rings
         return true;
     }
 
-    // Waits for the worker to finish with p (it drains under the same mutex), then closes every handle:
+    // Takes RingMutex (so it waits for an op of p that is still running), then closes every handle:
     // channel ends (waking a parked peer), memory objects (freeing them when this was the last holder).
     // Safe to call twice.
     public static void Unregister(Proc* p)
@@ -138,7 +144,7 @@ static unsafe class Rings
         Proc* p = FindProc(id);
         int r = 0;
         if (p != null && p->Trusted == 0 && p->Main != null && p->Main->State != ThreadState.Dead)
-        { Sched.Complete(&p->Done, p->Main, true, 0); r = 1; }
+        { Sched.Kill(&p->Done, p->Main); r = 1; }
         Leave(took);
         return r;
     }
@@ -151,7 +157,7 @@ static unsafe class Rings
         for (Proc* q = head; q != null; q = q->NextReg)
         {
             if (q->Trusted != 0 || q->Main == null || q->Main->State == ThreadState.Dead) continue;
-            Sched.Complete(&q->Done, q->Main, true, 0);
+            Sched.Kill(&q->Done, q->Main);
             n++;
         }
         Leave(took);
@@ -172,82 +178,23 @@ static unsafe class Rings
         e->Op = op; e->Flags = 0; e->UserData = user; e->A0 = a0; e->A1 = a1; e->A2 = a2; e->A3 = a3;
     }
 
-    // ------------------------------------------------------------ doorbell (interrupt context)
+    // ------------------------------------------------------------ doorbell
 
-    // No Heap/Pmm/mutexes here. Returns true to force a reschedule.
-    public static bool Doorbell(InterruptFrame* f, bool wait)
+    // Runs the ops queued by the calling process. RingMutex held. Never takes a lock itself.
+    static void RunBatch(Proc* p, uint tail, uint cqHead, uint* action, ulong* sleepTicks, uint* fl)
     {
-        Thread* t = Sched.Current;
-        Proc* p = t->Proc;
-        if (p == null || p->Ring == 0) { f->Rax = 0xFFFFFFFFFFFFFFFFUL; return false; }
-
-        Doorbells++;
-        f->Rax = 0;
-        uint* h = (uint*)p->Ring;
-        if (p->SqHeadK == h[1]) return false;
-
-        if (wait) Sched.BlockCurrentIrq(&p->Done);        // queued + Blocked BEFORE the worker can run
-
-        WaitQueue* wq = Locks.RingQueue();
-        ulong fl = Lock.Acquire(&wq->Guard);
-        workPending = 1;
-        Sched.WakeAllLocked(wq);
-        Lock.Release(&wq->Guard, fl);
-
-        return wait;                                      // true: Dispatch reschedules (the worker may have finished already, then we just continue)
-    }
-
-    // ------------------------------------------------------------ worker (thread context)
-
-    public static void Worker(ulong arg)
-    {
-        WaitQueue* wq = Locks.RingQueue();
-        while (true)
-        {
-            ulong f = Lock.Acquire(&wq->Guard);
-            if (workPending == 0) { Sched.Wait(wq, f); continue; }
-            workPending = 0;
-            Lock.Release(&wq->Guard, f);
-
-            Mutex* m = Locks.RingMutex();
-            Mutex.Acquire(m);
-            for (Proc* p = head; p != null; p = p->NextReg) Drain(p);
-            Mutex.Release(m);
-        }
-    }
-
-    static void Drain(Proc* p)
-    {
-        Thread* app = p->Main;
-        if (app == null || app->State == ThreadState.Dead) return;
-        if (p->WaitSlot != 0) return;                     // parked in OpChanWait: it cannot have queued anything,
-                                                          // and Complete() below would wake it for nothing
-
-        uint* h = (uint*)p->Ring;
-        uint tail = h[1];                                 // each shared word is read ONCE
-        uint cqHead = h[2];
-
-        if (tail - p->SqHeadK > SqEntries)                // app lied about SqTail
-        {
-            Efi.Print("  [ring] proc "); Efi.PrintDec((uint)p->Id); Efi.Print(": corrupt SqTail, killed\n");
-            Sched.Complete(&p->Done, app, true, 0);
-            return;
-        }
-
-        bool full = false;
-        uint action = ActNone;
-        ulong sleepTicks = 0;
         Sqe e = default;
         Cqe c = default;
 
         while (p->SqHeadK != tail)
         {
-            if (p->CqTailK - cqHead >= CqEntries) { full = true; break; }
+            if (p->CqTailK - cqHead >= CqEntries) break;      // CQ full: the app must reap it and ring again
 
             Heap.Copy(&e, (void*)(p->Ring + SqOff + (ulong)(p->SqHeadK & (SqEntries - 1)) * 64), 64);
-            p->SqHeadK++;                                 // validate the COPY, never the shared slot
+            p->SqHeadK++;                                     // validate the COPY, never the shared slot
+            if (e.Op == OpYield) *fl |= FlYield;
 
-            int res = Execute(p, &e, &action, &sleepTicks);
+            int res = Execute(p, &e, action, sleepTicks);
             Ops++;
             if (res < 0)
             {
@@ -261,23 +208,76 @@ static unsafe class Rings
             Heap.Copy((void*)(p->Ring + CqOff + (ulong)(p->CqTailK & (CqEntries - 1)) * 16), &c, 16);
             p->CqTailK++;
 
-            if (action == ActExit || p->WaitSlot != 0) break;   // nothing after Exit or a parked OpChanWait runs
+            if (*action == ActExit || p->WaitSlot != 0) break;   // nothing after Exit or a parked wait runs
         }
-
-        h[0] = p->SqHeadK;                                // publish for the app to read
-        h[3] = p->CqTailK;
-
-        // The app queued more (and rang the bell, so workPending is set) while we drained: the next pass answers
-        // those and wakes it. Completing now would wake it before its new op ran.
-        if (p->WaitSlot == 0 && action == ActNone && !full && h[1] != p->SqHeadK) return;
-
-        if (p->WaitSlot != 0)                             // an OpChanWait found nothing to read
-        {
-            if (action == ActNone && app->State == ThreadState.Blocked) return;   // park: a send (or the peer's death) completes it
-            Channels.Unpark(p);                           // app did not block (async doorbell), or exit/sleep wins
-        }
-        Sched.Complete(&p->Done, app, action == ActExit, action == ActSleep ? sleepTicks : 0);
     }
+
+    // Thread context, IF on, on the caller's kernel stack (called from Syscall.Entry).
+    // wait: doorbell 0x101 = block while an OpChanWait / OpWait has nothing to report yet;
+    //       0x100 = never block for that (the wait is cancelled, the CQE says "parked" as before).
+    // Returns 0, or -1 if the process has no ring.
+    public static ulong Doorbell(bool wait)
+    {
+        Thread* t = Sched.Current;
+        Proc* p = t->Proc;
+        if (p == null || p->Ring == 0) return ~0UL;
+
+        uint* h = (uint*)p->Ring;
+        if (p->SqHeadK == h[1]) return 0;                     // nothing queued: no lock, ordinary syscall cost
+
+        // From here the thread may hold RingMutex, so nobody may mark it Dead (Sched.Kill defers instead).
+        if (!Sched.BeginKernelOp(t)) { while (true) Sched.Yield(); }
+
+        Mutex* m = Locks.RingMutex();
+        Mutex.Acquire(m);
+
+        uint action = ActNone, fl = 0;
+        ulong sleepTicks = 0;
+        bool selfKill = false, park = false;
+
+        if (t->KillPending != 0) selfKill = true;             // killed while we waited for the mutex
+        else
+        {
+            Doorbells++;
+            uint tail = h[1];                                 // each shared word is read ONCE
+            uint cqHead = h[2];
+
+            if (tail - p->SqHeadK > SqEntries)                // app lied about SqTail
+            {
+                Efi.Print("  [ring] proc "); Efi.PrintDec((uint)p->Id); Efi.Print(": corrupt SqTail, killed\n");
+                selfKill = true;
+            }
+            else
+            {
+                RunBatch(p, tail, cqHead, &action, &sleepTicks, &fl);
+                h[0] = p->SqHeadK;                            // publish for the app to read
+                h[3] = p->CqTailK;
+            }
+        }
+
+        if (p->WaitSlot != 0)                                 // an OpChanWait / OpWait found nothing yet
+        {
+            if (wait && action == ActNone && !selfKill && t->KillPending == 0)
+            {
+                Sched.Park(&p->Done);                         // queued + Blocked while we still own RingMutex: a wake cannot be lost
+                park = true;
+            }
+            else Channels.Unpark(p);                          // async doorbell, exit/sleep wins, or we are dying
+        }
+        Mutex.Release(m);
+
+        if (park) Sched.Yield();                              // returns once Sched.Wake / Sched.Kill made us Ready
+
+        // ---- no lock held from here on ----
+        if (action == ActExit || selfKill) Sched.Exit();      // never returns (ExitKind 1 = exited, 0 = killed)
+        if (Sched.EndKernelOp(t)) { while (true) Sched.Yield(); }   // a kill arrived meanwhile: we are Dead now
+
+        if (action == ActSleep) Sched.SleepTicks((uint)sleepTicks);
+        else if ((fl & FlYield) != 0) Sched.Yield();
+        return 0;
+    }
+
+    // ------------------------------------------------------------ ops
 
     public static string ErrName(int e)
     {
@@ -308,7 +308,7 @@ static unsafe class Rings
         if (e->Flags != 0) return EInval;
         if (e->Op == OpNop) return 0;
         if (e->Op == OpWrite) return DoWrite(p, e->A0, e->A1);
-        if (e->Op == OpYield) return 0;                   // the doorbell already yielded to the worker
+        if (e->Op == OpYield) return 0;                   // Doorbell yields once the whole batch is done
         if (e->Op == OpExit)
         {
             p->ExitCode = e->A0; p->ExitKind = 1;

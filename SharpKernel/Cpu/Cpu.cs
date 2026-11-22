@@ -1,4 +1,4 @@
-// Cpu.cs - step 7: hand-assembled stubs, GDT, IDT, PIC, PIT.
+﻿// Cpu.cs - step 7: hand-assembled stubs, GDT, IDT, PIC, PIT.
 //
 // All stubs use the MS x64 ABI (same as UEFI): args in rcx, rdx, r8; result in rax.
 // Layout of the code page:
@@ -93,7 +93,7 @@ static unsafe class Cpu
         Ltr(0x28);
         Wrmsr(0xC0000080, Rdmsr(0xC0000080) | 1 | (1UL << 11));
         Wrmsr(0xC0000081, (0x10UL << 48) | (0x08UL << 32));
-        Wrmsr(0xC0000082, (ulong)(code + 0x620));
+        Wrmsr(0xC0000082, (ulong)(code + Syscall.EntryOff));
         Wrmsr(0xC0000084, 0x44700);
         Wrmsr(0xC0000100, 0);                       // FS_BASE
     }
@@ -272,22 +272,7 @@ static unsafe class Cpu
         Put(p + 0x470, "0F20C0 C3");                       // Cr0(): mov rax, cr0
         Put(p + 0x478, "0F20E0 C3");                       // Cr4(): mov rax, cr4
 
-        // syscall entry: rcx = user rip, r11 = user rflags, rsp = USER stack, IF cleared by SFMASK.
-        // swapgs only to reach the per-CPU data, then back, because the common path swaps again for a ring-3 frame.
-        byte* e2 = Put(p + 0x620,
-            "0F01F8 " +                                   // swapgs
-            "6548892425 00000000 " +                      // mov gs:[0], rsp
-            "65488B2425 08000000 " +                      // mov rsp, gs:[8]
-            "6A1B " +                                     // push 0x1B   SS
-            "65FF3425 00000000 " +                        // push gs:[0] user RSP
-            "4153 " +                                     // push r11    RFLAGS
-            "6A23 " +                                     // push 0x23   CS
-            "51 " +                                       // push rcx    RIP
-            "6A00 " +                                     // push 0      error code
-            "6880000000 " +                               // push 0x80   vector
-            "0F01F8 " +                                   // swapgs
-            "E9");
-        *(int*)e2 = (int)(common - (e2 + 4));
+        Syscall.Emit(code);
 
         gdtPage = Pmm.AllocPage();
         idtPage = Pmm.AllocPage();
@@ -359,7 +344,7 @@ static unsafe class Cpu
         // syscall / sysret
         Wrmsr(0xC0000080, Rdmsr(0xC0000080) | 1 | (1UL << 11));   // EFER.SCE | EFER.NXE
         Wrmsr(0xC0000081, (0x10UL << 48) | (0x08UL << 32));        // STAR: sysret base 0x10 -> SS 0x1B, CS 0x23
-        Wrmsr(0xC0000082, (ulong)(code + 0x620));                  // LSTAR: entry stub
+        Wrmsr(0xC0000082, (ulong)(code + Syscall.EntryOff));                  // LSTAR: entry stub
         Wrmsr(0xC0000084, 0x44700);                                // SFMASK: clear IF, DF, TF, NT, AC on entry
 
         RemapPic();
@@ -417,8 +402,7 @@ static unsafe class Cpu
         }
 
         bool tick = false;
-        if (v == 0x80) tick = Syscall(f);
-        else if (v == 48) tick = true;
+        if (v == 48) tick = true;
         else if (Apic.Active)
         {
             if (v == 47) { pc->IrqDepth--; return (ulong)f; }
@@ -443,47 +427,6 @@ static unsafe class Cpu
         return (ulong)f;
     }
 
-    // Interrupt context: print only. Returns true to force a reschedule.
-    static bool Syscall(InterruptFrame* f)
-    {
-        if (f->Rax == 0)
-        {
-            Efi.Print("  [ring3] exit, thread "); Efi.PrintDec((uint)Sched.Current->Id); Efi.Print("\n");
-            Sched.Current->State = ThreadState.Dead;
-            return true;
-        }
-        if (f->Rax == 0x100 || f->Rax == 0x101) return Rings.Doorbell(f, f->Rax == 0x101);
-        if (f->Rax == 3)                                      // test hook: report cycles in rdx
-        {
-            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
-            Efi.Print(": "); Efi.PrintDec((uint)f->Rdx); Efi.Print(" cycles\n");
-            return false;
-        }
-        if (f->Rax == 1 || f->Rax == 2)          // ring3two: report what the process read back
-        {
-            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
-            Efi.Print(f->Rax == 1 ? " PASS, read back " : " FAIL, read back ");
-            Efi.PrintHex(f->Rdx); Efi.Print("\n");
-            return false;
-        }
-        if (f->Rax == 4)       // ring3info report
-        {
-            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
-            Efi.Print(": info page, ticks advanced "); Efi.PrintDec((uint)f->Rdx);
-            Efi.Print(", screen "); Efi.PrintDec((uint)f->Rsi); Efi.Print("x"); Efi.PrintDec((uint)f->Rdi); Efi.Print("\n");
-            return false;
-        }
-        if (f->Rax == 5)       // ring3chanbad: receiver caught the hostile index
-        {
-            Efi.Print("  [ring3] thread "); Efi.PrintDec((uint)Sched.Current->Id);
-            Efi.Print(": bad channel index caught, avail "); Efi.PrintHex(f->Rdx); Efi.Print("\n");
-            return false;
-        }
-        Efi.Print("  [ring3] syscall rax="); Efi.PrintDec((uint)f->Rax);
-        Efi.Print(" rip="); Efi.PrintHex(f->Rip);
-        Efi.Print(" cs="); Efi.PrintHex(f->Cs); Efi.Print("\n");
-        return false;
-    }
 
     static string ExcName(ulong v)
     {
@@ -536,6 +479,8 @@ static unsafe class Cpu
         Efi.Print("  cr2 "); Efi.PrintHex(Cr2()); Efi.Print("\n");
         Efi.Print("  rsp "); Efi.PrintHex(f->Rsp); Efi.Print("\n");
         Efi.Print("  rax "); Efi.PrintHex(f->Rax); Efi.Print("\n");
+        Efi.Print("  cr3 "); Efi.PrintHex(Cr3()); Efi.Print("\n");
+        Efi.Print("  kernel "); Efi.PrintHex(Paging.Pml4); Efi.Print("\n");
         Efi.Halt();
     }
 }

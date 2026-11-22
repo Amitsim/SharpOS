@@ -1,4 +1,4 @@
-// Sched.cs - preemptive round-robin scheduler, Phase 8a: SMP-correct (still one CPU). See KERNEL_CPU_RULES.md.
+﻿// Sched.cs - preemptive round-robin scheduler, SMP-correct. See KERNEL_CPU_RULES.md.
 //
 // - One shared run list under SchedLock. Each CPU has an idle thread (not in the list), reached via PerCpu.Idle.
 // - A thread is OnCpu = 1 from the moment a CPU picks it until that CPU has switched to another stack
@@ -6,6 +6,13 @@
 //   so a woken thread can't run on CPU B while CPU A is still using its stack.
 // - Blocked and Sleeping threads stay in the list and are skipped. Dead ones are freed by Reap().
 // - The boot thread (id 0) is the list head and never exits.
+//
+// Waking and killing (user threads run kernel code on their own stack, see Syscall.cs):
+//   Park(q)      the current thread queues itself on q and becomes Blocked; the caller then releases whatever
+//                lock protects the wake condition and calls Yield().
+//   Wake(q, t)   makes t Ready if it is parked on q.
+//   Kill(q, t)   t dies. If t is inside the kernel (InKernel != 0, it may hold RingMutex) it is only flagged
+//                (KillPending) and dies itself at EndKernelOp; otherwise it is marked Dead on the spot.
 
 enum ThreadState : uint { Ready, Running, Blocked, Sleeping, Dead }
 
@@ -29,6 +36,8 @@ unsafe struct Thread
     public uint CpuId;             // valid while OnCpu != 0
     public uint IsIdle;
     public uint Pad;
+    public uint InKernel;          // 1 between BeginKernelOp and EndKernelOp (under SchedLock)
+    public uint KillPending;       // a kill arrived while InKernel
 }
 
 static unsafe class Sched
@@ -407,7 +416,7 @@ static unsafe class Sched
         Yield();     // a waker on another CPU may already have made us Ready: Schedule then just keeps us running
     }
 
-    // Both Wake* need q->Guard held. Safe from interrupt context.
+    // Both Wake*Locked need q->Guard held. Safe from interrupt context.
     public static void WakeAllLocked(WaitQueue* q)
     {
         Thread* t = q->Head;
@@ -446,9 +455,9 @@ static unsafe class Sched
         return t;
     }
 
-    // Syscall/interrupt context: queue the current thread and mark it Blocked. The caller must return
-    // true so Dispatch calls Schedule.
-    public static void BlockCurrentIrq(WaitQueue* q)
+    // Thread context. Queues the current thread on q and marks it Blocked. The caller then releases the lock that
+    // protects the wake condition and calls Yield(). If a waker got there first, Yield returns at once.
+    public static void Park(WaitQueue* q)
     {
         SpinLock* sl = Locks.SchedLock();
         ulong f = Lock.Acquire(&q->Guard);
@@ -462,32 +471,79 @@ static unsafe class Sched
         Lock.Release(&q->Guard, f);
     }
 
-    // Worker, thread context. Ends a batch: wakes `app` if it waits in q, then applies at most one
-    // post-action (kill, or sleep). The app may be running on ANOTHER CPU: it only notices a kill/sleep when it
-    // next enters the scheduler, so that CPU gets a reschedule IPI.
-    public static void Complete(WaitQueue* q, Thread* app, bool kill, ulong sleepTicks)
+    // Removes t from q if it heads it; makes it Ready if it was Blocked. SchedLock and q->Guard held.
+    // Returns true if a thread became Ready.
+    static bool Unpark(WaitQueue* q, Thread* t)
     {
-        uint kickCpu = 0xFFFFFFFF;
+        if (q->Head != t) return false;
+        q->Head = t->WaitNext;
+        if (q->Head == null) q->Tail = null;
+        t->WaitNext = null;
+        if (t->State != ThreadState.Blocked) return false;
+        t->State = ThreadState.Ready;
+        return true;
+    }
+
+    // Makes t Ready if it is parked on q. Any thread context holding the lock that guards the wake condition.
+    public static void Wake(WaitQueue* q, Thread* t)
+    {
         ulong f = Lock.Acquire(&q->Guard);
         SpinLock* sl = Locks.SchedLock();
         ulong sf = Lock.Acquire(sl);
-
-        if (q->Head == app)
-        {
-            q->Head = null; q->Tail = null; app->WaitNext = null;
-            if (app->State == ThreadState.Blocked) app->State = ThreadState.Ready;
-        }
-        if (app->State != ThreadState.Dead)
-        {
-            if (kill) app->State = ThreadState.Dead;
-            else if (sleepTicks != 0) { app->WakeTick = Cpu.Ticks + sleepTicks; app->State = ThreadState.Sleeping; }
-        }
-        if (app->OnCpu != 0 && app->CpuId != Cpu.This()->Id) kickCpu = app->CpuId;
+        bool readied = Unpark(q, t);
         Lock.Release(sl, sf);
         Lock.Release(&q->Guard, f);
+        if (readied) KickIdle();
+    }
+
+    // Kills t. parkq = the queue t may be parked on (Proc.Done), so a parked thread is pulled out of it.
+    // Inside the kernel (it may hold RingMutex): only flagged, it dies itself at EndKernelOp / on its next check.
+    // Otherwise Dead at once, and the CPU running it is kicked so it leaves the thread immediately.
+    public static void Kill(WaitQueue* parkq, Thread* t)
+    {
+        uint kickCpu = 0xFFFFFFFF;
+        ulong f = Lock.Acquire(&parkq->Guard);
+        SpinLock* sl = Locks.SchedLock();
+        ulong sf = Lock.Acquire(sl);
+
+        bool readied = Unpark(parkq, t);
+        if (t->State != ThreadState.Dead)
+        {
+            if (t->InKernel != 0) t->KillPending = 1;
+            else
+            {
+                t->State = ThreadState.Dead;
+                if (t->OnCpu != 0 && t->CpuId != Cpu.This()->Id) kickCpu = t->CpuId;
+            }
+        }
+        Lock.Release(sl, sf);
+        Lock.Release(&parkq->Guard, f);
 
         if (kickCpu != 0xFFFFFFFF) KickCpu(kickCpu);
-        KickIdle();                                  // app may have become Ready
+        if (readied) KickIdle();
+    }
+
+    // The thread is about to run kernel code that may take locks. False if it was killed before it got here.
+    public static bool BeginKernelOp(Thread* t)
+    {
+        SpinLock* sl = Locks.SchedLock();
+        ulong f = Lock.Acquire(sl);
+        bool ok = t->State != ThreadState.Dead;
+        if (ok) t->InKernel = 1;
+        Lock.Release(sl, f);
+        return ok;
+    }
+
+    // Call with NO lock held. True = a kill arrived meanwhile: the thread is Dead now, the caller must Yield forever.
+    public static bool EndKernelOp(Thread* t)
+    {
+        SpinLock* sl = Locks.SchedLock();
+        ulong f = Lock.Acquire(sl);
+        t->InKernel = 0;
+        bool kill = t->KillPending != 0;
+        if (kill) t->State = ThreadState.Dead;
+        Lock.Release(sl, f);
+        return kill;
     }
 
     // ------------------------------------------------------------ diagnostics

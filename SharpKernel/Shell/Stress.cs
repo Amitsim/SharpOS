@@ -40,7 +40,7 @@ static unsafe class Stress
     // ------------------------------------------------------------ helpers
 
     // Process with code + stack and a running thread. Returns its id, 0 on failure.
-    static ulong Spawn(string prog)
+    public static ulong Spawn(string prog)
     {
         Proc* p = Procs.Create();
         if (p == null) return 0;

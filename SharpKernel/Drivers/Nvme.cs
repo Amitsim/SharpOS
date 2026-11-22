@@ -265,10 +265,11 @@ static unsafe class Nvme
 
         if (Bar == 0) return Fail(4);
         if (BarSize < 0x2000 || BarSize > 0x4000000) return Fail(5);
-        if (Paging.MapMmio(Bar, BarSize) != PageResult.Ok) return Fail(6);
+        ulong va = Paging.MapMmioAlias(Bar, BarSize);
+        if (va == 0) return Fail(6);
 
         // ---- capabilities ----
-        regs = (byte*)Bar;
+        regs = (byte*)va;                                    // alias in PML4 slot 0: valid under every CR3
         uint capLo = Rd(0), capHi = Rd(4);
         if (capLo == 0xFFFFFFFF && capHi == 0xFFFFFFFF) return Fail(7);
 

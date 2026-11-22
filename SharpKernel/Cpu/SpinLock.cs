@@ -30,23 +30,36 @@ unsafe struct WaitQueue
     public Thread* Tail;
 }
 
-// Sleeping lock for data shared between threads only. Not recursive. Release hands the
-// mutex directly to the longest waiter. No-op before the scheduler runs and in interrupt context.
+// Sleeping lock for data shared between threads only. Not recursive. No-op before the scheduler runs and in
+// interrupt context.
+//
+// Acquire spins for a short while first (critical sections are short and the owner is usually running on
+// another CPU), then sleeps. Release does NOT hand the mutex to the longest waiter: it frees it and wakes one
+// waiter, which competes again. Handing it over made every contended acquire cost a context switch
+// (a lock convoy); now a running thread can take it immediately.
 unsafe struct Mutex
 {
     public WaitQueue Q;
     public Thread* Owner;
+
+    const int SpinIters = 400;
 
     public static void Acquire(Mutex* m)
     {
         if (!Sched.Ready || Cpu.IrqDepth != 0) return;
         Thread* me = Sched.Current;
 
-        ulong f = Lock.Acquire(&m->Q.Guard);
-        if (m->Owner == null) { m->Owner = me; Lock.Release(&m->Q.Guard, f); return; }
-        if (m->Owner == me) { Lock.Release(&m->Q.Guard, f); Sched.Panic("mutex: recursive acquire"); }
+        while (true)
+        {
+            if (Cpu.Count > 1)
+                for (int i = 0; i < SpinIters && m->Owner != null; i++) Cpu.Pause();
 
-        Sched.Wait(&m->Q, f);               // returns once Release() made us the owner
+            ulong f = Lock.Acquire(&m->Q.Guard);
+            if (m->Owner == null) { m->Owner = me; Lock.Release(&m->Q.Guard, f); return; }
+            if (m->Owner == me) { Lock.Release(&m->Q.Guard, f); Sched.Panic("mutex: recursive acquire"); }
+
+            Sched.Wait(&m->Q, f);           // returns after Release woke us (or spuriously): look again
+        }
     }
 
     public static void Release(Mutex* m)
@@ -55,7 +68,10 @@ unsafe struct Mutex
 
         ulong f = Lock.Acquire(&m->Q.Guard);
         if (m->Owner == Sched.Current)      // stray releases are ignored
-            m->Owner = Sched.WakeOneLocked(&m->Q);      // next waiter, or null
+        {
+            m->Owner = null;
+            Sched.WakeOneLocked(&m->Q);     // one waiter, or nobody
+        }
         Lock.Release(&m->Q.Guard, f);
     }
 }

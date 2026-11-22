@@ -1,4 +1,4 @@
-// Channels.cs - Phase 7: kernel-mediated channels. Small typed messages, optionally carrying ONE handle.
+﻿// Channels.cs - Phase 7: kernel-mediated channels. Small typed messages, optionally carrying ONE handle.
 //
 // Why not shared pages any more (Phase 4c): the kernel could not see inside them, so a handle could not
 // travel with the data, a hostile peer could write garbage indices, and a kernel-side producer (the
@@ -127,7 +127,7 @@ static unsafe class Channels
         if (side == 0) c->Waiter0 = null; else c->Waiter1 = null;
         w->WaitSlot = 0;
         Thread* t = w->Main;
-        if (t != null) Sched.Complete(&w->Done, t, false, 0);
+        if (t != null) Sched.Wake(&w->Done, t);
     }
 
     // RingMutex held. p parked but is not going to stay parked (async doorbell, exit, sleep).

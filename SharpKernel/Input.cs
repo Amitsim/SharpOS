@@ -1,4 +1,4 @@
-// Input.cs - Phase 7: keyboard input as events on a channel, instead of a byte stream.
+﻿// Input.cs - Phase 7: keyboard input as events on a channel, instead of a byte stream.
 
 static unsafe class Input
 {
@@ -96,7 +96,7 @@ static unsafe class Input
         if (p == null || p->Main == null || p->Main->State == ThreadState.Dead) return true;
         if (p->Trusted != 0) return false;                  // init sees ctrl-c as an ordinary key
         Efi.Print("  [input] ctrl-c: killing process "); Efi.PrintDec((uint)p->Id); Efi.Print("\n");
-        Sched.Complete(&p->Done, p->Main, true, 0);
+        Sched.Kill(&p->Done, p->Main);
         return true;
     }
 }
