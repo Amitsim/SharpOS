@@ -192,7 +192,7 @@ static unsafe class Elf
         Handle fh = default;
         int r = Files.OpenPath(c, plen, &fh);
         if (r != 0) { OpenErr = r; return Fail(null, 1); }
-        if (fh.Kind != Files.KFile) return Fail(null, 2);
+        if (!fh.Is(HandleKind.File)) return Fail(null, 2);
 
         // ---- startup handles: files and directories are opened now (plain data, nothing to undo);
         //      channels are made later, once the process exists ----
@@ -215,7 +215,7 @@ static unsafe class Elf
                 if (StrIs(s, ":input") && inputSlot < 0) { kind[hk] = 1; inputSlot = (int)hk; }
                 else if (StrIs(s, ":link") && linkSlot < 0)
                 {
-                    if (PendingLink.Kind == 0) return Fail(null, 19);
+                    if (PendingLink.Is(HandleKind.None)) return Fail(null, 19);
                     kind[hk] = 2; linkSlot = (int)hk;
                 }
                 else return Fail(null, 18);
@@ -349,7 +349,7 @@ static unsafe class Elf
         {
             if (kind[k] == 0) proc->Handles[k] = ih[k];
             else if (kind[k] == 2) { proc->Handles[k] = PendingLink; PendingLink = default; }   // the process owns it now
-            else if (kind[k] == 3) Handles.Transfer(parent->Handles + pslot[k], proc->Handles + k, pmask[k]);
+            else if (kind[k] == 3) Handles.Transfer(parent->Handles + pslot[k], proc->Handles + k, (Right)pmask[k]);
         }
 
         for (uint i = 0; i < phnum; i++)
@@ -564,6 +564,6 @@ static unsafe class Elf
     {
         Handle tmp = PendingLink;
         PendingLink = default;
-        if (tmp.Kind != 0) Handles.Drop(&tmp);
+        if (!tmp.Is(HandleKind.None)) Handles.Drop(&tmp);
     }
 }

@@ -23,7 +23,7 @@ static unsafe class InitLauncher
             if (e == null || !Gpt.IsUsed(e)) continue;
             if (!Fat.Mount(part)) continue;
             Handle h = default;
-            if (Files.OpenPath(path, Prog.Length, &h) == 0 && h.Kind == Files.KFile) return true;
+            if (Files.OpenPath(path, Prog.Length, &h) == 0 && h.Is(HandleKind.File)) return true;
         }
         return false;
     }

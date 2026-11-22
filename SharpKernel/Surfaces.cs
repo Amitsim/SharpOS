@@ -45,8 +45,8 @@ static unsafe class Surfaces
         Handle* hd = p->Handles + slot;
         hd->Obj = o;
         hd->Va = va;
-        hd->Rights = Handles.RRead | Handles.RWrite | Handles.RTransfer;
-        hd->Kind = Handles.KMem;                                    // last
+        hd->Rights = Right.Read | Right.Write | Right.Transfer;
+        hd->Kind = HandleKind.Mem;                                    // last
         return slot;
     }
 
@@ -55,7 +55,7 @@ static unsafe class Surfaces
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KMem || ((MemObj*)h->Obj)->W == 0) return Rings.EType;
+        if (!h->Is(HandleKind.Mem) || ((MemObj*)h->Obj)->W == 0) return Rings.EType;
         Handles.Release(p, h, true);
         return 0;
     }
@@ -65,10 +65,10 @@ static unsafe class Surfaces
     {
         Handle* hd = Handles.Get(p, e->A0);
         if (hd == null) return Rings.EBadObj;
-        if (hd->Kind != Handles.KMem) return Rings.EType;
+        if (!hd->Is(HandleKind.Mem)) return Rings.EType;
         MemObj* s = (MemObj*)hd->Obj;
         if (s->W == 0 || s->Contig == 0) return Rings.EType;       // not a surface
-        if ((hd->Rights & Handles.RRead) == 0) return Rings.ENoCap;
+        if (!hd->Has(Right.Read)) return Rings.ENoCap;
 
         ulong sx = (uint)e->A1, sy = e->A1 >> 32;
         ulong w = (uint)e->A2, h = e->A2 >> 32;

@@ -122,8 +122,8 @@ static unsafe class MemObjs
         Handle* h = p->Handles + slot;
         h->Obj = o;
         h->Va = 0;
-        h->Rights = Handles.RRead | Handles.RWrite | Handles.RTransfer;
-        h->Kind = Handles.KMem;                                     // last
+        h->Rights = Right.Read | Right.Write | Right.Transfer;
+        h->Kind = HandleKind.Mem;                                     // last
         return slot;
     }
 
@@ -131,12 +131,12 @@ static unsafe class MemObjs
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KMem) return Rings.EType;
+        if (!h->Is(HandleKind.Mem)) return Rings.EType;
         if (flags > 1) return Rings.EInval;
 
         MemObj* o = (MemObj*)h->Obj;
         bool write = flags == 1;
-        if ((h->Rights & Handles.RRead) == 0 || (write && (h->Rights & Handles.RWrite) == 0)) return Rings.ENoCap;
+        if (!h->Has(write ? (Right.Read | Right.Write) : Right.Read)) return Rings.ENoCap;
         if (h->Va != 0) return Rings.EBusy;                         // one mapping per handle
 
         ulong len = (ulong)o->Pages * 4096;
@@ -155,7 +155,7 @@ static unsafe class MemObjs
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KMem) return Rings.EType;
+        if (!h->Is(HandleKind.Mem)) return Rings.EType;
         if (h->Va == 0) return Rings.EInval;
 
         MemObj* o = (MemObj*)h->Obj;

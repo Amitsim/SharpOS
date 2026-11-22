@@ -33,8 +33,6 @@
 static unsafe class Files
 {
     public const uint Max = Handles.Max;                     // handles per process
-    public const uint KNone = Handles.KNone, KFile = Handles.KFile, KDir = Handles.KDir;
-    public const uint RRead = Handles.RRead, RLookup = Handles.RLookup, RWrite = Handles.RWrite, RTransfer = Handles.RTransfer;
     public const uint MaxRead = 65536;                       // per op: bounds the time RingMutex is held
     public const uint MaxWrite = 16384;                      // per op: bounds the time RingMutex is held
     public const uint Chunk = 4096;
@@ -45,10 +43,10 @@ static unsafe class Files
 
     // Fills *h from a looked-up entry. `allowed` is the rights of whatever authorised the open;
     // the new handle gets the subset that makes sense for its kind. Kind is set last.
-    static void Fill(Handle* h, FatEnt* ent, uint gen, uint allowed)
+    static void Fill(Handle* h, FatEnt* ent, uint gen, Right allowed)
     {
         bool isDir = (ent->Attr & 0x10) != 0;
-        h->Rights = allowed & (isDir ? (RRead | RLookup | RWrite | RTransfer) : (RRead | RWrite | RTransfer));
+        h->Rights = allowed & (isDir ? (Right.Read | Right.Lookup | Right.Write | Right.Transfer) : (Right.Read | Right.Write | Right.Transfer));
         h->Gen = gen;
         h->Side = ent->DirClu;
         h->Pad = (ent->DirIdx & 0xFFFF) | ((Fat.Epoch & 0xFFFF) << 16);
@@ -57,7 +55,7 @@ static unsafe class Files
         h->CurIdx = 0;
         h->Size = ent->Size;
         h->Pos = 0;
-        h->Kind = isDir ? KDir : KFile;
+        h->Kind = isDir ? HandleKind.Dir : HandleKind.File;
     }
 
     // Trusted kernel path (shell, ELF loader): resolves from the volume root, full rights.
@@ -68,13 +66,13 @@ static unsafe class Files
         uint gen = 0;
         int r = Fat.Open(path, len, &ent, &gen);
         if (r != 0) return r;
-        Fill(h, &ent, gen, RRead | RLookup | RTransfer);
+        Fill(h, &ent, gen, Right.Read | Right.Lookup | Right.Transfer);
         return 0;
     }
 
     // Confined path: relative to the directory (dirGen, dirStart), no "." or "..". The directory's
     // values are passed by value so the caller may write *h into the same table.
-    public static int OpenPathAt(uint dirGen, uint dirStart, uint dirRights, char* path, int len, Handle* h)
+    public static int OpenPathAt(uint dirGen, uint dirStart, Right dirRights, char* path, int len, Handle* h)
     {
         FatEnt ent = default;
         uint gen = 0;
@@ -148,7 +146,7 @@ static unsafe class Files
 
     // Shared by OpOpen and OpOpenAt. `at` selects the confined path, with the directory's values
     // already read out of the table (the new handle goes into a different, free slot).
-    static int OpenCommon(Proc* p, bool at, uint dGen, uint dStart, uint dRights, ulong va, ulong len, ulong flags)
+    static int OpenCommon(Proc* p, bool at, uint dGen, uint dStart, Right dRights, ulong va, ulong len, ulong flags)
     {
         if (p->Handles == null) return Rings.EInval;
         if (flags > 1 || (!at && flags != 0)) return Rings.EInval;
@@ -164,7 +162,7 @@ static unsafe class Files
         for (ulong i = 0; i < len; i++)
             path[i] = (tmp[i] >= 32 && tmp[i] < 127) ? (char)tmp[i] : '?';
 
-        uint rights = (flags & 1) != 0 ? (dRights & ~RWrite) : dRights;
+        Right rights = (flags & 1) != 0 ? (dRights & ~Right.Write) : dRights;
         int r = at ? OpenPathAt(dGen, dStart, rights, path, (int)len, p->Handles + slot)
                    : OpenPath(path, (int)len, p->Handles + slot);
         if (r != 0) return r;
@@ -183,8 +181,8 @@ static unsafe class Files
     {
         Handle* d = Handles.Get(p, dirSlot);
         if (d == null) return Rings.EBadObj;
-        if (d->Kind != KDir) return Rings.EType;
-        if ((d->Rights & RLookup) == 0) return Rings.ENoCap;
+        if (!d->Is(HandleKind.Dir)) return Rings.EType;
+        if (!d->Has(Right.Lookup)) return Rings.ENoCap;
         if (!Fresh(d)) return Rings.EBadObj;
         return OpenCommon(p, true, d->Gen, d->Start, d->Rights, va, len, flags);
     }
@@ -193,8 +191,8 @@ static unsafe class Files
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != KFile) return Rings.EType;
-        if ((h->Rights & RRead) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.File)) return Rings.EType;
+        if (!h->Has(Right.Read)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
 
         if (n > MaxRead) n = MaxRead;                        // short reads are normal
@@ -228,7 +226,7 @@ static unsafe class Files
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != KFile) return Rings.EType;
+        if (!h->Is(HandleKind.File)) return Rings.EType;
         if (!Fresh(h)) return Rings.EBadObj;
         return SeekTo(h, off, whence);
     }
@@ -237,8 +235,8 @@ static unsafe class Files
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != KDir) return Rings.EType;
-        if ((h->Rights & RRead) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.Dir)) return Rings.EType;
+        if (!h->Has(Right.Read)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
         if (!UserWritable(p->Pml4, va, DirRec)) return Rings.EFault;
 
@@ -257,11 +255,11 @@ static unsafe class Files
         uint gen = 0;
         int r = Fat.Open(path, len, &ent, &gen);
         if (r != 0) return r;
-        Fill(h, &ent, gen, RRead | RLookup | RTransfer | (rw ? RWrite : 0u));
+        Fill(h, &ent, gen, Right.Read | Right.Lookup | Right.Transfer | (rw ? Right.Write : Right.None));
         return 0;
     }
 
-    public static void FillKernel(Handle* h, FatEnt* ent, uint gen) => Fill(h, ent, gen, RRead | RLookup | RWrite | RTransfer);
+    public static void FillKernel(Handle* h, FatEnt* ent, uint gen) => Fill(h, ent, gen, Right.Read | Right.Lookup | Right.Write | Right.Transfer);
 
     static bool Fresh(Handle* h)
     {
@@ -269,8 +267,8 @@ static unsafe class Files
         if ((h->Pad >> 16) == ep) return true;
 
         uint size = 0, start = 0;
-        if (!Fat.Revalidate(h->Gen, h->Side, h->Pad & 0xFFFF, h->Start, h->Kind == KDir, &size, &start)) return false;
-        if (h->Kind == KFile)
+        if (!Fat.Revalidate(h->Gen, h->Side, h->Pad & 0xFFFF, h->Start, h->Is(HandleKind.Dir), &size, &start)) return false;
+        if (h->Is(HandleKind.File))
         {
             h->Start = start; h->Size = size;
             h->Cur = start; h->CurIdx = 0;
@@ -291,7 +289,9 @@ static unsafe class Files
     public static int TruncateKernel(Handle* h, uint size)
     {
         int r = Fat.TruncateAt(h->Gen, h->Side, h->Pad & 0xFFFF, size, &h->Start, &h->Size, &h->Cur, &h->CurIdx);
-        if (r == 0 && h->Pos > h->Size) h->Pos = h->Size;
+        if (r == 0 && h->Pos > h->Size) 
+            h->Pos = h->Size;
+
         return r;
     }
 
@@ -299,11 +299,15 @@ static unsafe class Files
     {
         if (len == 0) return Rings.EInval;
         if (len > MaxPath) return Rings.E2Big;
-        if (!Rings.UserRange(p->Pml4, va, len)) return Rings.EFault;
+        if (!Rings.UserRange(p->Pml4, va, len)) 
+            return Rings.EFault;
         byte* tmp = stackalloc byte[256];
-        if (!Rings.CopyIn(p->Pml4, va, tmp, len)) return Rings.EFault;
+        if (!Rings.CopyIn(p->Pml4, va, tmp, len))
+            return Rings.EFault;
+
         for (ulong i = 0; i < len; i++)
             path[i] = (tmp[i] >= 32 && tmp[i] < 127) ? (char)tmp[i] : '?';
+
         return 0;
     }
 
@@ -312,8 +316,8 @@ static unsafe class Files
         if (p->Handles == null) return Rings.EInval;
         Handle* d = Handles.Get(p, dirSlot);
         if (d == null) return Rings.EBadObj;
-        if (d->Kind != KDir) return Rings.EType;
-        if ((d->Rights & (RLookup | RWrite)) != (RLookup | RWrite)) return Rings.ENoCap;
+        if (!d->Is(HandleKind.Dir)) return Rings.EType;
+        if (!d->Has(Right.Lookup | Right.Write)) return Rings.ENoCap;
         if (flags > 1) return Rings.EInval;
         if (!Fresh(d)) return Rings.EBadObj;
         int slot = Handles.Alloc(p);
@@ -335,8 +339,8 @@ static unsafe class Files
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != KFile) return Rings.EType;
-        if ((h->Rights & RWrite) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.File)) return Rings.EType;
+        if (!h->Has(Right.Write)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
         if (n > MaxWrite) n = MaxWrite;
         if (n == 0) return 0;
@@ -363,8 +367,8 @@ static unsafe class Files
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != KFile) return Rings.EType;
-        if ((h->Rights & RWrite) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.File)) return Rings.EType;
+        if (!h->Has(Right.Write)) return Rings.ENoCap;
         if (!Fresh(h)) return Rings.EBadObj;
         if (size > 0xFFFFFFFFUL) return Rings.ERange;
         int r = TruncateKernel(h, (uint)size);
@@ -376,8 +380,8 @@ static unsafe class Files
     {
         Handle* d = Handles.Get(p, dirSlot);
         if (d == null) return Rings.EBadObj;
-        if (d->Kind != KDir) return Rings.EType;
-        if ((d->Rights & (RLookup | RWrite)) != (RLookup | RWrite)) return Rings.ENoCap;
+        if (!d->Is(HandleKind.Dir)) return Rings.EType;
+        if (!d->Has(Right.Lookup | Right.Write)) return Rings.ENoCap;
         if (flags > 1) return Rings.EInval;
         if (!Fresh(d)) return Rings.EBadObj;
 

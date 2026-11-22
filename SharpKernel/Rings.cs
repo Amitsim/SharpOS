@@ -128,7 +128,7 @@ static unsafe class Rings
             for (uint i = 0; i < Handles.Max; i++)
             {
                 Handle* h = q->Handles + i;
-                if (h->Kind == Handles.KChan && h->Obj == (void*)c) return q;
+                if (h->Is(HandleKind.Chan) && h->Obj == (void*)c) return q;
             }
         }
         return null;

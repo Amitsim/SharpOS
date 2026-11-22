@@ -51,7 +51,7 @@ static unsafe class Input
         if (slot < 0) return Rings.EBusy;
         Channel* c = Channels.CreateKernel(p->Handles + slot);
         if (c == null) return Rings.ENoMem;
-        p->Handles[slot].Rights |= Handles.RTransfer;      // init can hand it to a child
+        p->Handles[slot].Rights |= Right.Transfer;      // init can hand it to a child
         SetFocus(c);
         return slot;
     }
@@ -64,7 +64,7 @@ static unsafe class Input
         Mutex* m = Locks.InputMutex();
         Mutex.Acquire(m);
         Channel* c = Focus;
-        if (c != null && c->Open1 == 0)                     // the holder died: give the keyboard back
+        if (c != null && c->S1.Open == 0)                     // the holder died: give the keyboard back
         {
             Focus = null; Active = 0;
             Channels.CloseEnd(null, c, 0);

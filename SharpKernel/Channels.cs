@@ -8,11 +8,11 @@
 //   - the kernel itself can be one end (input events).
 // Bulk data does not go through here: send a memory object handle, the receiver maps it (zero copy).
 //
-// A channel has two sides. Queue 0 carries messages sent by side 0 (read by side 1), queue 1 the reverse.
+// A channel has two sides. S0.Out carries messages sent by side 0 (read by side 1), S1.Out the reverse.
 // 16 messages per queue. A message is 112 bytes in the kernel:
 //   +0 Type u32, +4 Len u32 (<= 48), +8 Handle (56 bytes, Kind 0 = none), +64 Data[48]
 //
-// Ops (all under RingMutex, run by the ring worker):
+// Ops (run on the calling thread under c->Mu):
 //   OpChanCreate  (no args)                                  -> slot0 | slot1 << 16   both ends in your table
 //   OpChanSend    A0 = slot, A1 = payload va, A2 = len, A3 = type, A4 = handle slot (>= 16: none),
 //                 A5 = rights mask for the transferred handle (0 = keep all)         -> 0
@@ -27,46 +27,74 @@
 // A channel is freed when both sides have no handle left. Closing a side wakes a peer parked in OpChanWait.
 // Known limit: two channels that each hold the other's end in an undelivered message are never freed.
 
+
+// Generic fixed-capacity power-of-two ring buffer (circular queue).
+unsafe struct Ring<T> where T : unmanaged
+{
+    public T* Base;
+    public uint Head, Tail, Mask;    // Mask = cap - 1 (cap must be a power of 2)
+
+    public void Init(T* buf, uint cap) { Base = buf; Head = 0; Tail = 0; Mask = cap - 1; }
+    public bool IsEmpty => Head == Tail;
+    public bool IsFull => (Tail - Head) > Mask;
+    public uint Count => Tail - Head;
+    public T* PeekHead() => Base + (Head & Mask);
+    public T* PeekTail() => Base + (Tail & Mask);
+    public void Push() => Tail++;
+    public void Pop() => Head++;
+}
+
+unsafe struct ChannelMsg
+{
+    public uint Type;            // +0
+    public uint Len;             // +4
+    public Handle Handle;        // +8  (56 bytes)
+    public fixed byte Data[48];  // +64 (112 bytes total)
+}
+
+unsafe struct ChanSide
+{
+    public uint Open;
+    public Proc* Waiter;               // process parked in OpChanWait receiving on THIS side
+    public Ring<ChannelMsg> Out;       // outgoing queue: messages sent by THIS side
+}
+
 unsafe struct Channel
 {
-    public Mutex Mu;                           // guards everything below
-    public uint Open0, Open1;                  // handles referencing each side (the kernel's end counts as one)
-    public uint Head0, Tail0, Head1, Tail1;    // queue 0 = sent by side 0, queue 1 = sent by side 1
-    public Proc* Waiter0;                      // process parked in OpChanWait receiving on side 0
-    public Proc* Waiter1;                      // ... on side 1
-    public byte* Q0;
-    public byte* Q1;
+    public Mutex Mu;                   // guards everything below
+    public ChanSide S0, S1;
 }
 
 static unsafe class Channels
 {
     const uint Slots = 16;
-    const uint MsgSize = 112, HOff = 8, DataOff = 64, MaxPayload = 48;
-    const uint RChan = Handles.RSend | Handles.RRecv | Handles.RTransfer;
+    const uint MaxPayload = 48;
+    const Right RChan = Right.Send | Right.Recv | Right.Transfer;
 
-    static byte* Msg(Channel* c, uint q, uint idx) => (q == 0 ? c->Q0 : c->Q1) + (ulong)(idx & (Slots - 1)) * MsgSize;
+    static ChanSide* Side(Channel* c, uint side) => side == 0 ? &c->S0 : &c->S1;
 
     // ------------------------------------------------------------ creation
 
     // Both sides open once (the caller installs one handle per side).
     static Channel* New()
     {
-        ulong sz = (ulong)sizeof(Channel) + 2UL * Slots * MsgSize;
+        ulong sz = (ulong)sizeof(Channel) + 2UL * Slots * (ulong)sizeof(ChannelMsg);
         Channel* c = (Channel*)Heap.AllocZero(sz);
         if (c == null) return null;
-        c->Q0 = (byte*)(c + 1);
-        c->Q1 = c->Q0 + (ulong)Slots * MsgSize;
-        c->Open0 = 1;
-        c->Open1 = 1;
+        ChannelMsg* q0 = (ChannelMsg*)(c + 1);
+        c->S0.Out.Init(q0, Slots);
+        c->S1.Out.Init(q0 + Slots, Slots);
+        c->S0.Open = 1;
+        c->S1.Open = 1;
         return c;
     }
 
-    static void Fill(Handle* h, Channel* c, uint side, uint rights)
+    static void Fill(Handle* h, Channel* c, uint side, Right rights)
     {
         h->Obj = c;
         h->Side = side;
         h->Rights = rights;
-        h->Kind = Handles.KChan;                                    // last
+        h->Kind = HandleKind.Chan;                                    // last
     }
 
     // Shell (`link`): a connected pair of handles that are not in any table yet. Thread context.
@@ -85,11 +113,11 @@ static unsafe class Channels
     {
         Channel* c = New();
         if (c == null) return null;
-        Fill(h, c, 1, Handles.RRecv);
+        Fill(h, c, 1, Right.Recv);
         return c;
     }
 
-    // Thread context (takes RingMutex): the kernel lets go of side 0.
+    // Thread context: the kernel lets go of side 0.
     public static void CloseKernelEnd(Channel* c) => CloseEnd(null, c, 0);
 
     // OpChanCreate
@@ -99,9 +127,15 @@ static unsafe class Channels
         int s0 = -1, s1 = -1;
         for (uint i = 0; i < Handles.Max; i++)
         {
-            if (p->Handles[i].Kind != Handles.KNone) continue;
-            if (s0 < 0) s0 = (int)i;
-            else { s1 = (int)i; break; }
+            if (!p->Handles[i].Is(HandleKind.None)) 
+                continue;
+
+            if (s0 < 0) 
+                s0 = (int)i;
+            else { 
+                s1 = (int)i;
+                break; 
+            }
         }
         if (s1 < 0) return Rings.EBusy;
 
@@ -114,18 +148,18 @@ static unsafe class Channels
 
     // ------------------------------------------------------------ teardown / waking
 
-        // c->Mu held. Wakes the process parked on `side`, if any.
-    static void WakeWaiter(Channel* c, uint side)
+    // c->Mu held. Wakes the process parked on `s`, if any.
+    static void WakeWaiter(ChanSide* s)
     {
-        Proc* w = side == 0 ? c->Waiter0 : c->Waiter1;
+        Proc* w = s->Waiter;
         if (w == null) return;
-        if (side == 0) c->Waiter0 = null; else c->Waiter1 = null;
+        s->Waiter = null;
         Thread* t = w->Main;
         if (t != null) Sched.WakeClear(&w->Done, t, &w->WaitSlot);
         else w->WaitSlot = 0;
     }
 
-        // p will not stay parked (async doorbell, killed, exit). Owner thread or teardown. Takes the object's lock.
+    // p will not stay parked (async doorbell, killed, exit). Owner thread or teardown. Takes the object's lock.
     public static void Unpark(Proc* p)
     {
         uint ws = p->WaitSlot;
@@ -133,27 +167,29 @@ static unsafe class Channels
         Handle* h = Handles.Get(p, (ulong)ws - 1);
         if (h != null)
         {
-            if (h->Kind == Handles.KProc) ProcRefs.CancelWait(p, (ProcRef*)h->Obj);
-            else if (h->Kind == Handles.KChan)
+            if (h->Is(HandleKind.Proc)) ProcRefs.CancelWait(p, (ProcRef*)h->Obj);
+            else if (h->Is(HandleKind.Chan))
             {
                 Channel* c = (Channel*)h->Obj;
                 Mutex.Acquire(&c->Mu);
-                if (h->Side == 0) { if (c->Waiter0 == p) c->Waiter0 = null; }
-                else { if (c->Waiter1 == p) c->Waiter1 = null; }
+                ChanSide* s = Side(c, h->Side);
+                if (s->Waiter == p) s->Waiter = null;
                 Mutex.Release(&c->Mu);
             }
         }
         p->WaitSlot = 0;
     }
 
-        // One handle on `side` is gone. Takes c->Mu itself: the caller must NOT hold it.
+    // One handle on `side` is gone. Takes c->Mu itself: the caller must NOT hold it.
     public static void CloseEnd(Proc* p, Channel* c, uint side)
     {
         Mutex.Acquire(&c->Mu);
-        if (side == 0) { if (c->Open0 != 0) c->Open0--; if (p != null && c->Waiter0 == p) c->Waiter0 = null; }
-        else           { if (c->Open1 != 0) c->Open1--; if (p != null && c->Waiter1 == p) c->Waiter1 = null; }
-        WakeWaiter(c, 1 - side);
-        bool dead = c->Open0 == 0 && c->Open1 == 0;
+        ChanSide* me = Side(c, side);
+        ChanSide* peer = Side(c, 1 - side);
+        if (me->Open != 0) me->Open--;
+        if (p != null && me->Waiter == p) me->Waiter = null;
+        WakeWaiter(peer);
+        bool dead = me->Open == 0 && peer->Open == 0;
         Mutex.Release(&c->Mu);
         if (dead) Free(c);                 // nobody can reference it any more; in-flight handles close other channels, lock-free of this one
     }
@@ -163,12 +199,13 @@ static unsafe class Channels
     {
         for (uint q = 0; q < 2; q++)
         {
-            uint head = q == 0 ? c->Head0 : c->Head1;
-            uint tail = q == 0 ? c->Tail0 : c->Tail1;
-            for (uint i = head; i != tail; i++)
+            Ring<ChannelMsg>* r = &Side(c, q)->Out;
+            while (!r->IsEmpty)
             {
-                Handle* mh = (Handle*)(Msg(c, q, i) + HOff);
-                if (mh->Kind != Handles.KNone) Handles.Release(null, mh, false);
+                ChannelMsg* m = r->PeekHead();
+                if (!m->Handle.Is(HandleKind.None))
+                    Handles.Release(null, &m->Handle, false);
+                r->Pop();
             }
         }
         Heap.Free(c);
@@ -180,8 +217,8 @@ static unsafe class Channels
     {
         Handle* h = Handles.Get(p, e->A0);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KChan) return Rings.EType;
-        if ((h->Rights & Handles.RSend) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.Chan)) return Rings.EType;
+        if (!h->Has(Right.Send)) return Rings.ENoCap;
 
         Channel* c = (Channel*)h->Obj;
         ulong len = e->A2;
@@ -193,9 +230,9 @@ static unsafe class Channels
         {
             tx = Handles.Get(p, e->A4);
             if (tx == null) return Rings.EBadObj;
-            if ((tx->Rights & Handles.RTransfer) == 0) return Rings.ENoCap;
-            if (tx->Kind == Handles.KChan && tx->Obj == (void*)c) return Rings.EInval;
-            if (tx->Kind == Handles.KChan && p->WaitSlot == e->A4 + 1) return Rings.EBusy;
+            if (!tx->Has(Right.Transfer)) return Rings.ENoCap;
+            if (tx->Is(HandleKind.Chan) && tx->Obj == (void*)c) return Rings.EInval;
+            if (tx->Is(HandleKind.Chan) && p->WaitSlot == e->A4 + 1) return Rings.EBusy;
         }
 
         Mutex.Acquire(&c->Mu);
@@ -206,43 +243,42 @@ static unsafe class Channels
 
     static int SendLocked(Proc* p, Sqe* e, Channel* c, uint side, ulong len, Handle* tx)
     {
-        uint peerOpen = side == 0 ? c->Open1 : c->Open0;
-        if (peerOpen == 0) return Rings.EClosed;
-        uint head = side == 0 ? c->Head0 : c->Head1;
-        uint tail = side == 0 ? c->Tail0 : c->Tail1;
-        if (tail - head >= Slots) return Rings.EFull;
+        ChanSide* me = Side(c, side);
+        ChanSide* peer = Side(c, 1 - side);
+        if (peer->Open == 0) return Rings.EClosed;
+        if (me->Out.IsFull) return Rings.EFull;
 
-        byte* m = Msg(c, side, tail);
-        Heap.Fill(m, 0, MsgSize);
-        if (len != 0 && !Rings.CopyIn(p->Pml4, e->A1, m + DataOff, len)) return Rings.EFault;
-        *(uint*)m = (uint)e->A3;
-        *(uint*)(m + 4) = (uint)len;
+        ChannelMsg* m = me->Out.PeekTail();
+        Heap.Fill(m, 0, (ulong)sizeof(ChannelMsg));
+        if (len != 0 && !Rings.CopyIn(p->Pml4, e->A1, m->Data, len)) return Rings.EFault;
+        m->Type = (uint)e->A3;
+        m->Len = (uint)len;
 
         if (tx != null)
         {
-            uint mask = e->A5 == 0 ? 0xFFFFFFFFu : (uint)e->A5;
-            Handles.Transfer(tx, (Handle*)(m + HOff), mask);
+            Right mask = e->A5 == 0 ? Right.All : (Right)e->A5;
+            Handles.Transfer(tx, &m->Handle, mask);
         }
-        if (side == 0) c->Tail0++; else c->Tail1++;
-        WakeWaiter(c, 1 - side);
+        me->Out.Push();
+        WakeWaiter(peer);
         return 0;
     }
 
-        // The kernel is side 0 of an input channel. Takes c->Mu itself.
+    // The kernel is side 0 of an input channel. Takes c->Mu itself.
     public static bool KernelSend(Channel* c, uint type, uint* words, uint nwords)
     {
         if (nwords > 12) return false;
         Mutex.Acquire(&c->Mu);
         bool ok = false;
-        if (c->Open1 != 0 && c->Tail0 - c->Head0 < Slots)
+        if (c->S1.Open != 0 && !c->S0.Out.IsFull)
         {
-            byte* m = Msg(c, 0, c->Tail0);
-            Heap.Fill(m, 0, MsgSize);
-            *(uint*)m = type;
-            *(uint*)(m + 4) = nwords * 4;
-            for (uint i = 0; i < nwords; i++) ((uint*)(m + DataOff))[i] = words[i];
-            c->Tail0++;
-            WakeWaiter(c, 1);
+            ChannelMsg* m = c->S0.Out.PeekTail();
+            Heap.Fill(m, 0, (ulong)sizeof(ChannelMsg));
+            m->Type = type;
+            m->Len = nwords * 4;
+            for (uint i = 0; i < nwords; i++) ((uint*)m->Data)[i] = words[i];
+            c->S0.Out.Push();
+            WakeWaiter(&c->S1);
             ok = true;
         }
         Mutex.Release(&c->Mu);
@@ -251,74 +287,67 @@ static unsafe class Channels
 
     // ------------------------------------------------------------ receive
 
-        public static int DoRecv(Proc* p, ulong slot, ulong va)
+    public static int DoRecv(Proc* p, ulong slot, ulong va)
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KChan) return Rings.EType;
-        if ((h->Rights & Handles.RRecv) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.Chan)) return Rings.EType;
+        if (!h->Has(Right.Recv)) return Rings.ENoCap;
 
         Channel* c = (Channel*)h->Obj;
         Mutex.Acquire(&c->Mu);
-        int r = RecvLocked(p, c, 1 - h->Side, va);
+        int r = RecvLocked(p, Side(c, 1 - h->Side), va);
         Mutex.Release(&c->Mu);
         return r;
     }
 
-    static int RecvLocked(Proc* p, Channel* c, uint q, ulong va)
+    static int RecvLocked(Proc* p, ChanSide* peer, ulong va)
     {
-        uint head = q == 0 ? c->Head0 : c->Head1;
-        uint tail = q == 0 ? c->Tail0 : c->Tail1;
-        if (head == tail)
-        {
-            uint senderOpen = q == 0 ? c->Open0 : c->Open1;
-            return senderOpen == 0 ? Rings.EClosed : 0;
-        }
+        if (peer->Out.IsEmpty)
+            return peer->Open == 0 ? Rings.EClosed : 0;
 
-        byte* m = Msg(c, q, head);
-        Handle* mh = (Handle*)(m + HOff);
+        ChannelMsg* m = peer->Out.PeekHead();
         int ns = -1;
-        if (mh->Kind != Handles.KNone)
+        if (!m->Handle.Is(HandleKind.None))
         {
             ns = Handles.Alloc(p);
-            if (ns < 0) return Rings.EBusy;
+            if (ns < 0) 
+                return Rings.EBusy;
         }
 
         byte* rec = stackalloc byte[64];
         Heap.Fill(rec, 0, 64);
-        *(uint*)rec = *(uint*)m;
-        *(uint*)(rec + 4) = *(uint*)(m + 4);
+        *(uint*)rec = m->Type;
+        *(uint*)(rec + 4) = m->Len;
         *(uint*)(rec + 8) = ns < 0 ? 0xFFFFFFFFu : (uint)ns;
-        Heap.Copy(rec + 16, m + DataOff, MaxPayload);
+        Heap.Copy(rec + 16, m->Data, MaxPayload);
         if (!Files.CopyOut(p->Pml4, va, rec, 64)) return Rings.EFault;
 
-        if (ns >= 0) Heap.Copy(p->Handles + ns, mh, (ulong)sizeof(Handle));
-        Heap.Fill(mh, 0, (ulong)sizeof(Handle));
-        if (q == 0) c->Head0++; else c->Head1++;
+        if (ns >= 0) Heap.Copy(p->Handles + ns, &m->Handle, (ulong)sizeof(Handle));
+        Heap.Fill(&m->Handle, 0, (ulong)sizeof(Handle));
+        peer->Out.Pop();
         return 1;
     }
 
     // ------------------------------------------------------------ wait
 
-        public static int Wait(Proc* p, ulong slot)
+    public static int Wait(Proc* p, ulong slot)
     {
         if (p->WaitSlot != 0) return Rings.EBusy;
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KChan) return Rings.EType;
-        if ((h->Rights & Handles.RRecv) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.Chan)) return Rings.EType;
+        if (!h->Has(Right.Recv)) return Rings.ENoCap;
 
         Channel* c = (Channel*)h->Obj;
-        uint q = 1 - h->Side;
         int r = 0;
         Mutex.Acquire(&c->Mu);
-        uint head = q == 0 ? c->Head0 : c->Head1;
-        uint tail = q == 0 ? c->Tail0 : c->Tail1;
-        uint senderOpen = q == 0 ? c->Open0 : c->Open1;
-        if (head == tail && senderOpen != 0)
+        ChanSide* me = Side(c, h->Side);
+        ChanSide* peer = Side(c, 1 - h->Side);
+        if (peer->Out.IsEmpty && peer->Open != 0)
         {
             p->WaitSlot = (uint)slot + 1;                 // visible before a waker can find us
-            if (h->Side == 0) c->Waiter0 = p; else c->Waiter1 = p;
+            me->Waiter = p;
             r = 1;
         }
         Mutex.Release(&c->Mu);

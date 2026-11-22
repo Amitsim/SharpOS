@@ -79,8 +79,8 @@ static unsafe class ProcRefs
         if (p->WaitSlot != 0) return Rings.EBusy;
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KProc) return Rings.EType;
-        if ((h->Rights & Handles.RWait) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.Proc)) return Rings.EType;
+        if (!h->Has(Right.Wait)) return Rings.ENoCap;
 
         ProcRef* r = (ProcRef*)h->Obj;
         int res;
@@ -96,8 +96,8 @@ static unsafe class ProcRefs
     {
         Handle* h = Handles.Get(p, slot);
         if (h == null) return Rings.EBadObj;
-        if (h->Kind != Handles.KProc) return Rings.EType;
-        if ((h->Rights & Handles.RKill) == 0) return Rings.ENoCap;
+        if (!h->Is(HandleKind.Proc)) return Rings.EType;
+        if (!h->Has(Right.Kill)) return Rings.ENoCap;
 
         ProcRef* r = (ProcRef*)h->Obj;
         int res = 0;
@@ -132,8 +132,8 @@ static unsafe class ProcRefs
         if (p->Handles == null) return Rings.EInval;
         Handle* f = Handles.Get(p, e->A0);
         if (f == null) return Rings.EBadObj;
-        if (f->Kind != Handles.KFile) return Rings.EType;
-        if ((f->Rights & Handles.RRead) == 0) return Rings.ENoCap;
+        if (!f->Is(HandleKind.File)) return Rings.EType;
+        if (!f->Has(Right.Read)) return Rings.ENoCap;
 
         ulong alen = e->A2, hcnt = e->A4;
         if (alen == 0 || hcnt > Handles.Max) return Rings.EInval;
@@ -170,7 +170,7 @@ static unsafe class ProcRefs
             {
                 Handle* h = Handles.Get(p, raw[i * 2]);
                 if (h == null) return Rings.EBadObj;
-                if ((h->Rights & Handles.RTransfer) == 0) return Rings.ENoCap;
+                if (!h->Has(Right.Transfer)) return Rings.ENoCap;
                 for (uint j = 0; j < i; j++) if (pslot[j] == raw[i * 2]) return Rings.EInval;   // twice = a moved end would vanish
                 pslot[i] = raw[i * 2];
                 pmask[i] = raw[i * 2 + 1] == 0 ? 0xFFFFFFFFu : raw[i * 2 + 1];
@@ -194,8 +194,8 @@ static unsafe class ProcRefs
         Handle* hd = p->Handles + ps;
         hd->Obj = rf;                                       // reference taken inside Build, before the child could run
         hd->Va = 0;
-        hd->Rights = Handles.RWait | Handles.RKill | Handles.RTransfer;
-        hd->Kind = Handles.KProc;                           // last
+        hd->Rights = Right.Wait | Right.Kill | Right.Transfer;
+        hd->Kind = HandleKind.Proc;                           // last
         return ps;
     }
 }

@@ -18,14 +18,26 @@
 //   channel      sending a channel end MOVES it (the sender's slot is emptied); a copy would make two
 //                holders of one end and break "who is parked on this end".
 
-using System;
+enum HandleKind : uint { None = 0, File = 1, Dir = 2, Chan = 3, Mem = 4, Proc = 5 }
+
+enum Right : uint
+{
+    None = 0, Read = 1, Lookup = 2, Write = 4, Send = 8,
+    Recv = 16, Transfer = 32, Wait = 64, Kill = 128,
+    All = 0xFFFFFFFFu
+}
 
 unsafe struct Handle
 {
-    public uint Kind, Rights, Gen, Start, Cur, CurIdx, Size, Pos;   // KFile / KDir state
-    public void* Obj;                                               // KChan: Channel*, KMem: MemObj*
-    public ulong Va;                                                // KMem: mapped at, 0 = not mapped
-    public uint Side, Pad;                                          // KChan: which end
+    public HandleKind Kind;
+    public Right Rights;
+    public uint Gen, Start, Cur, CurIdx, Size, Pos;                 // File / Dir state
+    public void* Obj;                                               // Chan: Channel*, Mem: MemObj*, Proc: ProcRef*
+    public ulong Va;                                                // Mem: mapped at, 0 = not mapped
+    public uint Side, Pad;                                          // Chan: which end
+
+    public bool Is(HandleKind kind) => Kind == kind;
+    public bool Has(Right rights) => (Rights & rights) == rights;
 }   // 56 bytes, no padding (Procs.Init checks this: Channels keeps handles inside messages)
 
 static unsafe class Handles
@@ -33,22 +45,23 @@ static unsafe class Handles
     public const uint Max = 16;                                     // handles per process
     public const uint Size = 56;
 
-    public const uint KNone = 0, KFile = 1, KDir = 2, KChan = 3, KMem = 4, KProc = 5;
-    public const uint RRead = 1, RLookup = 2, RWrite = 4, RSend = 8, RRecv = 16, RTransfer = 32, RWait = 64, RKill = 128;
-
     public static Handle* Get(Proc* p, ulong slot)
     {
         if (p->Handles == null || slot >= Max) return null;
         Handle* h = p->Handles + slot;
-        return h->Kind == KNone ? null : h;
+        return h->Is(HandleKind.None) ? null : h;
     }
 
     // First free slot, or -1.
     public static int Alloc(Proc* p)
     {
-        if (p->Handles == null) return -1;
+        if (p->Handles == null) 
+            return -1;
+
         for (uint i = 0; i < Max; i++)
-            if (p->Handles[i].Kind == KNone) return (int)i;
+            if (p->Handles[i].Is(HandleKind.None)) 
+                return (int)i;
+
         return -1;
     }
 
@@ -57,8 +70,8 @@ static unsafe class Handles
     // unmap == false at teardown: the address space is about to be freed, no need to unmap page by page.
     public static void Release(Proc* p, Handle* h, bool unmap)
     {
-        uint k = h->Kind;
-        if (k == KChan)
+        HandleKind k = h->Kind;
+        if (k == HandleKind.Chan)
         {
             Channel* c = (Channel*)h->Obj;
             uint side = h->Side;
@@ -66,16 +79,17 @@ static unsafe class Handles
             Channels.CloseEnd(p, c, side);                          // may free c
             return;
         }
-        if (k == KMem)
+        if (k == HandleKind.Mem)
         {
             MemObj* o = (MemObj*)h->Obj;
             ulong va = h->Va;
             Heap.Fill(h, 0, (ulong)sizeof(Handle));
-            if (va != 0 && p != null && unmap) MemObjs.UnmapPages(p, va, o->Pages);
+            if (va != 0 && p != null && unmap) 
+                MemObjs.UnmapPages(p, va, o->Pages);
             MemObjs.Unref(o);                                       // may free o
             return;
         }
-                if (k == KProc)
+        if (k == HandleKind.Proc)
         {
             ProcRef* r = (ProcRef*)h->Obj;
             Heap.Fill(h, 0, (ulong)sizeof(Handle));
@@ -86,9 +100,9 @@ static unsafe class Handles
     }
 
     // Thread context, takes RingMutex. For a handle the shell made and never installed.
-        public static void Drop(Handle* h)
+    public static void Drop(Handle* h)
     {
-        if (h->Kind != KNone) Release(null, h, false);
+        if (!h->Is(HandleKind.None)) Release(null, h, false);
     }
 
     // RingMutex held (Rings.Unregister, i.e. process teardown).
@@ -96,26 +110,40 @@ static unsafe class Handles
     {
         if (p->Handles == null) return;
         for (uint i = 0; i < Max; i++)
-            if (p->Handles[i].Kind != KNone) Release(p, p->Handles + i, false);
+            if (!p->Handles[i].Is(HandleKind.None)) Release(p, p->Handles + i, false);
     }
 
     // RingMutex held. Copies src into *dst (which lives inside a channel message), rights & mask.
     // memory: the object gets one more reference, owned by the copy. channel: moved, src is emptied.
-    public static void Transfer(Handle* src, Handle* dst, uint mask)
+    public static void Transfer(Handle* src, Handle* dst, Right mask)
     {
         Heap.Copy(dst, src, (ulong)sizeof(Handle));
         dst->Rights = src->Rights & mask;
         dst->Va = 0;
-        if (src->Kind == KMem) Cpu.Xadd(&((MemObj*)src->Obj)->Refs, 1u);
-        else if (src->Kind == KProc) Cpu.Xadd(&((ProcRef*)src->Obj)->Refs, 1u);
-        else if (src->Kind == KChan) Heap.Fill(src, 0, (ulong)sizeof(Handle));
+
+        switch (src->Kind)
+        {
+            case HandleKind.Mem:
+                Cpu.Xadd(&((MemObj*)src->Obj)->Refs, 1u);
+                break;
+
+            case HandleKind.Proc:
+                Cpu.Xadd(&((ProcRef*)src->Obj)->Refs, 1u);
+                break;
+
+            case HandleKind.Chan:
+                Heap.Fill(src, 0, (ulong)sizeof(Handle));
+                break;
+        }
     }
 
     // OpClose, for every kind.
     public static int DoClose(Proc* p, ulong slot)
     {
         Handle* h = Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (h == null)
+            return Rings.EBadObj;
+
         Release(p, h, true);
         return 0;
     }
@@ -125,15 +153,41 @@ static unsafe class Handles
     public static int DoInfo(Proc* p, ulong slot, ulong va)
     {
         Handle* h = Get(p, slot);
-        if (h == null) return Rings.EBadObj;
+        if (h == null)
+            return Rings.EBadObj;
 
         uint* r = stackalloc uint[4];
-        r[0] = h->Kind; r[1] = h->Rights; r[2] = 0; r[3] = 0;
-        if (h->Kind == KFile) r[2] = h->Size;
-        else if (h->Kind == KMem) { MemObj* o = (MemObj*)h->Obj; r[2] = o->Pages; r[3] = o->W | (o->H << 16); }
-        else if (h->Kind == KChan) r[2] = h->Side;
-        else if (h->Kind == KProc) { ProcRef* pr = (ProcRef*)h->Obj; r[2] = pr->Kind; r[3] = (uint)pr->Code; }   // kind: 0 running, 1 exited, 2 killed
-        if (!Files.CopyOut(p->Pml4, va, (byte*)r, 16)) return Rings.EFault;
+        r[0] = (uint)h->Kind;
+        r[1] = (uint)h->Rights;
+        r[2] = 0;
+        r[3] = 0;
+
+        switch (h->Kind)
+        {
+            case HandleKind.File:
+                r[2] = h->Size;
+                break;
+
+            case HandleKind.Mem:
+                MemObj* o = (MemObj*)h->Obj;
+                r[2] = o->Pages;
+                r[3] = o->W | (o->H << 16);
+                break;
+
+            case HandleKind.Chan:
+                r[2] = h->Side;
+                break;
+
+            case HandleKind.Proc:
+                ProcRef* pr = (ProcRef*)h->Obj;
+                r[2] = pr->Kind;        // 0 running, 1 exited, 2 killed
+                r[3] = (uint)pr->Code;
+                break;
+        }
+
+        if (!Files.CopyOut(p->Pml4, va, (byte*)r, 16))
+            return Rings.EFault;
+
         return 0;
     }
 }
