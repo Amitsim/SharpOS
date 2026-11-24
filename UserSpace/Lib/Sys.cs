@@ -134,6 +134,8 @@ public static unsafe class Sys
     public static int Clear() => Call(Abi.OpClear);
     public static int ChanCreate() => Call(Abi.OpChanCreate);                       // slot0 | slot1 << 16
     public static int ChanSend(int h, void* p, int len, uint type) => Call(Abi.OpChanSend, (ulong)h, (ulong)p, (ulong)len, type, 0xFFFF);
+    public static int ChanSendH(int h, void* p, int len, uint type, int hslot, uint mask)
+        => Call(Abi.OpChanSend, (ulong)h, (ulong)p, (ulong)len, type, hslot < 0 ? 0xFFFFUL : (ulong)hslot, mask);
 
     // Blocks until one object in the mask is ready. Returns its slot, or a negative error.
     public static int WaitAny(ulong mask)

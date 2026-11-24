@@ -314,6 +314,52 @@ public static unsafe class NvmeDrv
         return (int)s;
     }
 
+    // Like Start, but the buffer is a list of 4 KiB frames (a registered client buffer: NOT contiguous).
+    // frames[firstPage ...] must cover count blocks; the caller checked that the buffer is big enough.
+    public static int StartSg(NvmeCtl* c, uint op, ulong lba, uint count, ulong* frames, uint firstPage)
+    {
+        if (c->Io.Size == 0) return (int)Err.Unsupported;
+        if (count == 0 || count > MaxBlocks(c)) return Abi.ERange;
+        if (lba >= c->NsLbas || lba + count > c->NsLbas) return Abi.ERange;
+        int s = FreeSlot(c);
+        if (s < 0) return Abi.EBusy;
+
+        ulong bytes = (ulong)count * c->LbaSize;
+        uint pages = (uint)((bytes + 4095) / 4096);
+        ulong prp1 = frames[firstPage], prp2 = 0;
+        if (pages == 2) prp2 = frames[firstPage + 1];
+        else if (pages > 2)
+        {
+            ulong* l = (ulong*)PageVa(c, PgPrp + (uint)s);
+            for (uint i = 1; i < pages; i++) l[i - 1] = frames[firstPage + i];
+            prp2 = PageBus(c, PgPrp + (uint)s);
+        }
+        Sys.Barrier();
+        return Queue(c, (uint)s, op, prp1, prp2, (uint)lba, (uint)(lba >> 32), count - 1);
+    }
+
+    public static int StartFlush(NvmeCtl* c)
+    {
+        int s = FreeSlot(c);
+        if (s < 0) return Abi.EBusy;
+        return Queue(c, (uint)s, 0x00, 0, 0, 0, 0, 0);
+    }
+
+    // Non-blocking: collects one finished command. true = *tag / *st valid, the slot is free again.
+    public static bool Reap(NvmeCtl* c, int* tag, Err* st)
+    {
+        Drain(c);
+        for (uint s = 0; s < Slots; s++)
+        {
+            if (c->ReqState[s] != 2) continue;
+            uint x = c->ReqStatus[s];
+            c->ReqState[s] = 0; c->Inflight--; c->LastStatus = x;
+            *tag = (int)s; *st = x != 0 ? Err.Device : Err.Ok;
+            return true;
+        }
+        return false;
+    }
+
     // buf must be a DmaBuf; off is a multiple of 4096 inside it. The buffer belongs to the controller until Wait(tag).
     public static int Start(NvmeCtl* c, uint op, ulong lba, uint count, DmaBuf* buf, uint off)
     {

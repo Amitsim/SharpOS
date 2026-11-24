@@ -124,8 +124,8 @@ static unsafe partial class Shell
             Efi.Print("  smp       per-CPU status\n");
             Efi.Print("  tlbtest   TLB shootdown test\n");
             Efi.Print("  freq      measure effective CPU clock (APERF/MPERF)\n");
-            Efi.Print("  ticktest  Phase 10b: tickless idle, ms sleep, work stealing\n");
-            Efi.Print("  pcidtest  Phase 10b: PCID wrap-around + ring-3 PCID shootdown\n");
+            Efi.Print("  ticktest  tickless idle, ms sleep, work stealing\n");
+            Efi.Print("  pcidtest  PCID wrap-around + ring-3 PCID shootdown\n");
             Efi.Print("  stress    SMP stress gate: stress [secs]\n");
             Efi.Print("  burn      CPU burner processes: burn [n]\n");
             Efi.Print("  storm     doorbell-storm processes: storm [n]\n");

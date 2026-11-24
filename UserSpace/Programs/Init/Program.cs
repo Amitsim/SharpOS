@@ -5,6 +5,7 @@ namespace UserSpace.Init;
 static unsafe class Program
 {
     const int ROOT = 0;
+    static int blkMaster = -1, blkdPh = -1;
     static uint inSlot;
     static bool haveIn;
     static int fails;
@@ -363,6 +364,85 @@ static unsafe class Program
         }
     }
 
+    // Like SpawnLine, but the child gets up to two of OUR handles (moved) instead of the root: slot 0 = h0, slot 1 = h1.
+    static int SpawnH2(byte* line, int h0, int h1)
+    {
+        byte* blk = stackalloc byte[256];
+        int n = 0;
+        while (line[n] != 0 && n < 250) n++;
+        if (line[n] != 0) return Abi.E2Big;
+        for (int i = 0; i <= n; i++) blk[i] = line[i];
+        n = Split(blk);
+        if (n == 0) return Abi.EInval;
+        int nameLen = 0;
+        while (blk[nameLen] != 0) nameLen++;
+        int f = Sys.OpenAt(ROOT, blk, nameLen);
+        if (f < 0) return f;
+
+        byte* hb = stackalloc byte[16];
+        SpawnH* hl = (SpawnH*)hb;
+        int hn = 0;
+        if (h0 >= 0) { hl[hn].Slot = (uint)h0; hl[hn].Mask = 0; hn++; }
+        if (h1 >= 0) { hl[hn].Slot = (uint)h1; hl[hn].Mask = 0; hn++; }
+        int ph = Sys.Spawn(f, blk, n, hl, hn, 0);
+        Sys.Close(f);
+        return ph;
+    }
+
+    static void WaitPrint(int ph)
+    {
+        Sys.Wait(ph);
+        uint* info = stackalloc uint[4];
+        Sys.HandleInfo(ph, info);
+        Sys.Print(info[2] == 1 ? "exited, code " : "killed, code ");
+        Sys.PrintI((long)info[3]);
+        Sys.Print("\n");
+        Sys.Close(ph);
+    }
+
+    static byte* SkipNum(byte* s) { while (*s == (byte)' ') s++; while (*s >= (byte)'0' && *s <= (byte)'9') s++; return s; }
+
+    static void CmdBlkd(byte* arg)          // blkd <device index from '\''devs'\''> [w]
+    {
+        uint idx = ParseUint(arg);
+        byte* rest = SkipNum(arg);
+        bool w = false;
+        while (*rest == (byte)' ') rest++;
+        if (*rest == (byte)'w') w = true;
+
+        int d = Sys.DevOpen(0xFFFFFFFF, idx);
+        if (d < 0) { Sys.Print("devopen failed: "); Sys.PrintI(d); Sys.Print("\n"); return; }
+        int cc = Sys.ChanCreate();
+        if (cc < 0) { Sys.Close(d); Sys.Print("chancreate failed\n"); return; }
+        int m0 = cc & 0xFFFF, m1 = cc >> 16;
+
+        byte* line = stackalloc byte[24];
+        string s = w ? "blkd.elf -w" : "blkd.elf";
+        for (int i = 0; i < s.Length; i++) line[i] = (byte)s[i];
+        line[s.Length] = 0;
+        int ph = SpawnH2(line, d, m1);
+        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(d); Sys.Close(m0); Sys.Close(m1); return; }
+        blkMaster = m0; blkdPh = ph;
+        Sys.Print("blkd started\n");
+    }
+
+    static void CmdBlkcat(byte* arg)        // blkcat <lba> <count>   (a READ-ONLY slice)
+    {
+        if (blkMaster < 0) { Sys.Print("start blkd first\n"); return; }
+        ulong lba = ParseUint(arg);
+        ulong cnt = ParseUint(SkipNum(arg));
+        int sl = -1;
+        int rc = BlkClient.Slice(blkMaster, lba, cnt, false, &sl);
+        if (rc < 0) { Sys.Print("slice failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
+        byte* line = stackalloc byte[16];
+        string s = "blkcat.elf";
+        for (int i = 0; i < s.Length; i++) line[i] = (byte)s[i];
+        line[s.Length] = 0;
+        int ph = SpawnH2(line, sl, -1);
+        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(sl); return; }
+        WaitPrint(ph);
+    }
+
     static void Main()
     {
         unchecked
@@ -374,7 +454,7 @@ static unsafe class Program
                 Sys.Print("# ");
                 ReadLine(line, 128);
                 if (line[0] == 0) continue;
-                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  exit\n");
+                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  blkd <n> [w]  blkcat <lba> <cnt>  exit\n");
                 else if (StrEq(line, "ls")) CmdLs(line + 2);
                 else if (StartsWith(line, "ls ")) CmdLs(line + 3);
                 else if (StartsWith(line, "cat ")) CmdCat(line + 4);
@@ -383,6 +463,8 @@ static unsafe class Program
                 else if (StrEq(line, "selftest")) CmdSelftest();
                 else if (StrEq(line, "devs") || StrEq(line, "lsdev")) CmdDevs();
                 else if (StartsWith(line, "devprobe ")) CmdDevRun("devprobe.elf", line + 9);
+                else if (StartsWith(line, "blkd ")) CmdBlkd(line + 5);
+                else if (StartsWith(line, "blkcat ")) CmdBlkcat(line + 7);
                 else if (StartsWith(line, "nvmeqd ")) CmdDevRun("nvmeqd.elf", line + 7);
                 else if (StrEq(line, "exit")) Sys.Exit(0);
                 else if (StrEq(line, "stress")) CmdStress(line + 6);

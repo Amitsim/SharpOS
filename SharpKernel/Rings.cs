@@ -344,7 +344,7 @@ static unsafe class Rings
         if (e->Op == OpFTrunc) return Files.DoFTrunc(p, e->A0, e->A1);
         if (e->Op == OpUnlink) return Files.DoUnlink(p, e->A0, e->A1, e->A2, e->A3);
 
-        // Device operations (Phase 1)
+        // Device operations
         if (e->Op == OpDevOpen) return Devices.DoOpen(p, e->A0, e->A1, e->A2);
         if (e->Op == OpDevInfo) return Devices.DoInfo(p, e->A0, e->A1);
         if (e->Op == OpDevBar) return Devices.DoBar(p, e->A0, e->A1);
