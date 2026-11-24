@@ -1,4 +1,4 @@
-// Rings.cs - per-process SQ/CQ rings and the doorbell.
+﻿// Rings.cs - per-process SQ/CQ rings and the doorbell.
 //
 // A doorbell is a syscall (see Syscall.cs). The kernel runs the queued ops ON THE CALLING THREAD, in thread
 // context, under RingMutex. There is no worker thread: nothing blocks, wakes or switches for a doorbell that
@@ -24,7 +24,8 @@ static unsafe class Rings
                       OpOpenAt = 15, OpChanSend = 16, OpChanRecv = 17, OpChanCreate = 18,
                       OpMemCreate = 19, OpMemMap = 20, OpMemUnmap = 21, OpHandleInfo = 22, OpSetTls = 23,
                       OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27, OpClear = 28,
-                      OpFCreate = 29, OpFWrite = 30, OpFTrunc = 31, OpUnlink = 32;
+                      OpFCreate = 29, OpFWrite = 30, OpFTrunc = 31, OpUnlink = 32,
+                      OpDevOpen = 33, OpDevInfo = 34, OpDevBar = 35, OpDevCtl = 36, OpDevList = 41;
     // OpChanWake (6) is obsolete: OpChanSend wakes the receiver itself. It now returns EInval.
     // OpSurfDestroy (8) is OpClose for a surface handle.
 
@@ -49,8 +50,6 @@ static unsafe class Rings
 
     // ------------------------------------------------------------ setup
 
-    
-
     public static bool Init()
     {
         if (!Heap.TryAllocZero(2, out stats)) return false;
@@ -59,6 +58,7 @@ static unsafe class Rings
         Pmm.Zero(stub, 1);
         Cpu.Put((byte*)stub, "0F05 C3");                  // syscall ; ret
         Cpu.Put((byte*)stub + 0x10, "89F8 0F05 C3");      // mov eax,edi ; syscall ; ret   -> doorbell(nr) for compiled code
+        Cpu.Put((byte*)stub + 0x20, "F390 C3");           // pause ; ret   -> Sys.Barrier()
         if (!Info.Init()) return false;                   // the shared read-only info page
         return true;
     }
@@ -88,7 +88,7 @@ static unsafe class Rings
     // Takes RingMutex (so it waits for an op of p that is still running), then closes every handle:
     // channel ends (waking a parked peer), memory objects (freeing them when this was the last holder).
     // Safe to call twice.
-        public static void Unregister(Proc* p)
+    public static void Unregister(Proc* p)
     {
         Mutex* m = Locks.RegMutex();
         Mutex.Acquire(m);
@@ -128,13 +128,13 @@ static unsafe class Rings
             for (uint i = 0; i < Handles.Max; i++)
             {
                 Handle* h = q->Handles + i;
-                if (h->Is(HandleKind.Chan) && h->Obj == (void*)c) return q;
+                if (h->Is(HandleKind.Channel) && h->Obj == (void*)c) return q;
             }
         }
         return null;
     }
 
-        // Thread context. Kills one process (not init). 1 = killed, 0 = gone or already dead.
+    // Thread context. Kills one process (not init). 1 = killed, 0 = gone or already dead.
     public static int KillId(ulong id)
     {
         Mutex* m = Locks.RegMutex();
@@ -341,6 +341,14 @@ static unsafe class Rings
         if (e->Op == OpFWrite) return Files.DoFWrite(p, e->A0, e->A1, e->A2);
         if (e->Op == OpFTrunc) return Files.DoFTrunc(p, e->A0, e->A1);
         if (e->Op == OpUnlink) return Files.DoUnlink(p, e->A0, e->A1, e->A2, e->A3);
+
+        // Device operations (Phase 1)
+        if (e->Op == OpDevOpen) return Devices.DoOpen(p, e->A0, e->A1, e->A2);
+        if (e->Op == OpDevInfo) return Devices.DoInfo(p, e->A0, e->A1);
+        if (e->Op == OpDevBar) return Devices.DoBar(p, e->A0, e->A1);
+        if (e->Op == OpDevCtl) return Devices.DoCtl(p, e->A0, e->A1);
+        if (e->Op == OpDevList) return Devices.DoList(p, e->A0, e->A1);
+
         return EInval;
     }
 

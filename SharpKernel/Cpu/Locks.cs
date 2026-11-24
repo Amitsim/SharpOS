@@ -6,7 +6,7 @@
 static unsafe class Locks
 {
     static byte* page;
-    public static bool Ready;                                       
+    public static bool Ready;
 
     // Call right after Pmm.Init().
     public static bool Init()
@@ -18,7 +18,7 @@ static unsafe class Locks
         Ready = true;
         return true;
     }
-    
+
     public static string NameOf(Mutex* m)
     {
         ulong a = (ulong)m, b = (ulong)page;
@@ -33,6 +33,7 @@ static unsafe class Locks
             if (o == 0x240) return "Fat";
             if (o == 0x340) return "Input";
             if (o == 0x380) return "Load";
+            if (o == 0x400) return "Dev";
             return "other global";
         }
         return "per-object (Channel.Mu or ProcRef.Mu)";
@@ -46,12 +47,13 @@ static unsafe class Locks
     public static SpinLock* SchedLock() => (SpinLock*)(page + 0x140);
     public static Mutex* NvmeMutex() => (Mutex*)(page + 0x180);
     public static WaitQueue* RingQueue() => (WaitQueue*)(page + 0x1C0);
-    public static Mutex* RegMutex()   => (Mutex*)(page + 0x200);   // process registry (was RingMutex's slot)
-    public static Mutex* InputMutex() => (Mutex*)(page + 0x340);
-    public static Mutex* LoadMutex()  => (Mutex*)(page + 0x380);   // ELF loader (Elf.Build)
-    public static WaitQueue* NvmeQueue() => (WaitQueue*)(page + 0x3C0);
+    public static Mutex* RegMutex() => (Mutex*)(page + 0x200);   // process registry (was RingMutex's slot)
     public static Mutex* FatMutex() => (Mutex*)(page + 0x240);      // guards all Fat state
     public static SpinLock* ExitLock() => (SpinLock*)(page + 0x280); // guards the exit records
     public static SpinLock* ConsoleLock() => (SpinLock*)(page + 0x2C0);   // IRQ-safe, leaf: nothing is taken inside it
     public static SpinLock* IpiLock() => (SpinLock*)(page + 0x300);       // leaf: guards the LAPIC ICR
+    public static Mutex* InputMutex() => (Mutex*)(page + 0x340);
+    public static Mutex* LoadMutex() => (Mutex*)(page + 0x380);   // ELF loader (Elf.Build)
+    public static WaitQueue* NvmeQueue() => (WaitQueue*)(page + 0x3C0);
+    public static Mutex* DevMutex() => (Mutex*)(page + 0x400);      // guards Devices.cs state
 }

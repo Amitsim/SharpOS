@@ -5,6 +5,34 @@ namespace UserSpace;
 
 public static unsafe class Sys
 {
+    // Opaque call, no ring transition (pause; ret at StubVa+0x20).
+    public static void Barrier() { ((delegate* unmanaged<void>)(Abi.StubVa + 0x20))(); }
+
+    public static int MemCreate(ulong pages) => Call(Abi.OpMemCreate, pages, 0);
+    public static int MemMap(int h, ulong va, bool write) => Call(Abi.OpMemMap, (ulong)h, va, write ? 1UL : 0UL);
+
+    public static int DevOpen(uint cls, uint index) => Call(Abi.OpDevOpen, cls, index);   // cls 0xFFFFFFFF = any
+    public static int DevList(uint index, uint* rec8) => Call(Abi.OpDevList, index, (ulong)rec8);
+    public static int DevInfo(int dev, ulong* rec16) => Call(Abi.OpDevInfo, (ulong)dev, (ulong)rec16);
+    public static int DevBar(int dev, int bar) => Call(Abi.OpDevBar, (ulong)dev, (ulong)bar);
+    public static int DevCtl(int dev, uint flags) => Call(Abi.OpDevCtl, (ulong)dev, flags);   // 1 = decode, 2 = bus master
+
+    public static void PrintHex(ulong v)
+    {
+        unchecked
+        {
+            byte* b = stackalloc byte[19];
+            b[0] = (byte)'0'; b[1] = (byte)'x';
+            for (int i = 0; i < 16; i++)
+            {
+                int nib = (int)((v >> (60 - i * 4)) & 0xF);
+                b[2 + i] = (byte)(nib < 10 ? '0' + nib : 'A' + (nib - 10));
+            }
+            b[18] = 0;
+            Print(b);
+        }
+    }
+
     static uint sqTail, cqHead;
 
     public static int Argc;
@@ -106,7 +134,6 @@ public static unsafe class Sys
     public static int Kill(int ph) => Call(Abi.OpKill, (ulong)ph);
     public static int Spawn(int file, byte* args, int alen, SpawnH* hl, int hn, ulong quota)
         => Call(Abi.OpSpawn, (ulong)file, (ulong)args, (ulong)alen, (ulong)hl, (ulong)hn, quota);
-
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Abort")]
     public static void SystemNative_Abort()

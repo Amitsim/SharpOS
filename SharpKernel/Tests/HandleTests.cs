@@ -226,7 +226,7 @@ static unsafe class HandleTests
 
         Expect("recv channel end", Channels.DoRecv(B, 0, D + 0x100), 1);
         uint ns = *(uint*)(DB + 0x108);
-        Check("B holds side 1", ns == 1 && B->Handles[ns].Is(HandleKind.Chan) && B->Handles[ns].Side == 1);
+        Check("B holds side 1", ns == 1 && B->Handles[ns].Is(HandleKind.Channel) && B->Handles[ns].Side == 1);
 
         byte* pb = (byte*)DB;
         pb[0] = (byte)'p'; pb[1] = (byte)'o'; pb[2] = (byte)'n'; pb[3] = (byte)'g';
@@ -322,7 +322,7 @@ static unsafe class HandleTests
         h->Obj = c->Ref;
         c->Ref->Refs++;
         h->Rights = Right.Wait | Right.Kill | Right.Transfer;
-        h->Kind = HandleKind.Proc;
+        h->Kind = HandleKind.Process;
 
         Expect("wait on a running child parks", ProcRefs.DoWait(B, (ulong)slot), 1);
         Expect("second wait while parked", ProcRefs.DoWait(B, (ulong)slot), Rings.EBusy);
@@ -334,7 +334,7 @@ static unsafe class HandleTests
 
         Expect("info", Handles.DoInfo(B, (ulong)slot, D + 0x200), 0);
         uint* info = (uint*)(DB + 0x200);
-        Check("info kind = proc", info[0] == (uint)HandleKind.Proc);
+        Check("info kind = proc", info[0] == (uint)HandleKind.Process);
         Check("state = killed", info[2] == 2);
 
         Handles.Get(B, (ulong)slot)->Rights = Right.Read;        // no RWait

@@ -1,4 +1,4 @@
-// MemObj.cs - memory objects. The only way a process gets more memory after launch.
+﻿// MemObj.cs - memory objects. The only way a process gets more memory after launch.
 //
 // An object is a list of physical frames (not necessarily contiguous). It is created by OpMemCreate,
 // mapped by OpMemMap at an address the PROCESS chooses, shared by sending its handle through a channel,
@@ -21,8 +21,9 @@
 unsafe struct MemObj
 {
     public ulong* Frames;           // Pages physical frame addresses (heap)
-    public uint Pages, Refs, W, H, Contig, Pad;
-    public ulong OwnerId;           // creator's process id, for the quota refund
+    public uint Pages, Refs, W, H, Contig, Mmio;    // Mmio = 1: frames are a device BAR, never freed, not charged
+    public ulong OwnerId;
+    public void* Dev;                                // Mmio: the Device* holding a ref           // creator's process id, for the quota refund
 }
 
 static unsafe class MemObjs
@@ -73,9 +74,17 @@ static unsafe class MemObjs
     }
 
     // RingMutex held. Drops one reference; the last one frees the frames and refunds the creator.
-        public static void Unref(MemObj* o)
+    public static void Unref(MemObj* o)
     {
         if (Cpu.Xadd(&o->Refs, 0xFFFFFFFFu) != 1) return;
+        if (o->Mmio != 0)
+        {
+            Device* dv = (Device*)o->Dev;
+            Heap.Free(o->Frames);
+            Heap.Free(o);
+            Devices.Unref(dv);
+            return;
+        }
 
         if (o->Contig != 0) Pmm.Free(o->Frames[0], o->Pages);
         else for (uint i = 0; i < o->Pages; i++) Pmm.Free(o->Frames[i], 1);

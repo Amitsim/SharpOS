@@ -205,6 +205,55 @@ static unsafe class Program
         }
     }
 
+    static void CmdDevs()
+    {
+        unchecked
+        {
+            uint* rec = stackalloc uint[8];
+            for (uint i = 0; Sys.DevList(i, rec) == 1; i++)
+            {
+                Sys.PrintI(i); Sys.Print(": loc "); Sys.PrintHex(rec[0]);
+                Sys.Print(" class "); Sys.PrintHex(rec[1]);
+                Sys.Print(" id "); Sys.PrintHex(rec[2]);
+                Sys.Print(rec[3] == 0 ? " free\n" : rec[3] == 1 ? " claimed\n" : " kernel\n");
+            }
+        }
+    }
+
+    static void CmdDevProbe(byte* arg)
+    {
+        unchecked
+        {
+            uint idx = ParseUint(arg);
+            int d = Sys.DevOpen(0xFFFFFFFF, idx);          // global index
+            if (d < 0) { Sys.Print("devopen failed: "); Sys.PrintI(d); Sys.Print("\n"); return; }
+
+            byte* name = stackalloc byte[16];
+            string s = "devprobe.elf";
+            for (int i = 0; i < s.Length; i++) name[i] = (byte)s[i];
+            name[s.Length] = 0;
+
+            int f = Sys.OpenAt(ROOT, name, s.Length);
+            if (f < 0) { Sys.Print("cannot open devprobe.elf\n"); Sys.Close(d); return; }
+
+            byte* hb = stackalloc byte[16];
+            SpawnH* hl = (SpawnH*)hb;
+            hl[0].Slot = (uint)(int)d;
+            hl[0].Mask = 0;
+            int ph = Sys.Spawn(f, name, s.Length + 1, hl, 1, 0);
+            Sys.Close(f);
+            if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(d); return; }
+
+            Sys.Wait(ph);
+            uint* info = stackalloc uint[4];
+            Sys.HandleInfo(ph, info);
+            Sys.Print(info[2] == 1 ? "exited, code " : "killed, code ");
+            Sys.PrintI((long)info[3]);
+            Sys.Print("\n");
+            Sys.Close(ph);
+        }
+    }
+
     static void Check(string name, bool ok)
     {
         unchecked
@@ -326,13 +375,15 @@ static unsafe class Program
                 Sys.Print("# ");
                 ReadLine(line, 128);
                 if (line[0] == 0) continue;
-                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  exit\n");
+                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  exit\n");
                 else if (StrEq(line, "ls")) CmdLs(line + 2);
                 else if (StartsWith(line, "ls ")) CmdLs(line + 3);
                 else if (StartsWith(line, "cat ")) CmdCat(line + 4);
                 else if (StartsWith(line, "run ")) CmdRun(line + 4);
                 else if (StrEq(line, "clear")) Sys.Clear();
                 else if (StrEq(line, "selftest")) CmdSelftest();
+                else if (StrEq(line, "devs") || StrEq(line, "lsdev")) CmdDevs();
+                else if (StartsWith(line, "devprobe ")) CmdDevProbe(line + 9);
                 else if (StrEq(line, "exit")) Sys.Exit(0);
                 else if (StrEq(line, "stress")) CmdStress(line + 6);
                 else if (StartsWith(line, "stress ")) CmdStress(line + 7);

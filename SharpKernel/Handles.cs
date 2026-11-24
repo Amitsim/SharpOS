@@ -1,4 +1,4 @@
-// Handles.cs - ONE per-process handle table for everything a process can hold.
+﻿// Handles.cs - ONE per-process handle table for everything a process can hold.
 //
 // A handle is plain data in Proc.Handles (Handles.Max entries). What a process can touch is exactly
 // what is in this table, nothing else (no global path, no global id).
@@ -18,12 +18,13 @@
 //   channel      sending a channel end MOVES it (the sender's slot is emptied); a copy would make two
 //                holders of one end and break "who is parked on this end".
 
-enum HandleKind : uint { None = 0, File = 1, Dir = 2, Chan = 3, Mem = 4, Proc = 5 }
+enum HandleKind : uint { None = 0, File = 1, Dir = 2, Channel = 3, Mem = 4, Process = 5, Device = 6 }
 
 enum Right : uint
 {
     None = 0, Read = 1, Lookup = 2, Write = 4, Send = 8,
     Recv = 16, Transfer = 32, Wait = 64, Kill = 128,
+    Map = 256, Dma = 512, Irq = 1024, Ctl = 2048,
     All = 0xFFFFFFFFu
 }
 
@@ -42,7 +43,7 @@ unsafe struct Handle
 
 static unsafe class Handles
 {
-    public const uint Max = 16;                                     // handles per process
+    public const uint Max = 64;                                     // handles per process
     public const uint Size = 56;
 
     public static bool TryGet(Proc* p, ulong slot, out Handle* handle)
@@ -88,7 +89,7 @@ static unsafe class Handles
     public static void Release(Proc* p, Handle* h, bool unmap)
     {
         HandleKind k = h->Kind;
-        if (k == HandleKind.Chan)
+        if (k == HandleKind.Channel)
         {
             Channel* c = (Channel*)h->Obj;
             uint side = h->Side;
@@ -106,11 +107,18 @@ static unsafe class Handles
             MemObjs.Unref(o);                                       // may free o
             return;
         }
-        if (k == HandleKind.Proc)
+        if (k == HandleKind.Process)
         {
             ProcRef* r = (ProcRef*)h->Obj;
             Heap.Fill(h, 0, (ulong)sizeof(Handle));
             ProcRefs.Detach(p, r);
+            return;
+        }
+        if (k == HandleKind.Device)
+        {
+            Device* d = (Device*)h->Obj;
+            Heap.Fill(h, 0, (ulong)sizeof(Handle));
+            Devices.Close(d);                                       // quiesce first, claimable again when Refs hits 0
             return;
         }
         Heap.Fill(h, 0, (ulong)sizeof(Handle));
@@ -143,11 +151,15 @@ static unsafe class Handles
                 Cpu.Xadd(&((MemObj*)src->Obj)->Refs, 1u);
                 break;
 
-            case HandleKind.Proc:
+            case HandleKind.Process:
                 Cpu.Xadd(&((ProcRef*)src->Obj)->Refs, 1u);
                 break;
 
-            case HandleKind.Chan:
+            case HandleKind.Channel:
+                Heap.Fill(src, 0, (ulong)sizeof(Handle));
+                break;
+
+            case HandleKind.Device:
                 Heap.Fill(src, 0, (ulong)sizeof(Handle));
                 break;
         }
@@ -190,14 +202,20 @@ static unsafe class Handles
                 r[3] = o->W | (o->H << 16);
                 break;
 
-            case HandleKind.Chan:
+            case HandleKind.Channel:
                 r[2] = h->Side;
                 break;
 
-            case HandleKind.Proc:
+            case HandleKind.Process:
                 ProcRef* pr = (ProcRef*)h->Obj;
                 r[2] = pr->Kind;        // 0 running, 1 exited, 2 killed
                 r[3] = (uint)pr->Code;
+                break;
+
+            case HandleKind.Device:
+                Device* dv = (Device*)h->Obj;
+                r[2] = (dv->Bus << 16) | (dv->Dev << 8) | dv->Fn;
+                r[3] = dv->ClassCode;
                 break;
         }
 

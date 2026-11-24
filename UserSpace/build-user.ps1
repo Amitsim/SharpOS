@@ -32,8 +32,8 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 New-Item -ItemType Directory -Force $obj | Out-Null
 
 $sharedFiles = @(
-    "$root\Shared\Abi.cs",
-    "$root\Lib\Sys.cs"
+    @(Get-ChildItem (Join-Path $root "Shared") -Filter *.cs | ForEach-Object { $_.FullName }) +
+    @(Get-ChildItem (Join-Path $root "Lib")    -Filter *.cs | ForEach-Object { $_.FullName })
 )
 
 foreach ($dir in Get-ChildItem "$root\Programs" -Directory) {

@@ -94,7 +94,7 @@ static unsafe class Channels
         h->Obj = c;
         h->Side = side;
         h->Rights = rights;
-        h->Kind = HandleKind.Chan;                                    // last
+        h->Kind = HandleKind.Channel;                                    // last
     }
 
     // Shell (`link`): a connected pair of handles that are not in any table yet. Thread context.
@@ -166,8 +166,8 @@ static unsafe class Channels
         if (ws == 0) return;
         if (Handles.TryGet(p, (ulong)ws - 1, out Handle* h))
         {
-            if (h->Is(HandleKind.Proc)) ProcRefs.CancelWait(p, (ProcRef*)h->Obj);
-            else if (h->Is(HandleKind.Chan))
+            if (h->Is(HandleKind.Process)) ProcRefs.CancelWait(p, (ProcRef*)h->Obj);
+            else if (h->Is(HandleKind.Channel))
             {
                 Channel* c = (Channel*)h->Obj;
                 Mutex.Acquire(&c->Mu);
@@ -216,7 +216,7 @@ static unsafe class Channels
     {
         if (!Handles.TryGet(p, e->A0, out Handle* h))
             return Rings.EBadObj;
-        if (!h->Is(HandleKind.Chan)) return Rings.EType;
+        if (!h->Is(HandleKind.Channel)) return Rings.EType;
         if (!h->Has(Right.Send)) return Rings.ENoCap;
 
         Channel* c = (Channel*)h->Obj;
@@ -230,8 +230,8 @@ static unsafe class Channels
             if (!Handles.TryGet(p, e->A4, out tx))
                 return Rings.EBadObj;
             if (!tx->Has(Right.Transfer)) return Rings.ENoCap;
-            if (tx->Is(HandleKind.Chan) && tx->Obj == (void*)c) return Rings.EInval;
-            if (tx->Is(HandleKind.Chan) && p->WaitSlot == e->A4 + 1) return Rings.EBusy;
+            if (tx->Is(HandleKind.Channel) && tx->Obj == (void*)c) return Rings.EInval;
+            if (tx->Is(HandleKind.Channel) && p->WaitSlot == e->A4 + 1) return Rings.EBusy;
         }
 
         Mutex.Acquire(&c->Mu);
@@ -290,7 +290,7 @@ static unsafe class Channels
     {
         if (!Handles.TryGet(p, slot, out Handle* h))
             return Rings.EBadObj;
-        if (!h->Is(HandleKind.Chan)) return Rings.EType;
+        if (!h->Is(HandleKind.Channel)) return Rings.EType;
         if (!h->Has(Right.Recv)) return Rings.ENoCap;
 
         Channel* c = (Channel*)h->Obj;
@@ -335,7 +335,7 @@ static unsafe class Channels
         if (p->WaitSlot != 0) return Rings.EBusy;
         if (!Handles.TryGet(p, slot, out Handle* h))
             return Rings.EBadObj;
-        if (!h->Is(HandleKind.Chan)) return Rings.EType;
+        if (!h->Is(HandleKind.Channel)) return Rings.EType;
         if (!h->Has(Right.Recv)) return Rings.ENoCap;
 
         Channel* c = (Channel*)h->Obj;

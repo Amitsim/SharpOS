@@ -1,4 +1,4 @@
-// ProcRef.cs - process handles. A ProcRef outlives its Proc: it carries the exit state, so a
+﻿// ProcRef.cs - process handles. A ProcRef outlives its Proc: it carries the exit state, so a
 // parent can wait on a child that has already been reaped, and a child can outlive its parent.
 // Refs: one for the Proc itself (dropped in Procs.Record), one per KProc handle (including in-flight ones).
 // Everything runs under RingMutex.
@@ -79,7 +79,7 @@ static unsafe class ProcRefs
         if (p->WaitSlot != 0) return Rings.EBusy;
         if (!Handles.TryGet(p, slot, out Handle* h))
             return Rings.EBadObj;
-        if (!h->Is(HandleKind.Proc)) return Rings.EType;
+        if (!h->Is(HandleKind.Process)) return Rings.EType;
         if (!h->Has(Right.Wait)) return Rings.ENoCap;
 
         ProcRef* r = (ProcRef*)h->Obj;
@@ -96,7 +96,7 @@ static unsafe class ProcRefs
     {
         if (!Handles.TryGet(p, slot, out Handle* h))
             return Rings.EBadObj;
-        if (!h->Is(HandleKind.Proc)) return Rings.EType;
+        if (!h->Is(HandleKind.Process)) return Rings.EType;
         if (!h->Has(Right.Kill)) return Rings.ENoCap;
 
         ProcRef* r = (ProcRef*)h->Obj;
@@ -158,12 +158,12 @@ static unsafe class ProcRefs
             if (strs[i] == 0) start = true;
         }
 
-        uint* pslot = stackalloc uint[16];
-        uint* pmask = stackalloc uint[16];
-        byte* kind = stackalloc byte[16];
+        uint* pslot = stackalloc uint[64];
+        uint* pmask = stackalloc uint[64];
+        byte* kind = stackalloc byte[64];
         if (hcnt != 0)
         {
-            uint* raw = stackalloc uint[32];
+            uint* raw = stackalloc uint[128];
             if (!Rings.UserRange(p->Pml4, e->A3, hcnt * 8) || !Rings.CopyIn(p->Pml4, e->A3, (byte*)raw, hcnt * 8))
                 return Rings.EFault;
             for (uint i = 0; i < hcnt; i++)
@@ -210,7 +210,7 @@ static unsafe class ProcRefs
         hd->Obj = rf;                                       // reference taken inside Build, before the child could run
         hd->Va = 0;
         hd->Rights = Right.Wait | Right.Kill | Right.Transfer;
-        hd->Kind = HandleKind.Proc;                           // last
+        hd->Kind = HandleKind.Process;                           // last
         return ps;
     }
 }
