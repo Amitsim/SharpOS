@@ -5,7 +5,7 @@ namespace UserSpace.Init;
 static unsafe class Program
 {
     const int ROOT = 0;
-    static int blkMaster = -1, blkdPh = -1;
+    static int blkMaster = -1, fsMaster = -1, blkdPh = -1, fatdPh = -1;
     static uint inSlot;
     static bool haveIn;
     static int fails;
@@ -443,6 +443,43 @@ static unsafe class Program
         WaitPrint(ph);
     }
 
+    static void CmdFatd(byte* arg)          // fatd <lba> <count>   (count 0 = to the end of the disk)
+    {
+        if (blkMaster < 0) { Sys.Print("start blkd first\n"); return; }
+        ulong lba = ParseUint(arg);
+        ulong cnt = ParseUint(SkipNum(arg));
+        int sl = -1;
+        int rc = BlkClient.Slice(blkMaster, lba, cnt, false, &sl);
+        if (rc < 0) { Sys.Print("slice failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
+        int cc = Sys.ChanCreate();
+        int f0 = cc & 0xFFFF, f1 = cc >> 16;
+        byte* line = stackalloc byte[16];
+        string s = "fatd.elf";
+        for (int i = 0; i < s.Length; i++) line[i] = (byte)s[i];
+        line[s.Length] = 0;
+        int ph = SpawnH2(line, sl, f1);
+        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(sl); Sys.Close(f0); Sys.Close(f1); return; }
+        fsMaster = f0; fatdPh = ph;
+        Sys.Print("fatd started\n");
+    }
+
+    static void CmdFs(byte* arg)            // fs ls <path> | fs cat <path>
+    {
+        if (fsMaster < 0) { Sys.Print("start fatd first\n"); return; }
+        int nc = -1;
+        int rc = FsClient.Connect(fsMaster, &nc);
+        if (rc < 0) { Sys.Print("connect failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
+        byte* line = stackalloc byte[160];
+        string s = "fstool.elf ";
+        int n = 0;
+        for (; n < s.Length; n++) line[n] = (byte)s[n];
+        for (int i = 0; arg[i] != 0 && n < 158; i++) line[n++] = arg[i];
+        line[n] = 0;
+        int ph = SpawnH2(line, nc, -1);
+        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(nc); return; }
+        WaitPrint(ph);
+    }
+
     static void Main()
     {
         unchecked
@@ -454,7 +491,7 @@ static unsafe class Program
                 Sys.Print("# ");
                 ReadLine(line, 128);
                 if (line[0] == 0) continue;
-                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  blkd <n> [w]  blkcat <lba> <cnt>  exit\n");
+                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  blkd <n> [w]  blkcat <lba> <cnt>  fatd <lba> <cnt>  fs ls|cat <path>  exit\n");
                 else if (StrEq(line, "ls")) CmdLs(line + 2);
                 else if (StartsWith(line, "ls ")) CmdLs(line + 3);
                 else if (StartsWith(line, "cat ")) CmdCat(line + 4);
@@ -465,6 +502,8 @@ static unsafe class Program
                 else if (StartsWith(line, "devprobe ")) CmdDevRun("devprobe.elf", line + 9);
                 else if (StartsWith(line, "blkd ")) CmdBlkd(line + 5);
                 else if (StartsWith(line, "blkcat ")) CmdBlkcat(line + 7);
+                else if (StartsWith(line, "fatd ")) CmdFatd(line + 5);
+                else if (StartsWith(line, "fs ")) CmdFs(line + 3);
                 else if (StartsWith(line, "nvmeqd ")) CmdDevRun("nvmeqd.elf", line + 7);
                 else if (StrEq(line, "exit")) Sys.Exit(0);
                 else if (StrEq(line, "stress")) CmdStress(line + 6);
