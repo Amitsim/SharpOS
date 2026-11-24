@@ -8,7 +8,9 @@ public static unsafe class Sys
     // Opaque call, no ring transition (pause; ret at StubVa+0x20).
     public static void Barrier() { ((delegate* unmanaged<void>)(Abi.StubVa + 0x20))(); }
 
-    public static int MemCreate(ulong pages) => Call(Abi.OpMemCreate, pages, 0);
+    public static int MemCreate(ulong pages, bool contig = false) => Call(Abi.OpMemCreate, pages, contig ? 1UL : 0UL);
+    public static int DmaMap(int dev, int mem, ulong* bus, ulong cap) => Call(Abi.OpDmaMap, (ulong)dev, (ulong)mem, (ulong)bus, cap);
+    public static int DmaUnmap(int dev, int mem) => Call(Abi.OpDmaUnmap, (ulong)dev, (ulong)mem);
     public static int MemMap(int h, ulong va, bool write) => Call(Abi.OpMemMap, (ulong)h, va, write ? 1UL : 0UL);
 
     public static int DevOpen(uint cls, uint index) => Call(Abi.OpDevOpen, cls, index);   // cls 0xFFFFFFFF = any
@@ -130,6 +132,20 @@ public static unsafe class Sys
     public static int HandleInfo(int h, uint* rec) => Call(Abi.OpHandleInfo, (ulong)h, (ulong)rec);
     public static int InputOpen() => Call(Abi.OpInputOpen);
     public static int Clear() => Call(Abi.OpClear);
+    public static int ChanCreate() => Call(Abi.OpChanCreate);                       // slot0 | slot1 << 16
+    public static int ChanSend(int h, void* p, int len, uint type) => Call(Abi.OpChanSend, (ulong)h, (ulong)p, (ulong)len, type, 0xFFFF);
+
+    // Blocks until one object in the mask is ready. Returns its slot, or a negative error.
+    public static int WaitAny(ulong mask)
+    {
+        while (true)
+        {
+            int r = Call(Abi.OpWaitAny, mask);            
+            if (r != Abi.WaitAnyParked) return r;            
+        }
+    }
+    public static int IrqBind(int dev, uint entry) => Call(Abi.OpIrqBind, (ulong)dev, entry);
+    public static int IrqAck(int irq) => Call(Abi.OpIrqAck, (ulong)irq);
     public static int Wait(int ph) => Call(Abi.OpWait, (ulong)ph);
     public static int Kill(int ph) => Call(Abi.OpKill, (ulong)ph);
     public static int Spawn(int file, byte* args, int alen, SpawnH* hl, int hn, ulong quota)

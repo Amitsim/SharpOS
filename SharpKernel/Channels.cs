@@ -155,18 +155,21 @@ static unsafe class Channels
         if (w == null) return;
         s->Waiter = null;
         Thread* t = w->Main;
-        if (t != null) Sched.WakeClear(&w->Done, t, &w->WaitSlot);
-        else w->WaitSlot = 0;
+        if (t != null) Sched.WakeClear(&w->Done, t, &w->WaitMask);
+        else w->WaitMask = 0;
     }
 
     // p will not stay parked (async doorbell, killed, exit). Owner thread or teardown. Takes the object's lock.
     public static void Unpark(Proc* p)
     {
-        uint ws = p->WaitSlot;
-        if (ws == 0) return;
-        if (Handles.TryGet(p, (ulong)ws - 1, out Handle* h))
+        ulong set = p->WaitSet;
+        if (set == 0) { p->WaitMask = 0; return; }
+        for (uint i = 0; set != 0; i++, set >>= 1)
         {
+            if ((set & 1) == 0) continue;
+            if (!Handles.TryGet(p, i, out Handle* h)) continue;
             if (h->Is(HandleKind.Process)) ProcRefs.CancelWait(p, (ProcRef*)h->Obj);
+            else if (h->Is(HandleKind.Irq)) Irqs.CancelWait(p, (IrqObj*)h->Obj);
             else if (h->Is(HandleKind.Channel))
             {
                 Channel* c = (Channel*)h->Obj;
@@ -176,7 +179,8 @@ static unsafe class Channels
                 Mutex.Release(&c->Mu);
             }
         }
-        p->WaitSlot = 0;
+        p->WaitSet = 0;
+        p->WaitMask = 0;
     }
 
     // One handle on `side` is gone. Takes c->Mu itself: the caller must NOT hold it.
@@ -231,7 +235,7 @@ static unsafe class Channels
                 return Rings.EBadObj;
             if (!tx->Has(Right.Transfer)) return Rings.ENoCap;
             if (tx->Is(HandleKind.Channel) && tx->Obj == (void*)c) return Rings.EInval;
-            if (tx->Is(HandleKind.Channel) && p->WaitSlot == e->A4 + 1) return Rings.EBusy;
+            if (tx->Is(HandleKind.Channel) && ((p->WaitSet >> (int)e->A4) & 1) != 0) return Rings.EBusy;
         }
 
         Mutex.Acquire(&c->Mu);
@@ -332,7 +336,7 @@ static unsafe class Channels
 
     public static int Wait(Proc* p, ulong slot)
     {
-        if (p->WaitSlot != 0) return Rings.EBusy;
+        if (p->WaitSet != 0) return Rings.EBusy;
         if (!Handles.TryGet(p, slot, out Handle* h))
             return Rings.EBadObj;
         if (!h->Is(HandleKind.Channel)) return Rings.EType;
@@ -345,10 +349,25 @@ static unsafe class Channels
         ChanSide* peer = Side(c, 1 - h->Side);
         if (peer->Out.IsEmpty && peer->Open != 0)
         {
-            p->WaitSlot = (uint)slot + 1;                 // visible before a waker can find us
+            p->WaitMask = 1UL << (int)slot;                   // visible before a waker can find us
+            p->WaitSet = 1UL << (int)slot;
             me->Waiter = p;
             r = 1;
         }
+        Mutex.Release(&c->Mu);
+        return r;
+    }
+
+    public static int ArmOrReady(Proc* p, Handle* h)       // 1 = ready, 0 = registered, EBusy = the side already has a waiter
+    {
+        Channel* c = (Channel*)h->Obj;
+        int r = 0;
+        Mutex.Acquire(&c->Mu);
+        ChanSide* me = Side(c, h->Side);
+        ChanSide* peer = Side(c, 1 - h->Side);
+        if (!peer->Out.IsEmpty || peer->Open == 0) r = 1;
+        else if (me->Waiter != null && me->Waiter != p) r = Rings.EBusy;
+        else me->Waiter = p;
         Mutex.Release(&c->Mu);
         return r;
     }

@@ -30,8 +30,10 @@ public static class Abi
                       OpSetTls = 23, OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27,
                       OpClear = 28, OpFCreate = 29, OpFWrite = 30, OpFTrunc = 31, OpUnlink = 32,
                       OpDevOpen = 33, OpDevInfo = 34, OpDevBar = 35, OpDevCtl = 36,
-                      // 37..40 reserved: IrqBind, IrqAck, DmaMap, WaitAny (phases 2 and 3)
-                      OpDevList = 41;
+                      OpIrqBind = 37, OpIrqAck = 38, OpDmaMap = 39, OpWaitAny = 40,
+                      OpDevList = 41, OpDmaUnmap = 42;
+
+    public const int WaitAnyParked = 64;
 
     public const int EInval = -1, EFault = -2, E2Big = -3, EBadObj = -4, ENoMem = -5,
                      ERange = -6, EBusy = -7, ENoVol = -8, EIo = -9, ENoEnt = -10,
@@ -42,3 +44,12 @@ public static class Abi
 public unsafe struct Sqe { public uint Op, Flags; public ulong UserData, A0, A1, A2, A3, A4, A5; }
 public unsafe struct Cqe { public ulong UserData; public int Result; public uint Flags; }
 public unsafe struct SpawnH { public uint Slot; public uint Mask; }
+
+public enum Err
+{
+    Ok = 0,
+    Timeout = -100,
+    Device = -101,
+    Unsupported = -102,
+    // negative Abi.E* codes are cast straight in: (Err)Abi.ENoMem
+}

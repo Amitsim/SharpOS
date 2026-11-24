@@ -1,4 +1,4 @@
-﻿// Rings.cs - per-process SQ/CQ rings and the doorbell.
+// Rings.cs - per-process SQ/CQ rings and the doorbell.
 //
 // A doorbell is a syscall (see Syscall.cs). The kernel runs the queued ops ON THE CALLING THREAD, in thread
 // context, under RingMutex. There is no worker thread: nothing blocks, wakes or switches for a doorbell that
@@ -25,7 +25,9 @@ static unsafe class Rings
                       OpMemCreate = 19, OpMemMap = 20, OpMemUnmap = 21, OpHandleInfo = 22, OpSetTls = 23,
                       OpSpawn = 24, OpWait = 25, OpKill = 26, OpInputOpen = 27, OpClear = 28,
                       OpFCreate = 29, OpFWrite = 30, OpFTrunc = 31, OpUnlink = 32,
-                      OpDevOpen = 33, OpDevInfo = 34, OpDevBar = 35, OpDevCtl = 36, OpDevList = 41;
+                      OpDevOpen = 33, OpDevInfo = 34, OpDevBar = 35, OpDevCtl = 36,
+                      OpIrqBind = 37, OpIrqAck = 38, OpDmaMap = 39, OpWaitAny = 40,
+                      OpDevList = 41, OpDmaUnmap = 42;
     // OpChanWake (6) is obsolete: OpChanSend wakes the receiver itself. It now returns EInval.
     // OpSurfDestroy (8) is OpClose for a surface handle.
 
@@ -98,7 +100,7 @@ static unsafe class Rings
         p->NextReg = null;
         Mutex.Release(m);
 
-        p->WaitSlot = 0;
+        p->WaitSet = 0; p->WaitMask = 0;
         Handles.CloseAll(p);
 
         if (p->Reserved != 0)
@@ -207,7 +209,7 @@ static unsafe class Rings
             Heap.Copy((void*)(p->Ring + CqOff + (ulong)(p->CqTailK & (CqEntries - 1)) * 16), &c, 16);
             p->CqTailK++;
 
-            if (*action == ActExit || p->WaitSlot != 0) break;   // nothing after Exit or a parked wait runs
+            if (*action == ActExit || p->WaitSet != 0) break;   // nothing after Exit or a parked wait runs
         }
     }
 
@@ -250,12 +252,12 @@ static unsafe class Rings
             }
         }
 
-        if (p->WaitSlot != 0)
+        if (p->WaitSet != 0)
         {
-            if (wait && action == ActNone && !selfKill && t->KillPending == 0)
-                park = Sched.ParkIf(&p->Done, &p->WaitSlot);
+            if (wait && action == ActNone && !selfKill && t->KillPending == 0 && p->WaitMask != 0)
+                park = Sched.ParkIf(&p->Done, &p->WaitMask);
             if (park) Sched.Yield();                       // returns once woken or killed
-            if (p->WaitSlot != 0) Channels.Unpark(p);      // async doorbell, exit/sleep wins, kill, or ParkIf refused
+            Channels.Unpark(p);                            // a waker removes only its own registration: drop the others
         }
 
         // ---- no lock held from here on ----
@@ -348,6 +350,11 @@ static unsafe class Rings
         if (e->Op == OpDevBar) return Devices.DoBar(p, e->A0, e->A1);
         if (e->Op == OpDevCtl) return Devices.DoCtl(p, e->A0, e->A1);
         if (e->Op == OpDevList) return Devices.DoList(p, e->A0, e->A1);
+        if (e->Op == OpDmaMap) return Devices.DoDma(p, e->A0, e->A1, e->A2, e->A3);
+        if (e->Op == OpDmaUnmap) return Devices.DoDmaUnmap(p, e->A0, e->A1);
+        if (e->Op == OpWaitAny) return WaitAnyOp.Do(p, e->A0);
+        if (e->Op == OpIrqBind) return Devices.DoIrqBind(p, e->A0, e->A1);
+        if (e->Op == OpIrqAck) return Irqs.DoAck(p, e->A0);
 
         return EInval;
     }

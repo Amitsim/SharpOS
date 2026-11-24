@@ -220,27 +220,26 @@ static unsafe class Program
         }
     }
 
-    static void CmdDevProbe(byte* arg)
+    static void CmdDevRun(string prog, byte* arg)
     {
         unchecked
         {
             uint idx = ParseUint(arg);
-            int d = Sys.DevOpen(0xFFFFFFFF, idx);          // global index
+            int d = Sys.DevOpen(0xFFFFFFFF, idx);
             if (d < 0) { Sys.Print("devopen failed: "); Sys.PrintI(d); Sys.Print("\n"); return; }
 
-            byte* name = stackalloc byte[16];
-            string s = "devprobe.elf";
-            for (int i = 0; i < s.Length; i++) name[i] = (byte)s[i];
-            name[s.Length] = 0;
+            byte* name = stackalloc byte[32];
+            for (int i = 0; i < prog.Length; i++) name[i] = (byte)prog[i];
+            name[prog.Length] = 0;
 
-            int f = Sys.OpenAt(ROOT, name, s.Length);
-            if (f < 0) { Sys.Print("cannot open devprobe.elf\n"); Sys.Close(d); return; }
+            int f = Sys.OpenAt(ROOT, name, prog.Length);
+            if (f < 0) { Sys.Print("cannot open "); Sys.Print(prog); Sys.Print("\n"); Sys.Close(d); return; }
 
             byte* hb = stackalloc byte[16];
             SpawnH* hl = (SpawnH*)hb;
-            hl[0].Slot = (uint)(int)d;
+            hl[0].Slot = (uint)d;
             hl[0].Mask = 0;
-            int ph = Sys.Spawn(f, name, s.Length + 1, hl, 1, 0);
+            int ph = Sys.Spawn(f, name, prog.Length + 1, hl, 1, 0);
             Sys.Close(f);
             if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(d); return; }
 
@@ -383,7 +382,8 @@ static unsafe class Program
                 else if (StrEq(line, "clear")) Sys.Clear();
                 else if (StrEq(line, "selftest")) CmdSelftest();
                 else if (StrEq(line, "devs") || StrEq(line, "lsdev")) CmdDevs();
-                else if (StartsWith(line, "devprobe ")) CmdDevProbe(line + 9);
+                else if (StartsWith(line, "devprobe ")) CmdDevRun("devprobe.elf", line + 9);
+                else if (StartsWith(line, "nvmeqd ")) CmdDevRun("nvmeqd.elf", line + 7);
                 else if (StrEq(line, "exit")) Sys.Exit(0);
                 else if (StrEq(line, "stress")) CmdStress(line + 6);
                 else if (StartsWith(line, "stress ")) CmdStress(line + 7);

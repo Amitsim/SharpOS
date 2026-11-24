@@ -1,13 +1,24 @@
-﻿using System;
+using System;
 
 namespace UserSpace;
 
-// Driver kit, layer 2: NVMe controller, polled, one command in flight (queue depth 1).
-// Phase 3 replaces the polling in Complete() with interrupts and tracks several commands; the register
-// and command layout in here stays.
+// Driver kit, layer 2: NVMe controller. Phase 3: several commands in flight, completion by MSI-X.
 //
-// One DMA "slab" of SlabPages pages holds everything the controller touches besides the caller's data:
-//   page 0 admin SQ, 1 admin CQ, 2 I/O SQ, 3 I/O CQ, 4 identify scratch, 5 PRP list (for transfers > 2 pages)
+// One DMA "slab" holds everything the controller touches besides the caller's data:
+//   page 0 admin SQ, 1 admin CQ, 2 I/O SQ, 3 I/O CQ, 4 identify scratch, 5.. one PRP list page per slot
+//
+// API:
+//   Start(...)  queues one read/write and returns its TAG (a slot number) at once, or a negative error. EBusy = all slots in use.
+//   Done(tag)   non-blocking: true once the command has completed
+//   Wait(tag)   blocks until it completed, frees the slot, returns the command status
+//   Read/Write  Start + Wait (the old synchronous API)
+//
+// Completion: MSI-X entry 1 -> Irq handle. Loop: Drain; if the tag is not done, WaitAny(irq); IrqAck; repeat.
+// If the device has no usable MSI-X the same loop polls the CQ (with a 2 s timeout).
+// In interrupt mode Wait has NO timeout: a controller that dies without raising the interrupt blocks the driver.
+// Whoever supervises the driver (init) can kill it.
+//
+// The admin queue stays polled, one command at a time (it is only used by Init).
 
 public unsafe struct NvmeQ
 {
@@ -30,8 +41,18 @@ public unsafe struct NvmeCtl
     public ulong NsLbas;
     public DmaBuf Mem;               // the slab
     public NvmeQ Adm, Io;
-    public uint NextCid;
+    public uint NextCid;             // admin command ids
     public uint LastStatus;          // SCT << 8 | SC of the last completion
+
+    // async I/O queue
+    public int Irq;                  // slot of the Irq handle, -1 = polled
+    public uint Depth;               // max commands in flight
+    public uint Inflight, Peak, Seq;
+    public ulong Wakeups;            // interrupts we slept for
+    public fixed uint ReqState[32];  // 0 free, 1 in flight, 2 completed and not yet collected
+    public fixed uint ReqCid[32];
+    public fixed uint ReqStatus[32];
+
     public fixed byte Model[41];
     public fixed byte Serial[21];
     public fixed byte Firmware[9];
@@ -39,7 +60,9 @@ public unsafe struct NvmeCtl
 
 public static unsafe class NvmeDrv
 {
-    const uint PgAsq = 0, PgAcq = 1, PgIsq = 2, PgIcq = 3, PgScratch = 4, PgPrp = 5, SlabPages = 6;
+    const uint PgAsq = 0, PgAcq = 1, PgIsq = 2, PgIcq = 3, PgScratch = 4, PgPrp = 5;
+    public const uint Slots = 32;                     // the low 5 bits of a command id are the slot
+    const uint SlabPages = PgPrp + Slots;
     const uint QDepth = 64;                           // SQ = 4096 bytes, CQ = 1024 bytes: one page each
     const uint CmdTimeoutMs = 2000;
 
@@ -71,8 +94,6 @@ public static unsafe class NvmeDrv
         dst[len] = 0;
     }
 
-    // ------------------------------------------------------------ commands
-
     static void InitQ(NvmeCtl* c, NvmeQ* q, uint id, uint size, uint sqPg, uint cqPg)
     {
         q->Sq = PageVa(c, sqPg); q->SqBus = PageBus(c, sqPg);
@@ -82,8 +103,10 @@ public static unsafe class NvmeDrv
         q->CqDb = new Reg32(c->Regs, 0x1000 + (2 * id + 1) * c->Stride);
     }
 
-    // Builds the 64-byte SQE, then tells the controller. QD1: the SQ can never be full.
-    static void Submit(NvmeQ* q, uint op, uint cid, uint nsid, ulong prp1, ulong prp2, uint c10, uint c11, uint c12)
+    // ------------------------------------------------------------ admin commands (polled, one at a time)
+
+    // Builds the 64-byte SQE, then rings the SQ doorbell. The caller guarantees the SQ is not full.
+    static void PostSqe(NvmeQ* q, uint op, uint cid, uint nsid, ulong prp1, ulong prp2, uint c10, uint c11, uint c12)
     {
         uint* e = (uint*)(q->Sq + (ulong)q->Tail * 64);
         for (int i = 0; i < 16; i++) e[i] = 0;
@@ -99,18 +122,18 @@ public static unsafe class NvmeDrv
         q->SqDb.Write(q->Tail);
     }
 
-    // Polls for the one outstanding completion. After a timeout the queue state is unknown: give up on the controller.
-    static Err Complete(NvmeCtl* c, NvmeQ* q, uint cid, uint ms, uint* result)
+    static Err AdminComplete(NvmeCtl* c, uint cid, uint* result)
     {
-        Deadline dl = Deadline.After(ms);
+        NvmeQ* q = &c->Adm;
+        Deadline dl = Deadline.After(CmdTimeoutMs);
         uint* e;
         uint d3;
         while (true)
         {
-            Sys.Barrier();                            // the load below must not be hoisted out of the loop
+            Sys.Barrier();
             e = (uint*)(q->Cq + (ulong)q->Head * 16);
             d3 = e[3];
-            if (((d3 >> 16) & 1) == q->Phase) break;  // phase tag flipped: a new entry
+            if (((d3 >> 16) & 1) == q->Phase) break;
             if (dl.Expired) return Err.Timeout;
         }
         Sys.Barrier();
@@ -126,33 +149,32 @@ public static unsafe class NvmeDrv
         return Err.Ok;
     }
 
-    static Err Cmd(NvmeCtl* c, NvmeQ* q, uint op, uint nsid, ulong prp1, ulong prp2, uint c10, uint c11, uint c12, uint* result)
+    static Err Admin(NvmeCtl* c, uint op, uint nsid, ulong prp1, ulong prp2, uint c10, uint c11, uint c12)
     {
         c->NextCid = (c->NextCid + 1) & 0xFFFF;
         uint cid = c->NextCid;
-        Submit(q, op, cid, nsid, prp1, prp2, c10, c11, c12);
-        return Complete(c, q, cid, CmdTimeoutMs, result);
+        PostSqe(&c->Adm, op, cid, nsid, prp1, prp2, c10, c11, c12);
+        return AdminComplete(c, cid, null);
     }
 
     static Err Identify(NvmeCtl* c, uint cns, uint nsid)
     {
         Dma.Zero(PageVa(c, PgScratch), 4096);
-        return Cmd(c, &c->Adm, 0x06, nsid, PageBus(c, PgScratch), 0, cns, 0, 0, null);
+        return Admin(c, 0x06, nsid, PageBus(c, PgScratch), 0, cns, 0, 0);
     }
 
     // ------------------------------------------------------------ init / stop
 
-    // dev = slot of the Dev handle (claimed by init, moved into this process). Leaves the controller enabled
-    // with an admin queue pair and I/O queue pair 1.
     public static Err Init(NvmeCtl* c, int dev)
     {
         *c = default;
         c->Dev = dev;
+        c->Irq = -1;
 
         ulong* info = stackalloc ulong[16];
         int rc = Sys.DevInfo(dev, info);
         if (rc < 0) return (Err)rc;
-        if (info[1] != 0x010802) return Err.Unsupported;           // not an NVMe controller
+        if (info[1] != 0x010802) return Err.Unsupported;
         if (info[4] == 0 || info[10] < 0x2000) return Err.Unsupported;
 
         rc = Sys.DevCtl(dev, 1 | 2);                               // memory decode + bus master
@@ -169,12 +191,12 @@ public static unsafe class NvmeDrv
         c->Mqes = capLo & 0xFFFF;
         c->TimeoutMs = (((capLo >> 24) & 0xFF) + 1) * 500;
         c->Stride = 4u << (int)(capHi & 0xF);
-        if ((capHi & (1u << 5)) == 0) return Err.Unsupported;      // CAP.CSS: NVM command set
-        if (((capHi >> 16) & 0xF) != 0) return Err.Unsupported;    // CAP.MPSMIN: needs pages bigger than 4 KiB
+        if ((capHi & (1u << 5)) == 0) return Err.Unsupported;
+        if (((capHi >> 16) & 0xF) != 0) return Err.Unsupported;
         if (0x1000UL + 4UL * c->Stride > info[10]) return Err.Unsupported;
         c->Version = Rd(c, 8);
 
-        Wr(c, 0x14, 0);                                            // CC.EN = 0: start from a clean controller
+        Wr(c, 0x14, 0);                                            // CC.EN = 0
         if (!WaitRdy(c, false)) return Err.Timeout;
 
         Err e = Dma.Alloc(dev, SlabPages, &c->Mem);
@@ -188,12 +210,11 @@ public static unsafe class NvmeDrv
         Wr(c, 0x24, ((asz - 1) << 16) | (asz - 1));                // AQA
         Wr(c, 0x28, (uint)c->Adm.SqBus); Wr(c, 0x2C, (uint)(c->Adm.SqBus >> 32));
         Wr(c, 0x30, (uint)c->Adm.CqBus); Wr(c, 0x34, (uint)(c->Adm.CqBus >> 32));
-        Wr(c, 0x0C, 0xFFFFFFFF);                                   // INTMS: no pin interrupts, we poll
+        Wr(c, 0x0C, 0xFFFFFFFF);                                   // INTMS: no pin interrupts
         Wr(c, 0x14, 1u | (6u << 16) | (4u << 20));                 // EN | IOSQES 64 B | IOCQES 16 B
         if (!WaitRdy(c, true)) return Err.Timeout;
-        if ((Rd(c, 0x1C) & 2) != 0) return Err.Device;             // CSTS.CFS
+        if ((Rd(c, 0x1C) & 2) != 0) return Err.Device;
 
-        // ---- Identify Controller ----
         e = Identify(c, 1, 0);
         if (e != Err.Ok) return e;
         byte* idc = PageVa(c, PgScratch);
@@ -202,7 +223,6 @@ public static unsafe class NvmeDrv
         CopyTrim(c->Firmware, idc + 64, 8);
         c->Mdts = idc[77];
 
-        // ---- first active namespace, falling back to NSID 1 ----
         c->Nsid = 1;
         if (Identify(c, 2, 0) == Err.Ok)
         {
@@ -210,11 +230,10 @@ public static unsafe class NvmeDrv
             if (first != 0) c->Nsid = first;
         }
 
-        // ---- Identify Namespace ----
         e = Identify(c, 0, c->Nsid);
         if (e != Err.Ok) return e;
         byte* ns = PageVa(c, PgScratch);
-        c->NsLbas = *(ulong*)ns;                                   // NSZE
+        c->NsLbas = *(ulong*)ns;
         uint flbas = ns[26];
         uint fi = (flbas & 0xF) | (((flbas >> 5) & 3) << 4);
         uint lbaf = *(uint*)(ns + 128 + fi * 4);
@@ -222,25 +241,31 @@ public static unsafe class NvmeDrv
         uint ms = lbaf & 0xFFFF;
         if (c->NsLbas == 0) return Err.Unsupported;
         if (lbads < 9 || lbads > 12) return Err.Unsupported;
-        if (ms != 0) return Err.Unsupported;                       // per-block metadata
+        if (ms != 0) return Err.Unsupported;
         c->LbaSize = 1u << (int)lbads;
 
         // ---- one I/O queue pair ----
-        e = Cmd(c, &c->Adm, 0x09, 0, 0, 0, 0x07, 0, 0, null);     // Set Features: Number of Queues (1 + 1)
+        e = Admin(c, 0x09, 0, 0, 0, 0x07, 0, 0);                   // Set Features: Number of Queues (1 + 1)
         if (e != Err.Ok) return e;
 
         uint isz = QDepth;
         if (isz > c->Mqes + 1) isz = c->Mqes + 1;
+        c->Depth = Slots;
+        if (c->Depth > isz - 1) c->Depth = isz - 1;                // the SQ can never be full
         InitQ(c, &c->Io, 1, isz, PgIsq, PgIcq);
 
-        e = Cmd(c, &c->Adm, 0x05, 0, c->Io.CqBus, 0, ((isz - 1) << 16) | 1, 1, 0, null);                 // Create I/O CQ: PC, no interrupts
+        // MSI-X entry 1 = I/O completions. Entry 0 (admin CQ) stays masked by the kernel: the admin queue is polled.
+        int irq = Sys.IrqBind(dev, 1);
+        c->Irq = irq >= 0 ? irq : -1;                              // negative: no MSI-X, poll
+        uint cqFlags = c->Irq >= 0 ? ((1u << 16) | 2u | 1u) : 1u;  // IV 1, IEN, PC   /   PC only
+
+        e = Admin(c, 0x05, 0, c->Io.CqBus, 0, ((isz - 1) << 16) | 1, cqFlags, 0);                 // Create I/O CQ
         if (e != Err.Ok) return e;
-        e = Cmd(c, &c->Adm, 0x01, 0, c->Io.SqBus, 0, ((isz - 1) << 16) | 1, (1u << 16) | 1, 0, null);    // Create I/O SQ -> CQ 1
+        e = Admin(c, 0x01, 0, c->Io.SqBus, 0, ((isz - 1) << 16) | 1, (1u << 16) | 1, 0);          // Create I/O SQ -> CQ 1
         return e;
     }
 
-    // Resets the controller (nothing can DMA afterwards) and frees the slab. The caller's own DmaBufs must be
-    // freed after this.
+    // Resets the controller (nothing can DMA afterwards) and frees the slab. The caller's own DmaBufs must be freed after this.
     public static void Stop(NvmeCtl* c)
     {
         if (c->Regs != null)
@@ -248,10 +273,11 @@ public static unsafe class NvmeDrv
             Wr(c, 0x14, 0);
             WaitRdy(c, false);
         }
+        if (c->Irq >= 0) { Sys.Close(c->Irq); c->Irq = -1; }
         Dma.Free(c->Dev, &c->Mem);
     }
 
-    // ------------------------------------------------------------ I/O
+    // ------------------------------------------------------------ async I/O
 
     // Most blocks one command may carry: limited by MDTS, by one PRP list page (513 pages) and by NLB (16 bit).
     public static uint MaxBlocks(NvmeCtl* c)
@@ -267,16 +293,40 @@ public static unsafe class NvmeDrv
         return (uint)blocks;
     }
 
-    // buf must be a DmaBuf; off is a multiple of 4096 inside it.
-    static Err Io(NvmeCtl* c, uint op, ulong lba, uint count, DmaBuf* buf, uint off)
+    static int FreeSlot(NvmeCtl* c)
     {
-        if (c->Io.Size == 0) return Err.Unsupported;
-        if (count == 0 || count > MaxBlocks(c)) return (Err)Abi.ERange;
-        if (lba >= c->NsLbas || lba + count > c->NsLbas) return (Err)Abi.ERange;
-        if ((off & 0xFFF) != 0) return (Err)Abi.EInval;
+        if (c->Inflight >= c->Depth) return -1;
+        for (uint s = 0; s < Slots; s++)
+            if (c->ReqState[s] == 0) return (int)s;
+        return -1;
+    }
+
+    // Queues one command in slot s and rings the doorbell. Returns the tag (= s).
+    static int Queue(NvmeCtl* c, uint s, uint op, ulong prp1, ulong prp2, uint c10, uint c11, uint c12)
+    {
+        c->Seq++;
+        uint cid = ((c->Seq & 0x7FF) << 5) | s;
+        c->ReqState[s] = 1;
+        c->ReqCid[s] = cid;
+        c->Inflight++;
+        if (c->Inflight > c->Peak) c->Peak = c->Inflight;
+        PostSqe(&c->Io, op, cid, c->Nsid, prp1, prp2, c10, c11, c12);
+        return (int)s;
+    }
+
+    // buf must be a DmaBuf; off is a multiple of 4096 inside it. The buffer belongs to the controller until Wait(tag).
+    public static int Start(NvmeCtl* c, uint op, ulong lba, uint count, DmaBuf* buf, uint off)
+    {
+        if (c->Io.Size == 0) return (int)Err.Unsupported;
+        if (count == 0 || count > MaxBlocks(c)) return Abi.ERange;
+        if (lba >= c->NsLbas || lba + count > c->NsLbas) return Abi.ERange;
+        if ((off & 0xFFF) != 0) return Abi.EInval;
 
         ulong bytes = (ulong)count * c->LbaSize;
-        if ((ulong)off + bytes > (ulong)buf->Pages * 4096) return (Err)Abi.ERange;
+        if ((ulong)off + bytes > (ulong)buf->Pages * 4096) return Abi.ERange;
+
+        int s = FreeSlot(c);
+        if (s < 0) return Abi.EBusy;
 
         ulong bus = buf->Bus + off;
         uint pages = (uint)((bytes + 4095) / 4096);
@@ -284,15 +334,84 @@ public static unsafe class NvmeDrv
         if (pages == 2) prp2 = bus + 4096;
         else if (pages > 2)
         {
-            ulong* l = (ulong*)PageVa(c, PgPrp);
+            ulong* l = (ulong*)PageVa(c, PgPrp + (uint)s);         // this slot's own PRP list page
             for (uint i = 1; i < pages; i++) l[i - 1] = bus + (ulong)i * 4096;
-            prp2 = PageBus(c, PgPrp);
+            prp2 = PageBus(c, PgPrp + (uint)s);
         }
         Sys.Barrier();
-        return Cmd(c, &c->Io, op, c->Nsid, bus, prp2, (uint)lba, (uint)(lba >> 32), count - 1, null);
+        return Queue(c, (uint)s, op, bus, prp2, (uint)lba, (uint)(lba >> 32), count - 1);
+    }
+
+    // Retires every finished command on the I/O CQ. Returns how many.
+    public static uint Drain(NvmeCtl* c)
+    {
+        NvmeQ* q = &c->Io;
+        uint n = 0;
+        while (true)
+        {
+            Sys.Barrier();
+            uint d3 = *(uint*)(q->Cq + (ulong)q->Head * 16 + 12);
+            if (((d3 >> 16) & 1) != q->Phase) break;
+            Sys.Barrier();
+
+            uint cid = d3 & 0xFFFF;
+            uint s = cid & (Slots - 1);
+            if (c->ReqState[s] == 1 && c->ReqCid[s] == cid)
+            {
+                c->ReqState[s] = 2;
+                c->ReqStatus[s] = (d3 >> 17) & 0x7FF;
+            }
+            q->Head++;
+            if (q->Head == q->Size) { q->Head = 0; q->Phase ^= 1; }
+            n++;
+        }
+        if (n != 0) q->CqDb.Write(q->Head);                        // one doorbell write for the whole batch
+        return n;
+    }
+
+    public static bool Done(NvmeCtl* c, int tag)
+    {
+        Drain(c);
+        return c->ReqState[(uint)tag] == 2;
+    }
+
+    public static Err Wait(NvmeCtl* c, int tag)
+    {
+        uint s = (uint)tag;
+        Deadline dl = Deadline.After(CmdTimeoutMs);
+        while (true)
+        {
+            Drain(c);
+            if (c->ReqState[s] == 2) break;
+            if (c->Irq >= 0)
+            {
+                Sys.WaitAny(1UL << c->Irq);                        // ready while an interrupt is pending
+                if (Sys.IrqAck(c->Irq) < 0) return Err.Device;     // clear BEFORE the next Drain: no lost wake-up
+                c->Wakeups++;
+            }
+            else if (dl.Expired) return Err.Timeout;               // polled mode only, the slot stays lost
+        }
+        uint st = c->ReqStatus[s];
+        c->ReqState[s] = 0;
+        c->Inflight--;
+        c->LastStatus = st;
+        return st != 0 ? Err.Device : Err.Ok;
+    }
+
+    static Err Io(NvmeCtl* c, uint op, ulong lba, uint count, DmaBuf* buf, uint off)
+    {
+        int tag = Start(c, op, lba, count, buf, off);
+        if (tag < 0) return (Err)tag;
+        return Wait(c, tag);
     }
 
     public static Err Read(NvmeCtl* c, ulong lba, uint count, DmaBuf* buf, uint off) => Io(c, 0x02, lba, count, buf, off);
     public static Err Write(NvmeCtl* c, ulong lba, uint count, DmaBuf* buf, uint off) => Io(c, 0x01, lba, count, buf, off);
-    public static Err Flush(NvmeCtl* c) => Cmd(c, &c->Io, 0x00, c->Nsid, 0, 0, 0, 0, 0, null);
+
+    public static Err Flush(NvmeCtl* c)
+    {
+        int s = FreeSlot(c);
+        if (s < 0) return (Err)Abi.EBusy;
+        return Wait(c, Queue(c, (uint)s, 0x00, 0, 0, 0, 0, 0));
+    }
 }

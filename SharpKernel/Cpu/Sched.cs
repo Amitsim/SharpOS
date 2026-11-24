@@ -731,7 +731,7 @@ static unsafe class Sched
 
     // Wakes t if it is parked on q. *slot is cleared under q->Guard, so a thread racing into ParkIf
     // either sees 0 and does not sleep, or is already queued and is woken here.
-    public static void WakeClear(WaitQueue* q, Thread* t, uint* slot)
+    public static void WakeClear(WaitQueue* q, Thread* t, ulong* slot)
     {
         ulong f = Lock.Acquire(&q->Guard);
         *slot = 0;
@@ -741,7 +741,7 @@ static unsafe class Sched
 
     // Queues the current thread on q and marks it Blocked, but only if *slot is still != 0.
     // true = queued: the caller must Yield() (no lock may be held). false = already woken, do not sleep.
-    public static bool ParkIf(WaitQueue* q, uint* slot)
+    public static bool ParkIf(WaitQueue* q, ulong* slot)
     {
         Thread* t = Current;
         ulong f = Lock.Acquire(&q->Guard);

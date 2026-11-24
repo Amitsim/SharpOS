@@ -26,6 +26,7 @@ enum UserMap : uint
     Write = 1,
     Owned = 2,
     Exec = 4,
+    Uncached = 8,
 }
 
 static unsafe class Paging
@@ -445,6 +446,8 @@ static unsafe class Paging
             pte |= Owned;
         if ((flags & UserMap.Exec) == 0)
             pte |= Nx;
+        if ((flags & UserMap.Uncached) != 0)
+            pte |= 0x18;          // PWT | PCD
 
         ulong old = l1[(virt >> 12) & 511];
         l1[(virt >> 12) & 511] = pte;

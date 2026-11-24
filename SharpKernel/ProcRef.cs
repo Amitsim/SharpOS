@@ -1,4 +1,4 @@
-﻿// ProcRef.cs - process handles. A ProcRef outlives its Proc: it carries the exit state, so a
+// ProcRef.cs - process handles. A ProcRef outlives its Proc: it carries the exit state, so a
 // parent can wait on a child that has already been reaped, and a child can outlive its parent.
 // Refs: one for the Proc itself (dropped in Procs.Record), one per KProc handle (including in-flight ones).
 // Everything runs under RingMutex.
@@ -55,8 +55,8 @@ static unsafe class ProcRefs
         if (w == null) return;
         r->Waiter = null;
         Thread* t = w->Main;
-        if (t != null) Sched.WakeClear(&w->Done, t, &w->WaitSlot);
-        else w->WaitSlot = 0;
+        if (t != null) Sched.WakeClear(&w->Done, t, &w->WaitMask);
+        else w->WaitMask = 0;
     }
 
     // Procs.Record: the process is gone.
@@ -76,7 +76,7 @@ static unsafe class ProcRefs
 
     public static int DoWait(Proc* p, ulong slot)
     {
-        if (p->WaitSlot != 0) return Rings.EBusy;
+        if (p->WaitSet != 0) return Rings.EBusy;
         if (!Handles.TryGet(p, slot, out Handle* h))
             return Rings.EBadObj;
         if (!h->Is(HandleKind.Process)) return Rings.EType;
@@ -87,7 +87,18 @@ static unsafe class ProcRefs
         Mutex.Acquire(&r->Mu);
         if (r->Kind != 0) res = 0;
         else if (r->Waiter != null) res = Rings.EBusy;
-        else { r->Waiter = p; p->WaitSlot = (uint)slot + 1; res = 1; }
+        else { r->Waiter = p; p->WaitMask = 1UL << (int)slot; p->WaitSet = p->WaitMask; res = 1; }
+        Mutex.Release(&r->Mu);
+        return res;
+    }
+
+    public static int ArmOrReady(Proc* p, ProcRef* r)
+    {
+        int res;
+        Mutex.Acquire(&r->Mu);
+        if (r->Kind != 0) res = 1;
+        else if (r->Waiter != null && r->Waiter != p) res = Rings.EBusy;
+        else { r->Waiter = p; res = 0; }
         Mutex.Release(&r->Mu);
         return res;
     }

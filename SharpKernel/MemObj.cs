@@ -1,4 +1,4 @@
-﻿// MemObj.cs - memory objects. The only way a process gets more memory after launch.
+// MemObj.cs - memory objects. The only way a process gets more memory after launch.
 //
 // An object is a list of physical frames (not necessarily contiguous). It is created by OpMemCreate,
 // mapped by OpMemMap at an address the PROCESS chooses, shared by sending its handle through a channel,
@@ -102,11 +102,13 @@ static unsafe class MemObjs
     // Maps every page of o at va (user, NX). All or nothing.
     public static bool MapPages(Proc* p, MemObj* o, ulong va, bool write)
     {
+        UserMap fl = write ? UserMap.Write : UserMap.None;
+        if (o->Mmio != 0) fl |= UserMap.Uncached;
         for (ulong i = 0; i < o->Pages; i++)
         {
-            if (Paging.MapUser(p->Pml4, va + i * 4096, o->Frames[i], write ? UserMap.Write : UserMap.None) == PageResult.Ok)
-                continue;
-            for (ulong j = 0; j < i; j++) Paging.Unmap(p->Pml4, va + j * 4096);
+            if (o->Frames[i] == 0) continue;                                   // hole
+            if (Paging.MapUser(p->Pml4, va + i * 4096, o->Frames[i], fl) == PageResult.Ok) continue;
+            for (ulong j = 0; j < i; j++) Paging.Unmap(p->Pml4, va + j * 4096);   // unmapping a hole is harmless
             return false;
         }
         return true;
@@ -121,12 +123,12 @@ static unsafe class MemObjs
 
     public static int DoCreate(Proc* p, ulong pages, ulong flags)
     {
-        if (p->Handles == null || flags != 0) return Rings.EInval;
+        if (p->Handles == null || flags > 1) return Rings.EInval;
         int slot = Handles.Alloc(p);
         if (slot < 0) return Rings.EBusy;
 
         int err = 0;
-        MemObj* o = Create(p, pages, false, &err);
+        MemObj* o = Create(p, pages, (flags & 1) != 0, &err);
         if (o == null) return err;
 
         Handle* h = p->Handles + slot;

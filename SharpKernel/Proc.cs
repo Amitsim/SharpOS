@@ -7,7 +7,8 @@ unsafe struct Proc
     public WaitQueue Done;          // the main thread waits here during a wait-doorbell
     public Proc* NextReg;           // ring registry link
     public Handle* Handles;         // Handles.Max entries the ONLY thing a process can touch
-    public uint WaitSlot;           // parked in OpChanWait on handle slot WaitSlot-1, 0 = not parked
+    public ulong WaitMask;          // armed: the thread parks while != 0. The WAKER clears it under Done.Guard (ParkIf / WakeClear)
+    public ulong WaitSet;           // registered: bit i = a Waiter pointer to this process exists on handle slot i. Owner thread only
     public ulong ExitCode;
     public uint ExitKind;           // 0 = no OpExit seen (killed or faulted), 1 = exited
     public ulong Quota;             // max Pages

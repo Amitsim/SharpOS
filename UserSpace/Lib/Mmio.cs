@@ -4,15 +4,6 @@ namespace UserSpace;
 
 // Driver kit, layer 0. Only what plain C# needs under --stdlib:zero: no classes, no exceptions, no allocation.
 
-public enum Err
-{
-    Ok = 0,
-    Timeout = -100,
-    Device = -101,
-    Unsupported = -102,
-    // negative Abi.E* codes are cast straight in: (Err)Abi.ENoMem
-}
-
 // One 32-bit MMIO register. Sys.Barrier() is an opaque call, so the compiler can neither hoist the load out
 // of a polling loop nor reorder the store. 64-bit registers are two Reg32 accesses (low first).
 public readonly unsafe struct Reg32

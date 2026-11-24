@@ -1,4 +1,4 @@
-﻿// Devices.cs - PCI functions that a userspace driver can be given (Phase 1 + Phase 2).
+// Devices.cs - PCI functions that a userspace driver can be given (Phase 1 + Phase 2).
 //
 // A Device is one PCI endpoint function. A trusted process (init) claims it with OpDevOpen and gets a
 // HandleKind.Device handle. The handle is MOVED (like a channel end) when init passes it to a driver via Spawn.
@@ -56,12 +56,17 @@ unsafe struct Device
     public fixed ulong BarPhys[6];
     public fixed ulong BarSize[6];
     public fixed ulong Pins[32];            // MemObj*, PinCount valid entries. 32 == Devices.MaxPins
+    public uint MsixCap, MsixCount, TblBar, TblOff, PbaBar, PbaOff, MsixOn, IrqN;
+    public ulong TblAlias;                  // kernel uncached mapping of the MSI-X table (made at the first bind)
+    public fixed uint IrqEntry[16];         // bound table entries, IrqN valid
+    public fixed uint IrqVec[16];           // their vectors
 }
 
 static unsafe class Devices
 {
     public const uint Max = 64;
     public const uint MaxPins = 32;
+    const uint MaxIrqs = 16;
     const uint CmdMem = 2, CmdBm = 4, CmdIntxOff = 0x400;
 
     static Device* table;
@@ -159,6 +164,7 @@ static unsafe class Devices
         }
 
         Pci.Write32(b, dv, f, 4, cmd | CmdIntxOff);
+        ParseMsix(d);
         d->Sized = 1;
     }
 
@@ -280,6 +286,7 @@ static unsafe class Devices
         Mutex* m = Locks.DevMutex();
         Mutex.Acquire(m);
         bool stopped = Quiesce(d);
+        MsixDown(d);
         if (stopped)
         {
             for (uint i = 0; i < d->PinCount; i++) { drop[nd++] = d->Pins[i]; d->Pins[i] = 0; }
@@ -290,6 +297,134 @@ static unsafe class Devices
         Mutex.Release(m);
 
         for (uint i = 0; i < nd; i++) MemObjs.Unref((MemObj*)drop[i]);
+    }
+
+    // ------------------------------------------------------------ MSI-X
+
+    static bool Overlaps(ulong pg, ulong a, ulong len) => len != 0 && a < pg + 4096 && pg < a + len;
+
+    // DevMutex held, decode off. Reads where the MSI-X table and PBA are. Unusable layouts are ignored (MsixCount = 0).
+    static void ParseMsix(Device* d)
+    {
+        d->MsixCap = 0; d->MsixCount = 0;
+        uint b = d->Bus, dv = d->Dev, f = d->Fn;
+        uint cap = FindCap(d, 0x11);
+        if (cap == 0) return;
+
+        uint count = ((Pci.Read32(b, dv, f, cap) >> 16) & 0x7FF) + 1;
+        uint tb = Pci.Read32(b, dv, f, cap + 4), pb = Pci.Read32(b, dv, f, cap + 8);
+        uint tbar = tb & 7, pbar = pb & 7, toff = tb & ~7u, poff = pb & ~7u;
+        ulong tl = (ulong)count * 16, pl = ((ulong)count + 63) / 64 * 8;
+        if (tbar > 5 || pbar > 5) return;
+        if (d->BarSize[tbar] == 0 || (ulong)toff + tl > d->BarSize[tbar]) return;
+        if (d->BarSize[pbar] == 0 || (ulong)poff + pl > d->BarSize[pbar]) return;
+
+        d->MsixCap = cap; d->MsixCount = count;
+        d->TblBar = tbar; d->TblOff = toff; d->PbaBar = pbar; d->PbaOff = poff;
+    }
+
+    static void MsixMaskAll(Device* d)
+    {
+        byte* t = (byte*)d->TblAlias;
+        for (uint i = 0; i < d->MsixCount; i++) *(uint*)(t + i * 16 + 12) = 1;
+    }
+
+    // DevMutex held. Programs table entry `entry` for `vec` (fixed delivery to the BSP) and unmasks it.
+    // Memory decode is turned on for the duration if the driver has not done it yet; bus master is never touched.
+    static bool MsixProgram(Device* d, uint entry, uint vec)
+    {
+        uint b = d->Bus, dv = d->Dev, f = d->Fn, cap = d->MsixCap;
+        uint cmd = Pci.Read32(b, dv, f, 4) & 0xFFFF;
+        Pci.Write32(b, dv, f, 4, cmd | CmdMem | CmdIntxOff);
+
+        if (d->TblAlias == 0)
+            d->TblAlias = Paging.MapMmioAlias(d->BarPhys[d->TblBar] + d->TblOff, (ulong)d->MsixCount * 16);
+        bool ok = d->TblAlias != 0;
+        if (ok)
+        {
+            uint h0 = Pci.Read32(b, dv, f, cap);
+            uint ctl = h0 >> 16;
+            if (d->MsixOn == 0)                                     // first bind: enable with everything masked
+            {
+                Pci.Write32(b, dv, f, cap, (h0 & 0xFFFF) | ((ctl | 0xC000u) << 16));
+                MsixMaskAll(d);
+                d->MsixOn = 1;
+            }
+            uint* e = (uint*)(d->TblAlias + (ulong)entry * 16);
+            e[3] = 1;                                               // masked while we change it
+            e[0] = 0xFEE00000u | (Apic.Id << 12);
+            e[1] = 0;
+            e[2] = vec;
+            e[3] = 0;
+
+            h0 = Pci.Read32(b, dv, f, cap);
+            ctl = h0 >> 16;
+            Pci.Write32(b, dv, f, cap, (h0 & 0xFFFF) | (((ctl | 0x8000u) & ~0x4000u) << 16));   // enable, unmask the function
+        }
+        Pci.Write32(b, dv, f, 4, cmd | CmdIntxOff);
+        return ok;
+    }
+
+    // DevMutex held, after Quiesce: mask every entry, MSI-X off, release the vectors.
+    static void MsixDown(Device* d)
+    {
+        if (d->MsixOn != 0 && d->TblAlias != 0)
+        {
+            uint b = d->Bus, dv = d->Dev, f = d->Fn, cap = d->MsixCap;
+            uint cmd = Pci.Read32(b, dv, f, 4) & 0xFFFF;            // decode and bus master are off here
+            Pci.Write32(b, dv, f, 4, cmd | CmdMem | CmdIntxOff);
+            MsixMaskAll(d);
+            uint h0 = Pci.Read32(b, dv, f, cap);
+            Pci.Write32(b, dv, f, cap, (h0 & 0xFFFF) | (((h0 >> 16) & ~0xC000u) << 16));
+            Pci.Write32(b, dv, f, 4, cmd | CmdIntxOff);
+        }
+        d->MsixOn = 0;
+        for (uint i = 0; i < d->IrqN; i++) Irqs.Free(Irqs.ByVec(d->IrqVec[i]));
+        d->IrqN = 0;
+    }
+
+    // ------------------------------------------------------------ OpIrqBind
+
+    public static int DoIrqBind(Proc* p, ulong devSlot, ulong entry)
+    {
+        if (p->Handles == null) return Rings.EInval;
+        int err = 0;
+        Device* d = Get(p, devSlot, Right.Irq, &err);
+        if (d == null) return err;
+        if (entry > 2047) return Rings.ERange;
+        int slot = Handles.Alloc(p);
+        if (slot < 0) return Rings.EBusy;
+
+        Mutex* m = Locks.DevMutex();
+        Mutex.Acquire(m);
+        int r = IrqBindLocked(p, d, (uint)entry, slot);
+        Mutex.Release(m);
+        return r;
+    }
+
+    static int IrqBindLocked(Proc* p, Device* d, uint entry, int slot)
+    {
+        if (!Apic.Active || !Sched.Ready || d->MsixCount == 0) return Rings.ENoEnt;
+        if (entry >= d->MsixCount) return Rings.ERange;
+        if (d->IrqN >= MaxIrqs) return Rings.EFull;
+        for (uint i = 0; i < d->IrqN; i++)
+            if (d->IrqEntry[i] == entry) return Rings.EBusy;
+
+        IrqObj* o = Irqs.Alloc(d, entry);
+        if (o == null) return Rings.EFull;                          // pool of 64 vectors is empty
+        if (!MsixProgram(d, entry, o->Vec)) { Irqs.Free(o); return Rings.EIo; }
+
+        d->IrqEntry[d->IrqN] = entry;
+        d->IrqVec[d->IrqN] = o->Vec;
+        d->IrqN++;
+
+        Handle* h = p->Handles + slot;
+        h->Obj = o;
+        h->Gen = o->Gen;
+        h->Va = 0;
+        h->Rights = Right.Wait | Right.Irq;                         // no Transfer: the binding belongs to the device
+        h->Kind = HandleKind.Irq;                                   // last
+        return slot;
     }
 
     // ------------------------------------------------------------ ring ops
@@ -398,7 +533,14 @@ static unsafe class Devices
 
         if (!Heap.TryAllocZero(out MemObj* o)) return Rings.ENoMem;
         if (!Heap.TryAlloc(pages, out o->Frames)) { Heap.Free(o); return Rings.ENoMem; }
-        for (ulong i = 0; i < pages; i++) o->Frames[i] = phys + i * 4096;
+        ulong tl = (ulong)d->MsixCount * 16, pl = ((ulong)d->MsixCount + 63) / 64 * 8;
+        for (ulong i = 0; i < pages; i++)
+        {
+            ulong lo = i * 4096;
+            bool hole = d->MsixCount != 0 &&
+                ((bar == d->TblBar && Overlaps(lo, d->TblOff, tl)) || (bar == d->PbaBar && Overlaps(lo, d->PbaOff, pl)));
+            o->Frames[i] = hole ? 0UL : phys + lo;                      // 0 = not mappable: touching it kills the process
+        }
         o->Pages = (uint)pages;
         o->Refs = 1;
         o->Mmio = 1;

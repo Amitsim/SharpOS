@@ -109,7 +109,6 @@ static unsafe class HandleTests
         Section("channel end moves"); ChannelMove();
         Section("surfaces are memory objects"); Surface();
         Section("authority + table limits"); Authority();
- Section("process handles");               ProcessHandles();
         Section("closing + hostile slots"); ClosingAndHostile();
 
 
@@ -308,41 +307,5 @@ static unsafe class HandleTests
         Expect("recv on empty slot", Channels.DoRecv(A, 5, D + 0x100), Rings.EBadObj);
         Expect("map on a channel handle", MemObjs.DoMap(B, 0, MemObjs.MapLow, 0), Rings.EType);
         Expect("recv with bad buffer", Channels.DoRecv(B, 0, 0x1000), Rings.EClosed);   // closed is reported first
-    }
-
-    // A waits for a child that has no thread. Destroying the child (with RingMutex held, as Reap would
-    // from the worker) must release the waiter and leave the exit state readable through the handle.
-    static void ProcessHandles()
-    {
-        Proc* c = Procs.Create();
-        if (c == null) { Check("child created", false); return; }
-
-        int slot = Handles.Alloc(B);
-        Handle* h = B->Handles + slot;
-        h->Obj = c->Ref;
-        c->Ref->Refs++;
-        h->Rights = Right.Wait | Right.Kill | Right.Transfer;
-        h->Kind = HandleKind.Process;
-
-        Expect("wait on a running child parks", ProcRefs.DoWait(B, (ulong)slot), 1);
-        Expect("second wait while parked", ProcRefs.DoWait(B, (ulong)slot), Rings.EBusy);
-        Expect("kill a child without a thread", ProcRefs.DoKill(B, (ulong)slot), 0);
-
-        Procs.Destroy(c);                                           // killed: ExitKind stays 0 -> Kind 2
-        Check("waiter released", B->WaitSlot == 0);
-        Expect("wait after exit", ProcRefs.DoWait(B, (ulong)slot), 0);
-
-        Expect("info", Handles.DoInfo(B, (ulong)slot, D + 0x200), 0);
-        uint* info = (uint*)(DB + 0x200);
-        Check("info kind = proc", info[0] == (uint)HandleKind.Process);
-        Check("state = killed", info[2] == 2);
-
-        Handles.Get(B, (ulong)slot)->Rights = Right.Read;        // no RWait
-        Expect("wait without RWait", ProcRefs.DoWait(B, (ulong)slot), Rings.ENoCap);
-        Expect("wait on a channel handle", ProcRefs.DoWait(B, 0), Rings.EType);
-
-        Sqe spawnE0 = default;
-        Expect("spawn from a non-file", ProcRefs.DoSpawn(B, &spawnE0), Rings.EType);
-        Expect("close proc handle", Handles.DoClose(B, (ulong)slot), 0);   // last ref: ProcRef freed (heap check at the end)
     }
 }

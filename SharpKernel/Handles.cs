@@ -1,4 +1,4 @@
-﻿// Handles.cs - ONE per-process handle table for everything a process can hold.
+// Handles.cs - ONE per-process handle table for everything a process can hold.
 //
 // A handle is plain data in Proc.Handles (Handles.Max entries). What a process can touch is exactly
 // what is in this table, nothing else (no global path, no global id).
@@ -18,7 +18,7 @@
 //   channel      sending a channel end MOVES it (the sender's slot is emptied); a copy would make two
 //                holders of one end and break "who is parked on this end".
 
-enum HandleKind : uint { None = 0, File = 1, Dir = 2, Channel = 3, Mem = 4, Process = 5, Device = 6 }
+enum HandleKind : uint { None = 0, File = 1, Dir = 2, Channel = 3, Mem = 4, Process = 5, Device = 6, Irq = 7 }
 
 enum Right : uint
 {
@@ -121,6 +121,13 @@ static unsafe class Handles
             Devices.Close(d);                                       // quiesce first, claimable again when Refs hits 0
             return;
         }
+        if (k == HandleKind.Irq)
+        {
+            IrqObj* o = (IrqObj*)h->Obj;
+            Heap.Fill(h, 0, (ulong)sizeof(Handle));
+            Irqs.CloseHandle(p, o);                                 // only drops the waiter: the binding belongs to the device
+            return;
+        }
         Heap.Fill(h, 0, (ulong)sizeof(Handle));
     }
 
@@ -216,6 +223,11 @@ static unsafe class Handles
                 Device* dv = (Device*)h->Obj;
                 r[2] = (dv->Bus << 16) | (dv->Dev << 8) | dv->Fn;
                 r[3] = dv->ClassCode;
+                break;
+
+            case HandleKind.Irq:
+                IrqObj* io = (IrqObj*)h->Obj;
+                r[2] = io->Vec; r[3] = io->Pending;
                 break;
         }
 

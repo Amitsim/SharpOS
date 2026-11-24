@@ -251,6 +251,8 @@ unsafe class Program
         Sched.Create((void*)(delegate*<ulong, void>)&Keyboard.InputThread, 0);
         if (!Rings.Init()) { Efi.Print("rings init FAILED\n"); Efi.Halt(); }
         if (!Procs.Init()) { Efi.Print("procs init FAILED\n"); Efi.Halt(); }
+        if (!Devices.Init()) { Efi.Print("devices init FAILED\n"); Efi.Halt(); }
+        if (!Irqs.Init()) { Efi.Print("irqs init FAILED\n"); Efi.Halt(); }
         Efi.Print("scheduler: running, input thread started\n");
         Clock.Init();
         Paging.EnablePcid();
