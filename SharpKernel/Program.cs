@@ -121,12 +121,12 @@ unsafe class Program
         KernelConsole.WriteDecimal(PciBus.XhciControllerCount);
         KernelConsole.Write(" xHCI\n");
 
-        if (InitrdFileSystem.Load(systemTable->BootServices))
+        if (Initrd.Load(systemTable->BootServices))
         {
             KernelConsole.Write("initrd: ");
-            KernelConsole.WriteDecimal(InitrdFileSystem.FileCount);
+            KernelConsole.WriteDecimal(Initrd.FileCount);
             KernelConsole.Write(" files (");
-            KernelConsole.WriteDecimal((uint)(InitrdFileSystem.TotalSize / 1024));
+            KernelConsole.WriteDecimal((uint)(Initrd.TotalSize / 1024));
             KernelConsole.Write(" KiB)\n");
         }
         else
@@ -153,13 +153,13 @@ unsafe class Program
         Processor.InstallBsp();
         KernelConsole.Write("GDT + IDT + PIC + PIT installed\n");
 
-        KeyboardDriver.InitializeHardware();
+        Keyboard.InitializeHardware();
         KernelConsole.Write("i8042: ctrl=");
-        KernelConsole.Write(KeyboardDriver.IsPresent ? "yes" : "NO");
+        KernelConsole.Write(Keyboard.IsPresent ? "yes" : "NO");
         KernelConsole.Write(" reset=");
-        KernelConsole.Write(KeyboardDriver.IsResetSuccessful ? "ok" : "fail");
+        KernelConsole.Write(Keyboard.IsResetSuccessful ? "ok" : "fail");
         KernelConsole.Write(" translated=");
-        KernelConsole.Write(KeyboardDriver.IsTranslated ? "yes" : "NO");
+        KernelConsole.Write(Keyboard.IsTranslated ? "yes" : "NO");
         KernelConsole.Write("\n");
 
         Processor.Sti();
@@ -235,7 +235,7 @@ unsafe class Program
             KernelConsole.Write("apic init failed, staying on PIC\n");
         }
 
-        XhciController.AutoStart();
+        Xhci.AutoStart();
 
         if (!Scheduler.Initialize())
         {
@@ -243,7 +243,7 @@ unsafe class Program
             KernelConsole.HaltForever();
         }
 
-        Scheduler.Create((void*)(delegate*<ulong, void>)&KeyboardDriver.InputThread, 0);
+        Scheduler.Create((void*)(delegate*<ulong, void>)&Keyboard.InputThread, 0);
 
         if (!RingDispatcher.Initialize())
         {
@@ -280,9 +280,9 @@ unsafe class Program
         KernelConsole.Write(PageTables.IsPcidEnabled ? "tlb: PGE + PCID\n" : "tlb: PGE\n");
         Smp.Start();
 
-        if (!XhciController.IsKeyboardActive)
+        if (!Xhci.IsKeyboardActive)
         {
-            KeyboardDriver.LiveTest(10);
+            Keyboard.LiveTest(10);
         }
 
         InitLauncher.Run();

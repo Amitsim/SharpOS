@@ -62,13 +62,13 @@ internal static unsafe class Program
         }
 
         Check("data arrived from device", client.BufferVa[0] != 0xEE || client.BufferVa[1] != 0xEE || client.BufferVa[510] != 0xEE);
-        Check("read past slice end rejected", client.Read(client.BlockCount, 1, 0) == (int)KernelStatus.OutOfRange);
-        Check("misaligned buffer offset rejected", client.Read(0, 1, byteOffset: 512) == (int)KernelStatus.Invalid);
-        Check("oversized transfer rejected", client.Read(0, maxBufferBlocks + 1, 0) == (int)KernelStatus.OutOfRange);
+        Check("read past slice end rejected", client.Read(client.BlockCount, 1, 0) == (int)KernelResult.OutOfRange);
+        Check("misaligned buffer offset rejected", client.Read(0, 1, byteOffset: 512) == (int)KernelResult.Invalid);
+        Check("oversized transfer rejected", client.Read(0, maxBufferBlocks + 1, 0) == (int)KernelResult.OutOfRange);
 
         if (!client.IsWritable)
         {
-            Check("write on read-only slice rejected", client.Write(0, 1, 0) == (int)KernelStatus.NoCapability);
+            Check("write on read-only slice rejected", client.Write(0, 1, 0) == (int)KernelResult.NoCapability);
         }
 
         if (client.BlockCount >= 2)

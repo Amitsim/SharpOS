@@ -191,7 +191,7 @@ public static unsafe partial class Shell
 
     private static void ScanRawScancodes()
     {
-        if (!BootHandoff.HasBootServicesExited || KeyboardDriver.IsIrqMode)
+        if (!BootHandoff.HasBootServicesExited || Keyboard.IsIrqMode)
         {
             KernelConsole.Write("  (needs polling mode after exit)\n");
             return;
@@ -232,7 +232,7 @@ public static unsafe partial class Shell
 
     private static void RunXhciInit()
     {
-        if (XhciController.IsKeyboardActive)
+        if (Xhci.IsKeyboardActive)
         {
             KernelConsole.Write("  (xHCI is running the USB keyboard; reboot to rerun)\n");
             return;
@@ -251,29 +251,29 @@ public static unsafe partial class Shell
             return;
         }
 
-        if (!XhciController.IsReady && !XhciController.Initialize(PciBus.FirstXhciAddress))
+        if (!Xhci.IsReady && !Xhci.Initialize(PciBus.FirstXhciAddress))
         {
             KernelConsole.Write("  init failed: ");
-            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
             return;
         }
 
-        XhciController.DumpCaps();
-        if (XhciController.Reset())
+        Xhci.DumpCaps();
+        if (Xhci.Reset())
         {
             KernelConsole.Write("  reset ok\n");
         }
         else
         {
             KernelConsole.Write("  reset FAILED: ");
-            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
         }
-        XhciController.DumpOp();
+        Xhci.DumpOp();
     }
 
     private static void RunXhciStart()
     {
-        if (XhciController.IsKeyboardActive)
+        if (Xhci.IsKeyboardActive)
         {
             KernelConsole.Write("  (xHCI is running the USB keyboard; reboot to rerun)\n");
             return;
@@ -292,48 +292,48 @@ public static unsafe partial class Shell
             return;
         }
 
-        if (!XhciController.IsReady && !XhciController.Initialize(PciBus.FirstXhciAddress))
+        if (!Xhci.IsReady && !Xhci.Initialize(PciBus.FirstXhciAddress))
         {
             KernelConsole.Write("  init failed: ");
-            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
             return;
         }
 
-        if (!XhciController.IsResetDone && !XhciController.Reset())
+        if (!Xhci.IsResetDone && !Xhci.Reset())
         {
             KernelConsole.Write("  reset failed: ");
-            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
             return;
         }
 
-        if (!XhciController.Start())
+        if (!Xhci.Start())
         {
             KernelConsole.Write("  start failed: ");
-            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
             return;
         }
 
         KernelConsole.Write("  controller running\n");
-        XhciController.DumpRings();
+        Xhci.DumpRings();
 
-        if (XhciController.NoOp())
+        if (Xhci.NoOp())
         {
             KernelConsole.Write("  No-Op completed, code ");
-            KernelConsole.WriteDecimal(XhciController.LastCompletionCode);
-            KernelConsole.Write(XhciController.LastCompletionCode == 1 ? " (success)\n" : " (unexpected)\n");
+            KernelConsole.WriteDecimal(Xhci.LastCompletionCode);
+            KernelConsole.Write(Xhci.LastCompletionCode == 1 ? " (success)\n" : " (unexpected)\n");
         }
         else
         {
             KernelConsole.Write("  No-Op FAILED: ");
-            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
             return;
         }
 
-        XhciController.ScanPorts();
+        Xhci.ScanPorts();
         KernelConsole.Write("  events skipped/drained: ");
-        KernelConsole.WriteDecimal(XhciController.SkippedEventCount);
+        KernelConsole.WriteDecimal(Xhci.SkippedEventCount);
         KernelConsole.Write("/");
-        KernelConsole.WriteDecimal(XhciController.DrainEvents());
+        KernelConsole.WriteDecimal(Xhci.DrainEvents());
         KernelConsole.Write("\n");
     }
 

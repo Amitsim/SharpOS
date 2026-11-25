@@ -286,7 +286,7 @@ public static unsafe class Processor
         ulong pcPage = PhysicalMemoryAllocator.AllocatePage().Value;
         ulong tablePage = PhysicalMemoryAllocator.AllocatePage().Value;
 
-        if (s_gdtPage == 0 || s_idtPage == 0 || s_tssPage == 0 || pcPage == 0 || tablePage == 0 || !KeyboardDriver.Initialize())
+        if (s_gdtPage == 0 || s_idtPage == 0 || s_tssPage == 0 || pcPage == 0 || tablePage == 0 || !Keyboard.Initialize())
             return false;
 
         PhysicalMemoryAllocator.ZeroPages(new PhysicalAddress(s_gdtPage), 1);
@@ -501,7 +501,7 @@ public static unsafe class Processor
                 SystemInfoPage.Update();
                 tick = true;
             }
-            else if (vector == 33) KeyboardDriver.OnIrq();
+            else if (vector == 33) Keyboard.OnIrq();
             else if (vector == RescheduleVector) { RescheduleIpis++; tick = true; }
             else if (vector == TlbShootdownVector) { TlbIpis++; PageTables.ServiceShootdownIpi(); }
             else if (vector == HaltVector) { LocalApic.SignalEndOfInterrupt(); Cli(); while (true) Hlt(); }
@@ -521,7 +521,7 @@ public static unsafe class Processor
             }
 
             if (vector == 32) { EarlyTicks++; SystemInfoPage.Update(); tick = true; }
-            else if (vector == 33) KeyboardDriver.OnIrq();
+            else if (vector == 33) Keyboard.OnIrq();
 
             if (vector >= 40) Out(0xA0, 0x20);
             Out(0x20, 0x20);

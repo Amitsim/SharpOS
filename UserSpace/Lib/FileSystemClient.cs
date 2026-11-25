@@ -41,7 +41,7 @@ public struct FileSystemReply
 
 public unsafe struct FileSystemClient
 {
-    public const ulong DefaultBufferVa = KernelMemoryLayout.MapRangeStart + (1UL << 37);
+    public const ulong DefaultBufferVa = MemoryLayout.MapRangeStart + (1UL << 37);
 
     public int Channel;
     public int BufferHandle;
@@ -87,7 +87,7 @@ public unsafe struct FileSystemClient
         attributes = 0;
         if (length == 0 || length > 255 || length > BufferPages * 4096)
         {
-            return (int)KernelStatus.OutOfRange;
+            return (int)KernelResult.OutOfRange;
         }
 
         for (uint i = 0; i < length; i++) BufferVa[i] = name[i];
@@ -150,7 +150,7 @@ public unsafe struct FileSystemClient
 
         byte* leafStart = end;
         while (leafStart > path && leafStart[-1] != (byte)'/') leafStart--;
-        if (end == leafStart) return (int)KernelStatus.Invalid;
+        if (end == leafStart) return (int)KernelResult.Invalid;
 
         leafName = leafStart;
         leafLength = (uint)(end - leafStart);
@@ -230,7 +230,7 @@ public unsafe struct FileSystemClient
 
     public int Create(uint dirNode, byte* name, uint length, bool isDirectory)
     {
-        if (length == 0 || length > 255 || length > BufferPages * 4096) return (int)KernelStatus.OutOfRange;
+        if (length == 0 || length > 255 || length > BufferPages * 4096) return (int)KernelResult.OutOfRange;
         for (uint i = 0; i < length; i++) BufferVa[i] = name[i];
 
         var req = new FileSystemRequest
@@ -291,7 +291,7 @@ public unsafe struct FileSystemClient
 
     public int Unlink(uint dirNode, byte* name, uint length, bool isDirectory)
     {
-        if (length == 0 || length > 255 || length > BufferPages * 4096) return (int)KernelStatus.OutOfRange;
+        if (length == 0 || length > 255 || length > BufferPages * 4096) return (int)KernelResult.OutOfRange;
         for (uint i = 0; i < length; i++) BufferVa[i] = name[i];
 
         var req = new FileSystemRequest
@@ -326,7 +326,7 @@ public unsafe struct FileSystemClient
             return rep.Status;
         }
 
-        if (handle < 0) return (int)KernelStatus.Invalid;
+        if (handle < 0) return (int)KernelResult.Invalid;
         newClientChannel = handle;
         return 0;
     }

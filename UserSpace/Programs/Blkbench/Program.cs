@@ -13,7 +13,7 @@ internal static unsafe class Program
         elapsedTicks = 0;
         uint blocks = pagesPerRequest * 4096 / client.BlockSize;
         ulong totalRequests = TotalBenchmarkedBytes / (pagesPerRequest * 4096UL);
-        if (client.BlockCount < blocks) return (int)KernelStatus.OutOfRange;
+        if (client.BlockCount < blocks) return (int)KernelResult.OutOfRange;
 
         ChannelMessageRecord record = default;
         ulong currentLba = 0;
@@ -52,7 +52,7 @@ internal static unsafe class Program
                 BlockReply* reply = (BlockReply*)record.Data;
                 if (record.Type != ((uint)BlockOperation.Read | RpcChannel.ReplyFlag) || reply->Status != 0)
                 {
-                    return reply->Status < 0 ? reply->Status : (int)KernelStatus.IOError;
+                    return reply->Status < 0 ? reply->Status : (int)KernelResult.IoError;
                 }
 
                 inflight--;

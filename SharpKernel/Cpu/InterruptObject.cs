@@ -133,7 +133,7 @@ public unsafe struct InterruptObject
 
     public static int Acknowledge(Process* process, ulong slot)
     {
-        if (!process->Handles.TryGet(slot, HandleKind.Irq, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, HandleKind.Irq, out Handle* handle, out KernelResult error))
         {
             return (int)error;
         }
@@ -143,7 +143,7 @@ public unsafe struct InterruptObject
         {
             if (!irq->_isBound || irq->_generation != handle->Generation)
             {
-                return (int)KernelStatus.Closed;
+                return (int)KernelResult.Closed;
             }
 
             int count = (int)irq->_pendingCount;
@@ -161,7 +161,7 @@ public unsafe struct InterruptObject
                 return 1;
             }
 
-            return _waiter.Arm(waiter) ? 0 : (int)KernelStatus.Busy;
+            return _waiter.Arm(waiter) ? 0 : (int)KernelResult.Busy;
         }
     }
 

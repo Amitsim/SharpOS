@@ -37,7 +37,7 @@ public readonly unsafe struct Deadline
         get
         {
             Syscall.MemoryBarrier();
-            return *(ulong*)(KernelMemoryLayout.InfoVa + 8);
+            return *(ulong*)(MemoryLayout.InfoVa + 8);
         }
     }
 

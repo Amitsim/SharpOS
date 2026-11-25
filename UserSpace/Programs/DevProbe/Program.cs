@@ -56,10 +56,10 @@ internal static unsafe class Program
         int barHandle = Syscall.OpenDeviceBar(0, targetBar);
         if (barHandle < 0) Fail("DeviceOpenBar", barHandle);
 
-        rc = Syscall.MapMemory(barHandle, KernelMemoryLayout.MapRangeStart, writable: true);
+        rc = Syscall.MapMemory(barHandle, MemoryLayout.MapRangeStart, writable: true);
         if (rc < 0) Fail("MemoryMap", rc);
 
-        byte* registers = (byte*)KernelMemoryLayout.MapRangeStart;
+        byte* registers = (byte*)MemoryLayout.MapRangeStart;
         var r0 = new MmioRegister32(registers, 0);
         var r8 = new MmioRegister32(registers, 8);
         uint cap0 = r0.Read();

@@ -45,7 +45,7 @@ internal static unsafe class Program
     private const uint MaxBuffersPerClient = 4;
     private const uint NoBufferId = 0xFFFFFFFFu;
 
-    private static NvmeController s_controller;
+    private static Nvme s_controller;
     private static ClientSession* s_clients;
     private static RegisteredBuffer* s_buffers;
     private static InflightRequest* s_requests;
@@ -63,7 +63,7 @@ internal static unsafe class Program
 
     private static int SendReply(int clientIndex, uint op, uint tag, int status, ulong a0 = 0, ulong a1 = 0, ulong a2 = 0, int attachedHandle = -1)
     {
-        if (s_clients[clientIndex].State != 1) return (int)KernelStatus.Closed;
+        if (s_clients[clientIndex].State != 1) return (int)KernelResult.Closed;
 
         var reply = new BlockReply
         {
@@ -108,14 +108,14 @@ internal static unsafe class Program
 
         if (attachedHandle < 0)
         {
-            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelStatus.Invalid);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelResult.Invalid);
             return;
         }
 
         if (client->BufferCount >= MaxBuffersPerClient)
         {
             Syscall.Close(attachedHandle);
-            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelStatus.QuotaExceeded);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelResult.QuotaExceeded);
             return;
         }
 
@@ -132,7 +132,7 @@ internal static unsafe class Program
         if (bufferId < 0)
         {
             Syscall.Close(attachedHandle);
-            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelStatus.Full);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelResult.Full);
             return;
         }
 
@@ -148,7 +148,7 @@ internal static unsafe class Program
         {
             Syscall.UnmapDma(0, attachedHandle);
             Syscall.Close(attachedHandle);
-            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelStatus.OutOfRange);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Register, tag, (int)KernelResult.OutOfRange);
             return;
         }
 
@@ -167,13 +167,13 @@ internal static unsafe class Program
         RegisteredBuffer* buf = GetClientBuffer(clientIndex, request->BufferId);
         if (buf == null)
         {
-            SendErrorReply(clientIndex, (uint)BlockOperation.Unregister, request->Tag, (int)KernelStatus.BadObject);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Unregister, request->Tag, (int)KernelResult.BadObject);
             return;
         }
 
         if (buf->BusyCount != 0)
         {
-            SendErrorReply(clientIndex, (uint)BlockOperation.Unregister, request->Tag, (int)KernelStatus.Busy);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Unregister, request->Tag, (int)KernelResult.Busy);
             return;
         }
 
@@ -192,49 +192,49 @@ internal static unsafe class Program
 
         if (isWrite && client->IsWritable == 0)
         {
-            SendErrorReply(clientIndex, op, tag, (int)KernelStatus.NoCapability);
+            SendErrorReply(clientIndex, op, tag, (int)KernelResult.NoCapability);
             return;
         }
 
         RegisteredBuffer* buf = GetClientBuffer(clientIndex, request->BufferId);
         if (buf == null)
         {
-            SendErrorReply(clientIndex, op, tag, (int)KernelStatus.BadObject);
+            SendErrorReply(clientIndex, op, tag, (int)KernelResult.BadObject);
             return;
         }
 
-        if (request->Count == 0 || request->Count > NvmeController.GetMaxBlocks(in s_controller))
+        if (request->Count == 0 || request->Count > Nvme.GetMaxBlocks(in s_controller))
         {
-            SendErrorReply(clientIndex, op, tag, (int)KernelStatus.OutOfRange);
+            SendErrorReply(clientIndex, op, tag, (int)KernelResult.OutOfRange);
             return;
         }
 
         if (request->Lba >= client->SliceBlockCount || request->Count > client->SliceBlockCount - request->Lba)
         {
-            SendErrorReply(clientIndex, op, tag, (int)KernelStatus.OutOfRange);
+            SendErrorReply(clientIndex, op, tag, (int)KernelResult.OutOfRange);
             return;
         }
 
         if ((request->Offset & 0xFFF) != 0)
         {
-            SendErrorReply(clientIndex, op, tag, (int)KernelStatus.Invalid);
+            SendErrorReply(clientIndex, op, tag, (int)KernelResult.Invalid);
             return;
         }
 
         ulong byteLength = (ulong)request->Count * s_controller.BlockSize;
         if ((ulong)request->Offset + byteLength > (ulong)buf->PageCount * 4096)
         {
-            SendErrorReply(clientIndex, op, tag, (int)KernelStatus.OutOfRange);
+            SendErrorReply(clientIndex, op, tag, (int)KernelResult.OutOfRange);
             return;
         }
 
         if (client->OutCount >= BlockClient.MaxInflightRequests)
         {
-            SendErrorReply(clientIndex, op, tag, (int)KernelStatus.Busy);
+            SendErrorReply(clientIndex, op, tag, (int)KernelResult.Busy);
             return;
         }
 
-        int tagSlot = NvmeController.StartScatterGather(
+        int tagSlot = Nvme.StartScatterGather(
             ref s_controller,
             op: isWrite ? 0x01u : 0x02u,
             lba: client->SliceStartLba + request->Lba,
@@ -270,11 +270,11 @@ internal static unsafe class Program
 
         if (client->OutCount >= BlockClient.MaxInflightRequests)
         {
-            SendErrorReply(clientIndex, (uint)BlockOperation.Flush, request->Tag, (int)KernelStatus.Busy);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Flush, request->Tag, (int)KernelResult.Busy);
             return;
         }
 
-        int tagSlot = NvmeController.StartFlush(ref s_controller);
+        int tagSlot = Nvme.StartFlush(ref s_controller);
         if (tagSlot < 0)
         {
             SendErrorReply(clientIndex, (uint)BlockOperation.Flush, request->Tag, tagSlot);
@@ -298,14 +298,14 @@ internal static unsafe class Program
 
         if (lba > client->SliceBlockCount)
         {
-            SendErrorReply(clientIndex, (uint)BlockOperation.Slice, request->Tag, (int)KernelStatus.OutOfRange);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Slice, request->Tag, (int)KernelResult.OutOfRange);
             return;
         }
 
         if (count == 0) count = client->SliceBlockCount - lba;
         if (count > client->SliceBlockCount - lba)
         {
-            SendErrorReply(clientIndex, (uint)BlockOperation.Slice, request->Tag, (int)KernelStatus.OutOfRange);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Slice, request->Tag, (int)KernelResult.OutOfRange);
             return;
         }
 
@@ -321,7 +321,7 @@ internal static unsafe class Program
 
         if (newClientIndex < 0)
         {
-            SendErrorReply(clientIndex, (uint)BlockOperation.Slice, request->Tag, (int)KernelStatus.Full);
+            SendErrorReply(clientIndex, (uint)BlockOperation.Slice, request->Tag, (int)KernelResult.Full);
             return;
         }
 
@@ -363,7 +363,7 @@ internal static unsafe class Program
 
         if (record.Length < (uint)sizeof(BlockRequest))
         {
-            SendErrorReply(clientIndex, op, record.Length >= 4 ? request->Tag : 0, (int)KernelStatus.Invalid);
+            SendErrorReply(clientIndex, op, record.Length >= 4 ? request->Tag : 0, (int)KernelResult.Invalid);
             if (handle >= 0) Syscall.Close(handle);
             return;
         }
@@ -385,19 +385,19 @@ internal static unsafe class Program
                 0,
                 (ulong)s_controller.BlockSize | ((ulong)s_clients[clientIndex].IsWritable << 32),
                 s_clients[clientIndex].SliceBlockCount,
-                NvmeController.GetMaxBlocks(in s_controller));
+                Nvme.GetMaxBlocks(in s_controller));
         }
         else if (op == (uint)BlockOperation.Unregister) HandleUnregister(clientIndex, request);
         else if (op == (uint)BlockOperation.Read || op == (uint)BlockOperation.Write) HandleIo(clientIndex, request, op);
         else if (op == (uint)BlockOperation.Flush) HandleFlush(clientIndex, request);
         else if (op == (uint)BlockOperation.Slice) HandleSlice(clientIndex, request);
-        else SendErrorReply(clientIndex, op, request->Tag, (int)KernelStatus.Invalid);
+        else SendErrorReply(clientIndex, op, request->Tag, (int)KernelResult.Invalid);
     }
         }
 
     private static void CompleteRequests()
     {
-        while (NvmeController.TryReap(ref s_controller, out int tag, out int status))
+        while (Nvme.TryReap(ref s_controller, out int tag, out int status))
         {
             InflightRequest* req = s_requests + tag;
             if (req->InUse == 0) continue;
@@ -411,7 +411,7 @@ internal static unsafe class Program
             }
 
             s_clients[clientIdx].OutCount--;
-            SendErrorReply(clientIdx, req->Operation, req->Tag, status == 0 ? 0 : (int)KernelStatus.IOError);
+            SendErrorReply(clientIdx, req->Operation, req->Tag, status == 0 ? 0 : (int)KernelResult.IoError);
         }
     }
 
@@ -439,7 +439,7 @@ internal static unsafe class Program
             Fail("requires Device handle in slot 0 and master channel in slot 1", -1);
         }
 
-        const ulong ServerMemoryVa = KernelMemoryLayout.MapRangeStart + (1UL << 35);
+        const ulong ServerMemoryVa = MemoryLayout.MapRangeStart + (1UL << 35);
         int memHandle = Syscall.CreateMemory(4, contiguous: false);
         if (memHandle < 0) Fail("MemoryCreate server state", memHandle);
 
@@ -452,7 +452,7 @@ internal static unsafe class Program
         s_requests = (InflightRequest*)(p + 1024);
         s_dmaFrameList = (ulong*)(p + 2048);
 
-        rc = NvmeController.Initialize(out s_controller, deviceHandle: 0);
+        rc = Nvme.Initialize(out s_controller, deviceHandle: 0);
         if (rc < 0) Fail("NvmeController.Initialize", rc);
 
         s_clients[0].Slot = 1;
@@ -504,7 +504,7 @@ internal static unsafe class Program
                         if (s_clients[ci].State != 1) break;
                         continue;
                     }
-                    if (r == (int)KernelStatus.Closed)
+                    if (r == (int)KernelResult.Closed)
                     {
                         s_clients[ci].State = 2;
                     }
@@ -546,7 +546,7 @@ internal static unsafe class Program
             Syscall.WaitAny(waitMask);
         }
 
-        NvmeController.Stop(ref s_controller);
+        Nvme.Stop(ref s_controller);
         Syscall.Print("blkd: no clients remaining, exit\n");
         Syscall.Exit(0);
     }

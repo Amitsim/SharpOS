@@ -21,7 +21,7 @@ internal static unsafe class Program
         byte* command = Syscall.Argv[1];
         if (!client.IsWritable)
         {
-            Fail("volume is read-only", (int)KernelStatus.ReadOnly);
+            Fail("volume is read-only", (int)KernelResult.ReadOnly);
         }
 
         if (Ascii.Equals(command, "sync"))
@@ -49,7 +49,7 @@ internal static unsafe class Program
         else
         {
             int node = client.Lookup((uint)parentNode, leafName, leafLength, out ulong size, out _);
-            if (node == (int)KernelStatus.NotFound)
+            if (node == (int)KernelResult.NotFound)
             {
                 node = client.Create((uint)parentNode, leafName, leafLength, isDirectory: false);
             }

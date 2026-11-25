@@ -65,7 +65,7 @@ internal static unsafe class Program
                 return *(uint*)record.Data;
             }
 
-            if (status == (int)KernelStatus.Closed)
+            if (status == (int)KernelResult.Closed)
             {
                 Syscall.Close((int)s_inputSlot);
                 s_hasInput = false;
@@ -140,11 +140,11 @@ internal static unsafe class Program
         byte* argBlock = stackalloc byte[256];
         int len = 0;
         while (commandLine[len] != 0 && len < 250) len++;
-        if (commandLine[len] != 0) return (int)KernelStatus.TooBig;
+        if (commandLine[len] != 0) return (int)KernelResult.TooBig;
 
         for (int i = 0; i <= len; i++) argBlock[i] = commandLine[i];
         int blockBytes = TokenizeArguments(argBlock);
-        if (blockBytes == 0) return (int)KernelStatus.Invalid;
+        if (blockBytes == 0) return (int)KernelResult.Invalid;
 
         int nameLen = 0;
         while (argBlock[nameLen] != 0) nameLen++;
@@ -482,7 +482,7 @@ internal static unsafe class Program
             Syscall.Close(pid);
         }
 
-        CheckAssertion("quota exceeded refused", SpawnProcess(childCmd, empty, 0, quotaPages: 1_000_000) == (int)KernelStatus.QuotaExceeded);
+        CheckAssertion("quota exceeded refused", SpawnProcess(childCmd, empty, 0, quotaPages: 1_000_000) == (int)KernelResult.QuotaExceeded);
 
         pid = SpawnProcess(childCmd, empty, 0, quotaPages: 64);
         CheckAssertion("minimum quota executes child", pid >= 0);

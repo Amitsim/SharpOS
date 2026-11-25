@@ -96,8 +96,8 @@ public static unsafe class LocalApic
         IsActive = true;
         if (kbdRouted)
         {
-            KeyboardDriver.Poll();
-            KeyboardDriver.SetIrq(true);
+            Keyboard.Poll();
+            Keyboard.SetIrq(true);
             IsKeyboardIrqActive = true;
         }
 

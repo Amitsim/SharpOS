@@ -114,7 +114,7 @@ public static unsafe class KernelConsole
         EfiInputKey key = default;
         if (BootHandoff.HasBootServicesExited)
         {
-            key.UnicodeChar = (char)KeyboardDriver.ReadBlocking();
+            key.UnicodeChar = (char)Keyboard.ReadBlocking();
             return key;
         }
 

@@ -6,7 +6,7 @@ using SharpKernel.Processes;
 
 public static unsafe partial class Shell
 {
-    private const ulong Ring3CodeVa = KernelMemoryLayout.UserLow;
+    private const ulong Ring3CodeVa = MemoryLayout.UserLow;
     private const ulong Ring3StackVa = Ring3CodeVa + 0x10000;
     private const string AsmRing = "0010000000010000";
     private const string AsmStub = "0000000000010000";

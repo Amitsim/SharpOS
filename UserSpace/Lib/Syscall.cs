@@ -18,7 +18,7 @@ public static unsafe class Syscall
     // Opaque indirect call to kernel stub (ret at StubVa+0x20).
     public static void MemoryBarrier()
     {
-        ((delegate* unmanaged<void>)(KernelMemoryLayout.StubVa + 0x20))();
+        ((delegate* unmanaged<void>)(MemoryLayout.StubVa + 0x20))();
     }
 
     public static int Call(
@@ -32,8 +32,8 @@ public static unsafe class Syscall
     {
         unchecked
         {
-            uint* ringHeader = (uint*)KernelMemoryLayout.RingVa;
-            SubmissionQueueEntry* sqe = (SubmissionQueueEntry*)(KernelMemoryLayout.RingVa + 0x1000) + (s_sqTail & 63);
+            uint* ringHeader = (uint*)MemoryLayout.RingVa;
+            SubmissionQueueEntry* sqe = (SubmissionQueueEntry*)(MemoryLayout.RingVa + 0x1000) + (s_sqTail & 63);
 
             sqe->Op = op;
             sqe->Flags = 0;
@@ -49,9 +49,9 @@ public static unsafe class Syscall
             ringHeader[1] = s_sqTail;
 
             // Doorbell 0x101: submit and block until the batch completes or parks
-            ((delegate* unmanaged<ulong, ulong>)(KernelMemoryLayout.StubVa + 0x10))(0x101);
+            ((delegate* unmanaged<ulong, ulong>)(MemoryLayout.StubVa + 0x10))(0x101);
 
-            CompletionQueueEntry* cqe = (CompletionQueueEntry*)(KernelMemoryLayout.RingVa + 0x100) + (s_cqHead & 127);
+            CompletionQueueEntry* cqe = (CompletionQueueEntry*)(MemoryLayout.RingVa + 0x100) + (s_cqHead & 127);
             int result = cqe->Result;
 
             s_cqHead++;
@@ -62,7 +62,7 @@ public static unsafe class Syscall
 
     public static void InitializeArguments()
     {
-        ulong stackPointer = *(ulong*)KernelMemoryLayout.StartBlockVa;
+        ulong stackPointer = *(ulong*)MemoryLayout.StartBlockVa;
         if (stackPointer == 0) return;
 
         ulong* words = (ulong*)stackPointer;
@@ -139,7 +139,7 @@ public static unsafe class Syscall
         while (true)
         {
             int result = Call(RingOperation.WaitAny, handleMask);
-            if (result != KernelMemoryLayout.WaitAnyParked)
+            if (result != MemoryLayout.WaitAnyParked)
             {
                 return result;
             }

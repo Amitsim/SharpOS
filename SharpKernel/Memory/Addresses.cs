@@ -55,9 +55,9 @@ public readonly unsafe struct VirtualAddress
     public VirtualAddress AlignUp(ulong alignment) => new((Value + alignment - 1) & ~(alignment - 1));
 
     public bool IsInUserRange(ulong byteLength) =>
-        Value >= KernelMemoryLayout.UserLow &&
-        Value < KernelMemoryLayout.UserTop &&
-        byteLength <= KernelMemoryLayout.UserTop - Value;
+        Value >= MemoryLayout.UserLow &&
+        Value < MemoryLayout.UserTop &&
+        byteLength <= MemoryLayout.UserTop - Value;
 
     public static VirtualAddress operator +(VirtualAddress a, ulong offset) => new(a.Value + offset);
     public static VirtualAddress operator -(VirtualAddress a, ulong offset) => new(a.Value - offset);

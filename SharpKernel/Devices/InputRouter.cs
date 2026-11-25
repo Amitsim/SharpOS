@@ -20,7 +20,7 @@ public static unsafe class InputRouter
     {
         using (Locks.Input.Enter())
         {
-            KeyboardDriver.FlushEvents();
+            Keyboard.FlushEvents();
             Channel* oldFocus = FocusChannel;
             FocusChannel = channel;
             IsActive = true;
@@ -46,7 +46,7 @@ public static unsafe class InputRouter
             }
         }
 
-        KeyboardDriver.FlushEvents();
+        Keyboard.FlushEvents();
     }
 
     public static void ReleaseUnused(Channel* channel)
@@ -61,18 +61,18 @@ public static unsafe class InputRouter
     {
         if (!process->IsTrusted)
         {
-            return (int)KernelStatus.NoCapability;
+            return (int)KernelResult.NoCapability;
         }
 
         if (!process->Handles.TryAllocateSlot(out int slot))
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
         Channel* channel = Channel.CreateKernelChannel(process->Handles.GetPointer(slot));
         if (channel == null)
         {
-            return (int)KernelStatus.OutOfMemory;
+            return (int)KernelResult.OutOfMemory;
         }
 
         process->Handles[slot].Rights |= HandleRights.Transfer;
@@ -99,7 +99,7 @@ public static unsafe class InputRouter
             {
                 uint* events = stackalloc uint[5 * 16];
                 uint count = 0;
-                while (count < 16 && KeyboardDriver.TryPopEvent(events + count * 5))
+                while (count < 16 && Keyboard.TryPopEvent(events + count * 5))
                 {
                     count++;
                 }
@@ -107,7 +107,7 @@ public static unsafe class InputRouter
                 for (uint i = 0; i < count; i++)
                 {
                     uint* evt = events + i * 5;
-                    if (evt[0] == EventKeyDown && evt[1] == (uint)'c' && (evt[2] & KeyboardDriver.ModCtrl) != 0 && TryKillFocused(target))
+                    if (evt[0] == EventKeyDown && evt[1] == (uint)'c' && (evt[2] & Keyboard.ModCtrl) != 0 && TryKillFocused(target))
                     {
                         continue;
                     }

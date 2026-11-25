@@ -25,7 +25,7 @@ public unsafe struct EfiFile
     public delegate* unmanaged<EfiFile*, ulong, ulong> SetPosition;
 }
 
-public static unsafe class InitrdFileSystem
+public static unsafe class Initrd
 {
     public const uint RamGeneration = 0xFFFFFFFFu;
 
@@ -79,7 +79,7 @@ public static unsafe class InitrdFileSystem
         return true;
     }
 
-    public static KernelStatus OpenAt(char* path, int length, Handle* handle, HandleRights allowedRights)
+    public static KernelResult OpenAt(char* path, int length, Handle* handle, HandleRights allowedRights)
     {
         while (length > 0 && (path[0] == '/' || path[0] == '\\'))
         {
@@ -91,24 +91,24 @@ public static unsafe class InitrdFileSystem
         {
             InitializeRootHandle(handle);
             handle->Rights &= allowedRights;
-            return KernelStatus.Ok;
+            return KernelResult.Ok;
         }
 
         for (int i = 0; i < length; i++)
         {
-            if (path[i] == '/' || path[i] == '\\') return KernelStatus.NotFound;
+            if (path[i] == '/' || path[i] == '\\') return KernelResult.NotFound;
         }
 
         if ((length == 1 && path[0] == '.') || (length == 2 && path[0] == '.' && path[1] == '.'))
         {
-            return KernelStatus.Invalid;
+            return KernelResult.Invalid;
         }
 
         int index = FindEntry(path, length);
-        if (index < 0) return KernelStatus.NotFound;
+        if (index < 0) return KernelResult.NotFound;
 
         PopulateFileHandle(handle, (uint)index, allowedRights);
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 
     public static int ReadBytes(uint fileStart, uint fileSize, uint position, byte* destination, uint count)

@@ -49,7 +49,7 @@ public enum RingOperation : uint
     UnmapDma = 42,
 }
 
-public static class KernelMemoryLayout
+public static class MemoryLayout
 {
     public const ulong SystemVa = 0x0000010000000000UL; // PML4 slot 2: mapped in every process
     public const ulong StubVa = SystemVa;
@@ -96,7 +96,7 @@ public struct CompletionQueueEntry
 }
 
 /// <summary>
-/// Read-only shared page mapped at <see cref="KernelMemoryLayout.InfoVa"/> (seqlock-protected).
+/// Read-only shared page mapped at <see cref="MemoryLayout.InfoVa"/> (seqlock-protected).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SharedSystemInfo

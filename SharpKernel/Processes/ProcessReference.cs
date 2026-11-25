@@ -111,7 +111,7 @@ public unsafe struct ProcessReference
                 return 1;
             }
 
-            return _waiter.Arm(waiter) ? 0 : (int)KernelStatus.Busy;
+            return _waiter.Arm(waiter) ? 0 : (int)KernelResult.Busy;
         }
     }
 
@@ -121,10 +121,10 @@ public unsafe struct ProcessReference
     {
         if (process->WaitSet != 0)
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
-        if (!process->Handles.TryGet(slot, HandleKind.Process, HandleRights.Wait, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, HandleKind.Process, HandleRights.Wait, out Handle* handle, out KernelResult error))
         {
             return (int)error;
         }
@@ -139,7 +139,7 @@ public unsafe struct ProcessReference
 
             if (!reference->_waiter.Arm(process))
             {
-                return (int)KernelStatus.Busy;
+                return (int)KernelResult.Busy;
             }
 
             ulong slotBit = 1UL << (int)slot;
@@ -149,9 +149,9 @@ public unsafe struct ProcessReference
         }
     }
 
-    public static KernelStatus Kill(Process* process, ulong slot)
+    public static KernelResult Kill(Process* process, ulong slot)
     {
-        if (!process->Handles.TryGet(slot, HandleKind.Process, HandleRights.Kill, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, HandleKind.Process, HandleRights.Kill, out Handle* handle, out KernelResult error))
         {
             return error;
         }
@@ -162,12 +162,12 @@ public unsafe struct ProcessReference
             Process* target = Process.FindRegistered(reference->Id);
             if (target == null || reference->ExitKind != ProcessExitKind.Running)
             {
-                return KernelStatus.Ok;
+                return KernelResult.Ok;
             }
 
             if (target == process)
             {
-                return KernelStatus.Invalid;
+                return KernelResult.Invalid;
             }
 
             if (target->MainThread != null && target->MainThread->State != ThreadState.Dead)
@@ -181,17 +181,17 @@ public unsafe struct ProcessReference
             }
         }
 
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 
     public static int Spawn(Process* process, in SubmissionQueueEntry entry)
     {
         if (!process->Handles.IsInitialized)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
-        if (!process->Handles.TryGet(entry.Arg0, HandleKind.File, HandleRights.Read, out Handle* executableHandle, out KernelStatus error))
+        if (!process->Handles.TryGet(entry.Arg0, HandleKind.File, HandleRights.Read, out Handle* executableHandle, out KernelResult error))
         {
             return (int)error;
         }
@@ -201,33 +201,33 @@ public unsafe struct ProcessReference
 
         if (argBlockLength == 0 || handleCount > HandleTable.MaxHandles)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         if (argBlockLength > 1024)
         {
-            return (int)KernelStatus.TooBig;
+            return (int)KernelResult.TooBig;
         }
 
         if (Process.LiveCount >= MaxProcesses)
         {
-            return (int)KernelStatus.QuotaExceeded;
+            return (int)KernelResult.QuotaExceeded;
         }
 
         ulong childQuota = entry.Arg5 == 0 ? DefaultChildQuota : entry.Arg5;
         if (childQuota < MinChildQuota)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         if (process->ChargedPages + childQuota > process->PageQuota)
         {
-            return (int)KernelStatus.QuotaExceeded;
+            return (int)KernelResult.QuotaExceeded;
         }
 
         if (!process->Handles.TryAllocateSlot(out int processSlot))
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
         byte* argStrings = stackalloc byte[1024];
@@ -237,12 +237,12 @@ public unsafe struct ProcessReference
         if (!UserMemory.IsReadable(process->PageMapAddress, argSource, argBlockLength) ||
             !UserMemory.CopyFromUser(process->PageMapAddress, argSource, argStrings, argBlockLength))
         {
-            return (int)KernelStatus.Fault;
+            return (int)KernelResult.Fault;
         }
 
         if (argStrings[argBlockLength - 1] != 0)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         uint argc = 0;
@@ -253,7 +253,7 @@ public unsafe struct ProcessReference
             {
                 if (argc == 16)
                 {
-                    return (int)KernelStatus.TooBig;
+                    return (int)KernelResult.TooBig;
                 }
                 argOffsets[argc++] = (uint)i;
                 atWordStart = false;
@@ -279,7 +279,7 @@ public unsafe struct ProcessReference
             if (!UserMemory.IsReadable(process->PageMapAddress, handleListSource, handleListBytes) ||
                 !UserMemory.CopyFromUser(process->PageMapAddress, handleListSource, rawHandles, handleListBytes))
             {
-                return (int)KernelStatus.Fault;
+                return (int)KernelResult.Fault;
             }
 
             for (uint i = 0; i < handleCount; i++)
@@ -295,7 +295,7 @@ public unsafe struct ProcessReference
                 {
                     if (parentSlots[j] == sourceSlot)
                     {
-                        return (int)KernelStatus.Invalid;
+                        return (int)KernelResult.Invalid;
                     }
                 }
 
@@ -333,9 +333,9 @@ public unsafe struct ProcessReference
 
             return loadError switch
             {
-                ElfError.OutOfMemory or ElfError.ThreadCreateFailed => (int)KernelStatus.OutOfMemory,
-                ElfError.FileReadFailed => (int)KernelStatus.IOError,
-                _ => (int)KernelStatus.Invalid,
+                ElfError.OutOfMemory or ElfError.ThreadCreateFailed => (int)KernelResult.OutOfMemory,
+                ElfError.FileReadFailed => (int)KernelResult.IoError,
+                _ => (int)KernelResult.Invalid,
             };
         }
 

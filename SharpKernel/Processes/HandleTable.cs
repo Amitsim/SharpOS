@@ -43,12 +43,12 @@ public unsafe struct HandleTable
     public readonly bool TryGet(ulong slot, out Handle* handle) =>
         TryGet(slot, out handle, out _);
 
-    public readonly bool TryGet(ulong slot, out Handle* handle, out KernelStatus error)
+    public readonly bool TryGet(ulong slot, out Handle* handle, out KernelResult error)
     {
         if (_slots == null || slot >= MaxHandles)
         {
             handle = null;
-            error = KernelStatus.BadObject;
+            error = KernelResult.BadObject;
             return false;
         }
 
@@ -56,16 +56,16 @@ public unsafe struct HandleTable
         if (entry->IsNone)
         {
             handle = null;
-            error = KernelStatus.BadObject;
+            error = KernelResult.BadObject;
             return false;
         }
 
         handle = entry;
-        error = KernelStatus.Ok;
+        error = KernelResult.Ok;
         return true;
     }
 
-    public readonly bool TryGet(ulong slot, HandleRights requiredRights, out Handle* handle, out KernelStatus error)
+    public readonly bool TryGet(ulong slot, HandleRights requiredRights, out Handle* handle, out KernelResult error)
     {
         if (!TryGet(slot, out handle, out error))
         {
@@ -75,14 +75,14 @@ public unsafe struct HandleTable
         if (!handle->HasRights(requiredRights))
         {
             handle = null;
-            error = KernelStatus.NoCapability;
+            error = KernelResult.NoCapability;
             return false;
         }
 
         return true;
     }
 
-    public readonly bool TryGet(ulong slot, HandleKind expectedKind, out Handle* handle, out KernelStatus error)
+    public readonly bool TryGet(ulong slot, HandleKind expectedKind, out Handle* handle, out KernelResult error)
     {
         if (!TryGet(slot, out handle, out error))
         {
@@ -92,7 +92,7 @@ public unsafe struct HandleTable
         if (!handle->IsKind(expectedKind))
         {
             handle = null;
-            error = KernelStatus.WrongType;
+            error = KernelResult.WrongType;
             return false;
         }
 
@@ -104,7 +104,7 @@ public unsafe struct HandleTable
         HandleKind expectedKind,
         HandleRights requiredRights,
         out Handle* handle,
-        out KernelStatus error)
+        out KernelResult error)
     {
         if (!TryGet(slot, expectedKind, out handle, out error))
         {
@@ -114,7 +114,7 @@ public unsafe struct HandleTable
         if (!handle->HasRights(requiredRights))
         {
             handle = null;
-            error = KernelStatus.NoCapability;
+            error = KernelResult.NoCapability;
             return false;
         }
 
@@ -287,20 +287,20 @@ public unsafe struct HandleTable
 
     // ------------------------------------------------------------ Ring Operations
 
-    public static KernelStatus Close(Process* process, ulong slot)
+    public static KernelResult Close(Process* process, ulong slot)
     {
-        if (!process->Handles.TryGet(slot, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, out Handle* handle, out KernelResult error))
         {
             return error;
         }
 
         Release(process, handle, unmapMemory: true);
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 
-    public static KernelStatus GetInfo(Process* process, ulong slot, VirtualAddress userInfoAddress)
+    public static KernelResult GetInfo(Process* process, ulong slot, VirtualAddress userInfoAddress)
     {
-        if (!process->Handles.TryGet(slot, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, out Handle* handle, out KernelResult error))
         {
             return error;
         }
@@ -345,7 +345,7 @@ public unsafe struct HandleTable
         }
 
         return UserMemory.CopyToUser(process->PageMapAddress, userInfoAddress, &record, (ulong)sizeof(HandleInfoRecord))
-            ? KernelStatus.Ok
-            : KernelStatus.Fault;
+            ? KernelResult.Ok
+            : KernelResult.Fault;
     }
 }

@@ -10,7 +10,7 @@ namespace SharpKernel.Console;
 
 internal static unsafe class Surfaces
 {
-    public const ulong BaseVirtualAddress = KernelMemoryLayout.SystemVa + 0x1000000;
+    public const ulong BaseVirtualAddress = MemoryLayout.SystemVa + 0x1000000;
     public const ulong SlotStrideBytes = 0x1000000; // 16 MiB window per slot
     private const ulong MaxSurfacePages = 4096;      // 16 MiB max pixel buffer
 
@@ -21,21 +21,21 @@ internal static unsafe class Surfaces
     {
         if (!process->Handles.IsInitialized || width == 0 || height == 0 || width > 4096 || height > 4096)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         ulong pages = (width * height * 4 + 4095) / 4096;
         if (pages > MaxSurfacePages)
         {
-            return (int)KernelStatus.TooBig;
+            return (int)KernelResult.TooBig;
         }
 
         if (!process->Handles.TryAllocateSlot(out int slot))
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
-        if (!MemoryObject.TryAllocate(process, pages, contiguous: true, out MemoryObject* obj, out KernelStatus error))
+        if (!MemoryObject.TryAllocate(process, pages, contiguous: true, out MemoryObject* obj, out KernelResult error))
         {
             return (int)error;
         }
@@ -47,7 +47,7 @@ internal static unsafe class Surfaces
         if (!obj->MapInto(process, surfaceVa, writable: true))
         {
             obj->Release();
-            return (int)KernelStatus.OutOfMemory;
+            return (int)KernelResult.OutOfMemory;
         }
 
         process->Handles[slot] = Handle.CreateMemory(
@@ -58,25 +58,25 @@ internal static unsafe class Surfaces
         return slot;
     }
 
-    public static KernelStatus Destroy(Process* process, ulong slot)
+    public static KernelResult Destroy(Process* process, ulong slot)
     {
-        if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelResult error))
         {
             return error;
         }
 
         if (!handle->AsMemory()->IsSurface)
         {
-            return KernelStatus.WrongType;
+            return KernelResult.WrongType;
         }
 
         HandleTable.Release(process, handle, unmapMemory: true);
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 
-    public static KernelStatus Present(Process* process, in SubmissionQueueEntry entry)
+    public static KernelResult Present(Process* process, in SubmissionQueueEntry entry)
     {
-        if (!process->Handles.TryGet(entry.Arg0, HandleKind.Memory, HandleRights.Read, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(entry.Arg0, HandleKind.Memory, HandleRights.Read, out Handle* handle, out KernelResult error))
         {
             return error;
         }
@@ -84,7 +84,7 @@ internal static unsafe class Surfaces
         MemoryObject* surface = handle->AsMemory();
         if (!surface->IsSurface || !surface->IsContiguous)
         {
-            return KernelStatus.WrongType;
+            return KernelResult.WrongType;
         }
 
         ulong sx = (uint)entry.Arg1;
@@ -99,14 +99,14 @@ internal static unsafe class Surfaces
             w > surface->SurfaceWidth - sx ||
             h > surface->SurfaceHeight - sy)
         {
-            return KernelStatus.OutOfRange;
+            return KernelResult.OutOfRange;
         }
 
         ulong screenW = FramebufferConsole.Width;
         ulong screenH = FramebufferConsole.Height;
         if (dx >= screenW || dy >= screenH || w == 0 || h == 0)
         {
-            return KernelStatus.Ok;
+            return KernelResult.Ok;
         }
 
         if (w > screenW - dx) w = screenW - dx;
@@ -114,6 +114,6 @@ internal static unsafe class Surfaces
 
         uint* sourcePixels = (uint*)(surface->Frames[0] + sy * surface->SurfaceWidth * 4 + sx * 4);
         FramebufferConsole.Blit((int)dx, (int)dy, (int)w, (int)h, sourcePixels, surface->SurfaceWidth);
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 }

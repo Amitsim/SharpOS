@@ -6,7 +6,7 @@ using SharpKernel.Processes;
 
 public static unsafe class Ring3Tests
 {
-    public const ulong CodeVa = KernelMemoryLayout.UserLow;
+    public const ulong CodeVa = MemoryLayout.UserLow;
     public const ulong StackVa = CodeVa + 0x10000;
 
     private const string AsmInfo = "0030000000010000"; // KernelMemoryLayout.InfoVa 0x10000003000

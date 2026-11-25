@@ -412,7 +412,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        const ulong CodeVa = KernelMemoryLayout.UserLow;
+        const ulong CodeVa = MemoryLayout.UserLow;
         const ulong StackVa = CodeVa + 0x1000;
         const ulong DataVa = CodeVa + 0x2000;
         const ulong FlagVa = CodeVa + 0x3000;

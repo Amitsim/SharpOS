@@ -55,24 +55,24 @@ public static unsafe class RingDispatcher
         if (ringPages.IsZero) return false;
         PhysicalMemoryAllocator.ZeroPages(ringPages, 2);
 
-        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa), ringPages, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(MemoryLayout.RingVa), ringPages, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
         {
             PhysicalMemoryAllocator.Free(ringPages, 2);
             return false;
         }
 
-        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa + 0x1000), ringPages + 0x1000, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(MemoryLayout.RingVa + 0x1000), ringPages + 0x1000, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
         {
             PhysicalMemoryAllocator.Free(ringPages + 0x1000, 1);
             return false;
         }
 
-        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.StubVa), s_sharedStubPage, UserMappingFlags.Executable) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(MemoryLayout.StubVa), s_sharedStubPage, UserMappingFlags.Executable) != PageResult.Ok)
         {
             return false;
         }
 
-        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.InfoVa), SystemInfoPage.PhysicalFrame, UserMappingFlags.None) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(MemoryLayout.InfoVa), SystemInfoPage.PhysicalFrame, UserMappingFlags.None) != PageResult.Ok)
         {
             return false;
         }
@@ -247,7 +247,7 @@ public static unsafe class RingDispatcher
                 KernelConsole.Write(" op ");
                 KernelConsole.WriteDecimal((uint)sqe.Op);
                 KernelConsole.Write(" rejected: ");
-                KernelConsole.WriteLine(((KernelStatus)result).GetDescription());
+                KernelConsole.WriteLine(((KernelResult)result).GetDescription());
             }
 
             cqe.UserData = sqe.UserData;
@@ -264,7 +264,7 @@ public static unsafe class RingDispatcher
 
     private static int Execute(Process* process, in SubmissionQueueEntry sqe, uint* action, ulong* sleepTicks)
     {
-        if (sqe.Flags != 0) return (int)KernelStatus.Invalid;
+        if (sqe.Flags != 0) return (int)KernelResult.Invalid;
 
         return sqe.Op switch
         {
@@ -305,7 +305,7 @@ public static unsafe class RingDispatcher
             RingOperation.WaitAny => WaitAny.Wait(process, sqe.Arg0),
             RingOperation.BindInterrupt => PciDevices.BindIrq(process, sqe.Arg0, sqe.Arg1),
             RingOperation.AcknowledgeInterrupt => InterruptObject.Acknowledge(process, sqe.Arg0),
-            _ => (int)KernelStatus.Invalid,
+            _ => (int)KernelResult.Invalid,
         };
     }
 
@@ -341,17 +341,17 @@ public static unsafe class RingDispatcher
 
     private static int SetTls(Process* process, VirtualAddress tlsAddress)
     {
-        if (tlsAddress.Value >= KernelMemoryLayout.UserTop) return (int)KernelStatus.OutOfRange;
+        if (tlsAddress.Value >= MemoryLayout.UserTop) return (int)KernelResult.OutOfRange;
         Thread* main = process->MainThread;
-        if (main == null) return (int)KernelStatus.Invalid;
+        if (main == null) return (int)KernelResult.Invalid;
         main->FsBase = tlsAddress.Value;
         return 0;
     }
 
     private static int WriteConsole(Process* process, VirtualAddress address, ulong length)
     {
-        if (length > MaxConsoleWriteLength) return (int)KernelStatus.TooBig;
-        if (!UserMemory.IsReadable(process->PageMapAddress, address, length)) return (int)KernelStatus.Fault;
+        if (length > MaxConsoleWriteLength) return (int)KernelResult.TooBig;
+        if (!UserMemory.IsReadable(process->PageMapAddress, address, length)) return (int)KernelResult.Fault;
 
         byte* rawBuffer = stackalloc byte[128];
         char* charBuffer = stackalloc char[129];
@@ -364,7 +364,7 @@ public static unsafe class RingDispatcher
 
             if (!UserMemory.CopyFromUser(process->PageMapAddress, address + completed, rawBuffer, chunk))
             {
-                return (int)KernelStatus.Fault;
+                return (int)KernelResult.Fault;
             }
 
             for (ulong i = 0; i < chunk; i++)

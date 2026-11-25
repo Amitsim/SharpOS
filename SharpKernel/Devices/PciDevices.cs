@@ -208,7 +208,7 @@ internal static unsafe class PciDevices
             return true;
         }
 
-        if (XhciController.IsKeyboardActive && device->Address.Equals(XhciController.Address))
+        if (Xhci.IsKeyboardActive && device->Address.Equals(Xhci.Address))
         {
             return true;
         }
@@ -566,7 +566,7 @@ internal static unsafe class PciDevices
     {
         if (!process->IsTrusted)
         {
-            return (int)KernelStatus.NoCapability;
+            return (int)KernelResult.NoCapability;
         }
 
         if (index >= s_deviceCount)
@@ -576,7 +576,7 @@ internal static unsafe class PciDevices
 
         if (!UserMemory.IsWritable(process->PageMapAddress, userRecordAddress, (ulong)sizeof(DeviceListRecord)))
         {
-            return (int)KernelStatus.Fault;
+            return (int)KernelResult.Fault;
         }
 
         PciDevice* device = s_devices + index;
@@ -592,17 +592,17 @@ internal static unsafe class PciDevices
 
         return UserMemory.CopyToUser(process->PageMapAddress, userRecordAddress, &record, (ulong)sizeof(DeviceListRecord))
             ? 1
-            : (int)KernelStatus.Fault;
+            : (int)KernelResult.Fault;
     }
 
     public static int Open(Process* process, ulong classCodeFilter, ulong matchIndex, ulong flags)
     {
-        if (!process->IsTrusted) return (int)KernelStatus.NoCapability;
-        if (!process->Handles.IsInitialized || flags != 0) return (int)KernelStatus.Invalid;
+        if (!process->IsTrusted) return (int)KernelResult.NoCapability;
+        if (!process->Handles.IsInitialized || flags != 0) return (int)KernelResult.Invalid;
 
         if (!process->Handles.TryAllocateSlot(out int slot))
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
         using (Locks.DeviceTable.Enter())
@@ -623,7 +623,7 @@ internal static unsafe class PciDevices
 
                 if (GetStateLocked(device) != DeviceState.Free)
                 {
-                    return (int)KernelStatus.Busy;
+                    return (int)KernelResult.Busy;
                 }
 
                 if (!device->IsSized)
@@ -641,20 +641,20 @@ internal static unsafe class PciDevices
                 return slot;
             }
 
-            return (int)KernelStatus.NotFound;
+            return (int)KernelResult.NotFound;
         }
     }
 
-    public static KernelStatus GetInfo(Process* process, ulong deviceSlot, VirtualAddress userInfoAddress)
+    public static KernelResult GetInfo(Process* process, ulong deviceSlot, VirtualAddress userInfoAddress)
     {
-        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Map, out Handle* deviceHandle, out KernelStatus error))
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Map, out Handle* deviceHandle, out KernelResult error))
         {
             return error;
         }
 
         if (!UserMemory.IsWritable(process->PageMapAddress, userInfoAddress, (ulong)sizeof(DeviceInfoRecord)))
         {
-            return KernelStatus.Fault;
+            return KernelResult.Fault;
         }
 
         PciDevice* device = deviceHandle->AsDevice();
@@ -670,37 +670,37 @@ internal static unsafe class PciDevices
         }
 
         return UserMemory.CopyToUser(process->PageMapAddress, userInfoAddress, &info, (ulong)sizeof(DeviceInfoRecord))
-            ? KernelStatus.Ok
-            : KernelStatus.Fault;
+            ? KernelResult.Ok
+            : KernelResult.Fault;
     }
 
     public static int OpenBar(Process* process, ulong deviceSlot, ulong barIndex)
     {
-        if (!process->Handles.IsInitialized) return (int)KernelStatus.Invalid;
+        if (!process->Handles.IsInitialized) return (int)KernelResult.Invalid;
 
-        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Map, out Handle* deviceHandle, out KernelStatus error))
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Map, out Handle* deviceHandle, out KernelResult error))
         {
             return (int)error;
         }
 
-        if (barIndex >= PciDevice.BarCount) return (int)KernelStatus.OutOfRange;
+        if (barIndex >= PciDevice.BarCount) return (int)KernelResult.OutOfRange;
 
         PciDevice* device = deviceHandle->AsDevice();
         ulong physicalBase = device->BarPhysicalAddresses[barIndex];
         ulong barSize = device->BarSizes[barIndex];
 
-        if (physicalBase == 0 || barSize == 0) return (int)KernelStatus.NotFound;
-        if (barSize < PhysicalMemoryAllocator.PageSize || (physicalBase & 0xFFF) != 0) return (int)KernelStatus.OutOfRange;
+        if (physicalBase == 0 || barSize == 0) return (int)KernelResult.NotFound;
+        if (barSize < PhysicalMemoryAllocator.PageSize || (physicalBase & 0xFFF) != 0) return (int)KernelResult.OutOfRange;
 
         ulong pageCount = (barSize + 4095) >> 12;
-        if (pageCount > MemoryObject.MaxPagesPerObject) return (int)KernelStatus.TooBig;
+        if (pageCount > MemoryObject.MaxPagesPerObject) return (int)KernelResult.TooBig;
 
-        if (!process->Handles.TryAllocateSlot(out int slot)) return (int)KernelStatus.Busy;
-        if (!KernelHeap.TryAllocateZeroed(out MemoryObject* barObject)) return (int)KernelStatus.OutOfMemory;
+        if (!process->Handles.TryAllocateSlot(out int slot)) return (int)KernelResult.Busy;
+        if (!KernelHeap.TryAllocateZeroed(out MemoryObject* barObject)) return (int)KernelResult.OutOfMemory;
         if (!KernelHeap.TryAllocate(pageCount, out barObject->Frames))
         {
             KernelHeap.Free(barObject);
-            return (int)KernelStatus.OutOfMemory;
+            return (int)KernelResult.OutOfMemory;
         }
 
         ulong tableBytes = (ulong)device->MsixVectorCount * (ulong)sizeof(MsixTableEntry);
@@ -732,15 +732,15 @@ internal static unsafe class PciDevices
         return slot;
     }
 
-    public static KernelStatus Control(Process* process, ulong deviceSlot, ulong rawFlags)
+    public static KernelResult Control(Process* process, ulong deviceSlot, ulong rawFlags)
     {
-        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Control, out Handle* deviceHandle, out KernelStatus error))
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Control, out Handle* deviceHandle, out KernelResult error))
         {
             return error;
         }
 
         const ulong AllowedMask = (ulong)(DeviceControlFlags.MemoryDecode | DeviceControlFlags.BusMaster);
-        if ((rawFlags & ~AllowedMask) != 0) return KernelStatus.Invalid;
+        if ((rawFlags & ~AllowedMask) != 0) return KernelResult.Invalid;
 
         var flags = (DeviceControlFlags)rawFlags;
         PciDevice* device = deviceHandle->AsDevice();
@@ -757,45 +757,45 @@ internal static unsafe class PciDevices
             device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command);
         }
 
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 
     public static int BindIrq(Process* process, ulong deviceSlot, ulong entryIndex)
     {
-        if (!process->Handles.IsInitialized) return (int)KernelStatus.Invalid;
+        if (!process->Handles.IsInitialized) return (int)KernelResult.Invalid;
 
-        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Irq, out Handle* deviceHandle, out KernelStatus error))
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Irq, out Handle* deviceHandle, out KernelResult error))
         {
             return (int)error;
         }
 
-        if (entryIndex > MaxMsixTableIndex) return (int)KernelStatus.OutOfRange;
-        if (!process->Handles.TryAllocateSlot(out int slot)) return (int)KernelStatus.Busy;
+        if (entryIndex > MaxMsixTableIndex) return (int)KernelResult.OutOfRange;
+        if (!process->Handles.TryAllocateSlot(out int slot)) return (int)KernelResult.Busy;
 
         PciDevice* device = deviceHandle->AsDevice();
         using (Locks.DeviceTable.Enter())
         {
             if (!LocalApic.IsActive || !Scheduler.IsReady || device->MsixVectorCount == 0)
             {
-                return (int)KernelStatus.NotFound;
+                return (int)KernelResult.NotFound;
             }
 
-            if (entryIndex >= device->MsixVectorCount) return (int)KernelStatus.OutOfRange;
-            if (device->BoundIrqCount >= PciDevice.MaxBoundIrqs) return (int)KernelStatus.Full;
+            if (entryIndex >= device->MsixVectorCount) return (int)KernelResult.OutOfRange;
+            if (device->BoundIrqCount >= PciDevice.MaxBoundIrqs) return (int)KernelResult.Full;
 
             uint entry = (uint)entryIndex;
             for (uint i = 0; i < device->BoundIrqCount; i++)
             {
-                if (device->BoundIrqEntries[i] == entry) return (int)KernelStatus.Busy;
+                if (device->BoundIrqEntries[i] == entry) return (int)KernelResult.Busy;
             }
 
             InterruptObject* binding = InterruptObject.Allocate(device, entry);
-            if (binding == null) return (int)KernelStatus.Full;
+            if (binding == null) return (int)KernelResult.Full;
 
             if (!ProgramMsixEntryLocked(device, entry, binding->Vector))
             {
                 binding->Release();
-                return (int)KernelStatus.IOError;
+                return (int)KernelResult.IoError;
             }
 
             device->BoundIrqEntries[device->BoundIrqCount] = entry;
@@ -814,9 +814,9 @@ internal static unsafe class PciDevices
         VirtualAddress userFrameArrayAddress,
         ulong arrayCapacity)
     {
-        if (!process->Handles.IsInitialized) return (int)KernelStatus.Invalid;
+        if (!process->Handles.IsInitialized) return (int)KernelResult.Invalid;
 
-        if (!TryGetDmaArguments(process, deviceSlot, memorySlot, out PciDevice* device, out MemoryObject* memory, out KernelStatus error))
+        if (!TryGetDmaArguments(process, deviceSlot, memorySlot, out PciDevice* device, out MemoryObject* memory, out KernelResult error))
         {
             return (int)error;
         }
@@ -824,14 +824,14 @@ internal static unsafe class PciDevices
         ulong copyCount = arrayCapacity < memory->PageCount ? arrayCapacity : memory->PageCount;
         if (copyCount != 0 && !UserMemory.IsWritable(process->PageMapAddress, userFrameArrayAddress, copyCount * sizeof(ulong)))
         {
-            return (int)KernelStatus.Fault;
+            return (int)KernelResult.Fault;
         }
 
         using (Locks.DeviceTable.Enter())
         {
             if (!device->IsPinned(memory))
             {
-                if (!device->AddPin(memory)) return (int)KernelStatus.Full;
+                if (!device->AddPin(memory)) return (int)KernelResult.Full;
                 Processor.Xadd(&memory->RefCount, 1u);
             }
         }
@@ -839,17 +839,17 @@ internal static unsafe class PciDevices
         if (copyCount != 0 &&
             !UserMemory.CopyToUser(process->PageMapAddress, userFrameArrayAddress, memory->Frames, copyCount * sizeof(ulong)))
         {
-            return (int)KernelStatus.Fault;
+            return (int)KernelResult.Fault;
         }
 
         return (int)memory->PageCount;
     }
 
-    public static KernelStatus UnmapDma(Process* process, ulong deviceSlot, ulong memorySlot)
+    public static KernelResult UnmapDma(Process* process, ulong deviceSlot, ulong memorySlot)
     {
-        if (!process->Handles.IsInitialized) return KernelStatus.Invalid;
+        if (!process->Handles.IsInitialized) return KernelResult.Invalid;
 
-        if (!TryGetDmaArguments(process, deviceSlot, memorySlot, out PciDevice* device, out MemoryObject* memory, out KernelStatus error))
+        if (!TryGetDmaArguments(process, deviceSlot, memorySlot, out PciDevice* device, out MemoryObject* memory, out KernelResult error))
         {
             return error;
         }
@@ -860,10 +860,10 @@ internal static unsafe class PciDevices
             removed = device->RemovePin(memory);
         }
 
-        if (!removed) return KernelStatus.NotFound;
+        if (!removed) return KernelResult.NotFound;
 
         memory->Release();
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 
     private static bool TryGetDmaArguments(
@@ -872,7 +872,7 @@ internal static unsafe class PciDevices
         ulong memorySlot,
         out PciDevice* device,
         out MemoryObject* memory,
-        out KernelStatus error)
+        out KernelResult error)
     {
         device = null;
         memory = null;
@@ -890,7 +890,7 @@ internal static unsafe class PciDevices
         MemoryObject* candidate = memHandle->AsMemory();
         if (candidate->IsMmio || candidate->IsSurface)
         {
-            error = KernelStatus.Invalid;
+            error = KernelResult.Invalid;
             return false;
         }
 

@@ -35,8 +35,8 @@ internal static unsafe partial class Program
     public const int MaxClients = 8;
     public const int MaxNodesPerClient = 32;
 
-    private const ulong BlockBufferVa = KernelMemoryLayout.MapRangeStart + (1UL << 36);
-    private const ulong ClientBufferBaseVa = KernelMemoryLayout.MapRangeStart + (1UL << 38);
+    private const ulong BlockBufferVa = MemoryLayout.MapRangeStart + (1UL << 36);
+    private const ulong ClientBufferBaseVa = MemoryLayout.MapRangeStart + (1UL << 38);
 
     private static BlockClient s_block;
     private static FsClientSession* s_clients;
@@ -279,7 +279,7 @@ internal static unsafe partial class Program
         while (true)
         {
             int r = NextDirectoryEntry(dirCluster, &slotIndex, attributes, startCluster, fileSize);
-            if (r <= 0) return r == 0 ? (int)KernelStatus.NotFound : (int)KernelStatus.IOError;
+            if (r <= 0) return r == 0 ? (int)KernelResult.NotFound : (int)KernelResult.IoError;
             if (NameMatches(s_nameBuffer, name, nameLength)) return 0;
         }
     }
@@ -308,14 +308,14 @@ internal static unsafe partial class Program
     {
         if (attachedHandle < 0)
         {
-            SendReply(c, (uint)FileSystemOperation.Attach, request->Tag, (int)KernelStatus.Invalid);
+            SendReply(c, (uint)FileSystemOperation.Attach, request->Tag, (int)KernelResult.Invalid);
             return;
         }
 
         if (c->Buffer != null)
         {
             Syscall.Close(attachedHandle);
-            SendReply(c, (uint)FileSystemOperation.Attach, request->Tag, (int)KernelStatus.Busy);
+            SendReply(c, (uint)FileSystemOperation.Attach, request->Tag, (int)KernelResult.Busy);
             return;
         }
 
@@ -323,7 +323,7 @@ internal static unsafe partial class Program
         if (Syscall.HandleInfo(attachedHandle, &info) < 0 || info.Kind != HandleKind.Memory || info.Data0 == 0 || info.Data0 > 256)
         {
             Syscall.Close(attachedHandle);
-            SendReply(c, (uint)FileSystemOperation.Attach, request->Tag, (int)KernelStatus.WrongType);
+            SendReply(c, (uint)FileSystemOperation.Attach, request->Tag, (int)KernelResult.WrongType);
             return;
         }
 
@@ -346,19 +346,19 @@ internal static unsafe partial class Program
     {
         if (!IsNodeFresh(c, request->Node))
         {
-            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelStatus.BadObject);
+            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelResult.BadObject);
             return;
         }
 
         if ((c->Nodes[request->Node].Attributes & 0x10) == 0)
         {
-            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelStatus.WrongType);
+            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelResult.WrongType);
             return;
         }
 
         if (request->Length == 0 || request->Length > 255 || !IsInBufferRange(c, request->BufferOffset, request->Length))
         {
-            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelStatus.OutOfRange);
+            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelResult.OutOfRange);
             return;
         }
 
@@ -369,7 +369,7 @@ internal static unsafe partial class Program
             byte ch = c->Buffer[request->BufferOffset + (uint)i];
             if (ch == (byte)'/' || ch == (byte)'\\' || ch == 0)
             {
-                SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelStatus.Invalid);
+                SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelResult.Invalid);
                 return;
             }
             name[i] = ch;
@@ -378,7 +378,7 @@ internal static unsafe partial class Program
 
         if ((len == 1 && name[0] == (byte)'.') || (len == 2 && name[0] == (byte)'.' && name[1] == (byte)'.'))
         {
-            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelStatus.Invalid);
+            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelResult.Invalid);
             return;
         }
 
@@ -393,7 +393,7 @@ internal static unsafe partial class Program
         int nodeSlot = AllocateNode(c, startClu, size, attr, s_lastDirCluster, s_lastDirIndex);
         if (nodeSlot < 0)
         {
-            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelStatus.Full);
+            SendReply(c, (uint)FileSystemOperation.Lookup, request->Tag, (int)KernelResult.Full);
             return;
         }
 
@@ -405,19 +405,19 @@ internal static unsafe partial class Program
         uint node = request->Node;
         if (!IsNodeFresh(c, node))
         {
-            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelStatus.BadObject);
+            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelResult.BadObject);
             return;
         }
 
         if ((c->Nodes[node].Attributes & 0x10) != 0)
         {
-            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelStatus.WrongType);
+            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelResult.WrongType);
             return;
         }
 
         if (!IsInBufferRange(c, request->BufferOffset, request->Length))
         {
-            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelStatus.OutOfRange);
+            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelResult.OutOfRange);
             return;
         }
 
@@ -444,7 +444,7 @@ internal static unsafe partial class Program
 
         if (clu < 2)
         {
-            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelStatus.IOError);
+            SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelResult.IoError);
             return;
         }
 
@@ -453,7 +453,7 @@ internal static unsafe partial class Program
             clu = NextCluster(clu);
             if (clu == 0)
             {
-                SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelStatus.IOError);
+                SendReply(c, (uint)FileSystemOperation.Read, request->Tag, (int)KernelResult.IoError);
                 return;
             }
             curIdx++;
@@ -467,7 +467,7 @@ internal static unsafe partial class Program
         {
             if (!ReadCluster(clu))
             {
-                SendReply(c, (uint)FileSystemOperation.Read, request->Tag, completed > 0 ? (int)completed : (int)KernelStatus.IOError);
+                SendReply(c, (uint)FileSystemOperation.Read, request->Tag, completed > 0 ? (int)completed : (int)KernelResult.IoError);
                 return;
             }
 
@@ -494,19 +494,19 @@ internal static unsafe partial class Program
     {
         if (!IsNodeFresh(c, request->Node))
         {
-            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelStatus.BadObject);
+            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelResult.BadObject);
             return;
         }
 
         if ((c->Nodes[request->Node].Attributes & 0x10) == 0)
         {
-            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelStatus.WrongType);
+            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelResult.WrongType);
             return;
         }
 
         if (!IsInBufferRange(c, request->BufferOffset, (uint)sizeof(DirectoryEntryRecord)) || request->Offset > 0xFFFFFF)
         {
-            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelStatus.OutOfRange);
+            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelResult.OutOfRange);
             return;
         }
 
@@ -516,7 +516,7 @@ internal static unsafe partial class Program
 
         if (rc < 0)
         {
-            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelStatus.IOError);
+            SendReply(c, (uint)FileSystemOperation.ReadDirectory, request->Tag, (int)KernelResult.IoError);
             return;
         }
 
@@ -547,7 +547,7 @@ internal static unsafe partial class Program
     {
         if (request->Node == 0 || !IsNodeValid(c, request->Node))
         {
-            SendReply(c, (uint)FileSystemOperation.Close, request->Tag, (int)KernelStatus.BadObject);
+            SendReply(c, (uint)FileSystemOperation.Close, request->Tag, (int)KernelResult.BadObject);
             return;
         }
 
@@ -569,7 +569,7 @@ internal static unsafe partial class Program
 
         if (newIdx < 0)
         {
-            SendReply(c, (uint)FileSystemOperation.Connect, request->Tag, (int)KernelStatus.Full);
+            SendReply(c, (uint)FileSystemOperation.Connect, request->Tag, (int)KernelResult.Full);
             return;
         }
 
@@ -587,7 +587,7 @@ internal static unsafe partial class Program
         var reply = new FileSystemReply { Tag = request->Tag, Status = 0 };
         int rc = c->State == 1
             ? Syscall.SendChannel(c->Slot, &reply, sizeof(FileSystemReply), (uint)FileSystemOperation.Connect | RpcChannel.ReplyFlag, clientSlot)
-            : (int)KernelStatus.Closed;
+            : (int)KernelResult.Closed;
 
         if (rc < 0)
         {
@@ -610,7 +610,7 @@ internal static unsafe partial class Program
 
         if (record.Length < (uint)sizeof(FileSystemRequest))
         {
-            SendReply(c, op, record.Length >= 4 ? request->Tag : 0, (int)KernelStatus.Invalid);
+            SendReply(c, op, record.Length >= 4 ? request->Tag : 0, (int)KernelResult.Invalid);
             if (handle >= 0) Syscall.Close(handle);
             return;
         }
@@ -633,7 +633,7 @@ internal static unsafe partial class Program
         else if (op == (uint)FileSystemOperation.Truncate) HandleTruncate(c, request);
         else if (op == (uint)FileSystemOperation.Unlink) HandleUnlink(c, request);
         else if (op == (uint)FileSystemOperation.Sync) HandleSync(c, request);
-        else SendReply(c, op, request->Tag, (int)KernelStatus.Invalid);
+        else SendReply(c, op, request->Tag, (int)KernelResult.Invalid);
     }
         }
 
@@ -669,9 +669,9 @@ internal static unsafe partial class Program
 
     private static int MountVolume()
     {
-        if (s_block.Read(lba: 0, count: 1, byteOffset: 0) != 0) return (int)KernelStatus.IOError;
+        if (s_block.Read(lba: 0, count: 1, byteOffset: 0) != 0) return (int)KernelResult.IoError;
         byte* bpb = s_block.BufferVa;
-        if (bpb[510] != 0x55 || bpb[511] != 0xAA) return (int)KernelStatus.Invalid;
+        if (bpb[510] != 0x55 || bpb[511] != 0xAA) return (int)KernelResult.Invalid;
 
         s_bytesPerSector = *(ushort*)(bpb + 11);
         s_sectorsPerCluster = bpb[13];
@@ -686,30 +686,30 @@ internal static unsafe partial class Program
 
         if (s_bytesPerSector != 512 && s_bytesPerSector != 1024 && s_bytesPerSector != 2048 && s_bytesPerSector != 4096)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         if (s_sectorsPerCluster == 0 || (s_sectorsPerCluster & (s_sectorsPerCluster - 1)) != 0 || s_sectorsPerCluster > 128)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         if (reservedSectors == 0 || fatCount == 0 || fatCount > 4 || rootEntryCount != 0 || fatSize16 != 0 || fatSize32 == 0)
         {
-            return (int)KernelStatus.Invalid; // Not FAT32
+            return (int)KernelResult.Invalid; // Not FAT32
         }
 
-        if (s_bytesPerSector % s_blockSize != 0) return (int)KernelStatus.Invalid;
+        if (s_bytesPerSector % s_blockSize != 0) return (int)KernelResult.Invalid;
 
         uint totalSectors = totalSectors16 != 0 ? totalSectors16 : totalSectors32;
         ulong metadataSectors = (ulong)reservedSectors + (ulong)fatCount * fatSize32;
-        if (totalSectors <= metadataSectors) return (int)KernelStatus.Invalid;
+        if (totalSectors <= metadataSectors) return (int)KernelResult.Invalid;
 
         s_totalClusters = (uint)((totalSectors - metadataSectors) / s_sectorsPerCluster);
-        if (s_totalClusters < 65525 || s_rootCluster < 2) return (int)KernelStatus.Invalid;
+        if (s_totalClusters < 65525 || s_rootCluster < 2) return (int)KernelResult.Invalid;
 
         s_clusterBytes = s_bytesPerSector * s_sectorsPerCluster;
-        if (s_clusterBytes > 16 * 4096) return (int)KernelStatus.Invalid;
+        if (s_clusterBytes > 16 * 4096) return (int)KernelResult.Invalid;
 
         s_fatOffsetBytes = (ulong)reservedSectors * s_bytesPerSector;
         s_dataOffsetBytes = metadataSectors * s_bytesPerSector;
@@ -755,10 +755,10 @@ internal static unsafe partial class Program
         int memHandle = Syscall.CreateMemory(4, contiguous: false);
         if (memHandle < 0) Fail("MemoryCreate server state", memHandle);
 
-        rc = Syscall.MapMemory(memHandle, KernelMemoryLayout.MapRangeStart + (1UL << 35), writable: true);
+        rc = Syscall.MapMemory(memHandle, MemoryLayout.MapRangeStart + (1UL << 35), writable: true);
         if (rc < 0) Fail("MemoryMap server state", rc);
 
-        byte* p = (byte*)(KernelMemoryLayout.MapRangeStart + (1UL << 35));
+        byte* p = (byte*)(MemoryLayout.MapRangeStart + (1UL << 35));
         s_clients = (FsClientSession*)p;
 
         var nodeMemory = (FsNode*)(p + sizeof(FsClientSession) * MaxClients);
@@ -815,7 +815,7 @@ internal static unsafe partial class Program
                         Dispatch(ci, in record);
                         continue;
                     }
-                    if (r == (int)KernelStatus.Closed)
+                    if (r == (int)KernelResult.Closed)
                     {
                         s_clients[ci].State = 2;
                     }

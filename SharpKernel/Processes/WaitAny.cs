@@ -12,12 +12,12 @@ internal static unsafe class WaitAny
     {
         if (!process->Handles.IsInitialized || handleMask == 0)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         if (process->WaitSet != 0)
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
         // Validate every handle bit before registering any waiter so errors leave zero side effects.
@@ -28,13 +28,13 @@ internal static unsafe class WaitAny
                 continue;
             }
 
-            if (!process->Handles.TryGet(slot, out Handle* handle, out KernelStatus lookupError))
+            if (!process->Handles.TryGet(slot, out Handle* handle, out KernelResult lookupError))
             {
                 return (int)lookupError;
             }
 
-            KernelStatus validation = ValidateWaitable(handle);
-            if (validation != KernelStatus.Ok)
+            KernelResult validation = ValidateWaitable(handle);
+            if (validation != KernelResult.Ok)
             {
                 return (int)validation;
             }
@@ -61,15 +61,15 @@ internal static unsafe class WaitAny
             process->WaitSet |= 1UL << (int)slot;
         }
 
-        return KernelMemoryLayout.WaitAnyParked;
+        return MemoryLayout.WaitAnyParked;
     }
 
-    private static KernelStatus ValidateWaitable(Handle* handle) => handle->Kind switch
+    private static KernelResult ValidateWaitable(Handle* handle) => handle->Kind switch
     {
-        HandleKind.Channel => handle->HasRights(HandleRights.Receive) ? KernelStatus.Ok : KernelStatus.NoCapability,
-        HandleKind.Process => handle->HasRights(HandleRights.Wait) ? KernelStatus.Ok : KernelStatus.NoCapability,
-        HandleKind.Irq => handle->HasRights(HandleRights.Wait) ? KernelStatus.Ok : KernelStatus.NoCapability,
-        _ => KernelStatus.WrongType,
+        HandleKind.Channel => handle->HasRights(HandleRights.Receive) ? KernelResult.Ok : KernelResult.NoCapability,
+        HandleKind.Process => handle->HasRights(HandleRights.Wait) ? KernelResult.Ok : KernelResult.NoCapability,
+        HandleKind.Irq => handle->HasRights(HandleRights.Wait) ? KernelResult.Ok : KernelResult.NoCapability,
+        _ => KernelResult.WrongType,
     };
 
     private static int ArmOrCheckReady(Process* process, Handle* handle) => handle->Kind switch
@@ -77,6 +77,6 @@ internal static unsafe class WaitAny
         HandleKind.Channel => handle->AsChannel()->ArmOrCheckReady(process, handle->Side),
         HandleKind.Process => handle->AsProcessReference()->ArmOrCheckReady(process),
         HandleKind.Irq => handle->AsIrq()->ArmOrCheckReady(process, handle->Generation),
-        _ => (int)KernelStatus.WrongType,
+        _ => (int)KernelResult.WrongType,
     };
 }

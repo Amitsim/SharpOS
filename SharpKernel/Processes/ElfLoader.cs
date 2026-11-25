@@ -83,8 +83,8 @@ internal unsafe struct ElfLaunch
 
 internal static unsafe class ElfLoader
 {
-    public const ulong ImageLow = KernelMemoryLayout.UserLow;
-    public const ulong StackTop = KernelMemoryLayout.StackTop;
+    public const ulong ImageLow = MemoryLayout.UserLow;
+    public const ulong StackTop = MemoryLayout.StackTop;
     public const uint StackPages = 16;
     public const ulong StackLow = StackTop - StackPages * PhysicalMemoryAllocator.PageSize;
     public const ulong TlsPages = 16;

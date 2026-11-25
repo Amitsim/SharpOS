@@ -40,7 +40,7 @@ public struct BlockReply
 
 public unsafe struct BlockClient
 {
-    public const ulong DefaultBufferVa = KernelMemoryLayout.MapRangeStart + (1UL << 36);
+    public const ulong DefaultBufferVa = MemoryLayout.MapRangeStart + (1UL << 36);
     public const uint MaxInflightRequests = 8;
     public const uint SliceWritableFlag = 1;
 
@@ -154,7 +154,7 @@ public unsafe struct BlockClient
             return rep.Status;
         }
 
-        if (handle < 0) return (int)KernelStatus.Invalid;
+        if (handle < 0) return (int)KernelResult.Invalid;
         sliceChannel = handle;
         return 0;
     }

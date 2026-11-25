@@ -12,7 +12,7 @@ public unsafe struct NvmeQueue
     public MmioRegister32 SqDb, CqDb;
 }
 
-public unsafe struct NvmeController
+public unsafe struct Nvme
 {
     public const uint MaxSlots = 32;
     private const uint QueueDepth = 64;
@@ -57,7 +57,7 @@ public unsafe struct NvmeController
     public fixed byte Serial[21];
     public fixed byte Firmware[9];
 
-    public static int Initialize(out NvmeController ctl, int deviceHandle)
+    public static int Initialize(out Nvme ctl, int deviceHandle)
     {
         ctl = default;
         ctl.DeviceHandle = deviceHandle;
@@ -68,7 +68,7 @@ public unsafe struct NvmeController
         if (rc < 0) return rc;
         if (info.ClassCode != 0x010802 || info.BarPhysical[0] == 0 || info.BarSize[0] < 0x2000)
         {
-            return (int)KernelStatus.Unsupported;
+            return (int)KernelResult.Unsupported;
         }
 
         rc = Syscall.SetDeviceControl(deviceHandle, DeviceControlFlags.MemoryDecode | DeviceControlFlags.BusMaster);
@@ -77,16 +77,16 @@ public unsafe struct NvmeController
         int barHandle = Syscall.OpenDeviceBar(deviceHandle, 0);
         if (barHandle < 0) return barHandle;
 
-        rc = Syscall.MapMemory(barHandle, KernelMemoryLayout.MapRangeStart, writable: true);
+        rc = Syscall.MapMemory(barHandle, MemoryLayout.MapRangeStart, writable: true);
         if (rc < 0) return rc;
 
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
-            c->Registers = (byte*)KernelMemoryLayout.MapRangeStart;
+            c->Registers = (byte*)MemoryLayout.MapRangeStart;
 
             uint capLo = MmioRead(c, 0);
             uint capHi = MmioRead(c, 4);
-            if (capLo == 0xFFFFFFFFu && capHi == 0xFFFFFFFFu) return (int)KernelStatus.DeviceError;
+            if (capLo == 0xFFFFFFFFu && capHi == 0xFFFFFFFFu) return (int)KernelResult.DeviceError;
 
             c->MaxQueueEntriesSupported = capLo & 0xFFFF;
             c->TimeoutMilliseconds = (((capLo >> 24) & 0xFF) + 1) * 500;
@@ -94,20 +94,20 @@ public unsafe struct NvmeController
 
             if ((capHi & (1u << 5)) == 0 || ((capHi >> 16) & 0xF) != 0 || 0x1000UL + 4UL * c->DoorbellStride > info.BarSize[0])
             {
-                return (int)KernelStatus.Unsupported;
+                return (int)KernelResult.Unsupported;
             }
 
             c->Version = MmioRead(c, 8);
 
             MmioWrite(c, 0x14, 0); // CC.EN = 0
-            if (!WaitReady(c, expected: false)) return (int)KernelStatus.Timeout;
+            if (!WaitReady(c, expected: false)) return (int)KernelResult.Timeout;
 
             rc = DmaBuffer.Allocate(deviceHandle, SlabPages, out c->SlabMemory);
             if (rc < 0) return rc;
 
             uint adminSize = QueueDepth;
             if (adminSize > c->MaxQueueEntriesSupported + 1) adminSize = c->MaxQueueEntriesSupported + 1;
-            if (adminSize < 2) return (int)KernelStatus.Unsupported;
+            if (adminSize < 2) return (int)KernelResult.Unsupported;
 
             InitQueue(c, &c->AdminQueue, 0, adminSize, PageAdminSq, PageAdminCq);
 
@@ -119,8 +119,8 @@ public unsafe struct NvmeController
             MmioWrite(c, 0x0C, 0xFFFFFFFFu); // Mask legacy INTx
             MmioWrite(c, 0x14, 1u | (6u << 16) | (4u << 20)); // Enable, IOSQES=64B, IOCQES=16B
 
-            if (!WaitReady(c, expected: true)) return (int)KernelStatus.Timeout;
-            if ((MmioRead(c, 0x1C) & 2) != 0) return (int)KernelStatus.DeviceError;
+            if (!WaitReady(c, expected: true)) return (int)KernelResult.Timeout;
+            if ((MmioRead(c, 0x1C) & 2) != 0) return (int)KernelResult.DeviceError;
 
             rc = Identify(c, 1, 0);
             if (rc < 0) return rc;
@@ -151,7 +151,7 @@ public unsafe struct NvmeController
 
             if (c->BlockCount == 0 || lbads < 9 || lbads > 12 || ms != 0)
             {
-                return (int)KernelStatus.Unsupported;
+                return (int)KernelResult.Unsupported;
             }
             c->BlockSize = 1u << (int)lbads;
 
@@ -178,9 +178,9 @@ public unsafe struct NvmeController
         }
     }
 
-    public static void Stop(ref NvmeController ctl)
+    public static void Stop(ref Nvme ctl)
     {
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
             if (c->Registers != null)
             {
@@ -198,7 +198,7 @@ public unsafe struct NvmeController
         }
     }
 
-    public static uint GetMaxBlocks(in NvmeController ctl)
+    public static uint GetMaxBlocks(in Nvme ctl)
     {
         ulong maxBytes = 513UL * 4096;
         if (ctl.MaxDataTransferSize != 0 && ctl.MaxDataTransferSize < 20)
@@ -212,21 +212,21 @@ public unsafe struct NvmeController
     }
 
     public static int StartScatterGather(
-        ref NvmeController ctl,
+        ref Nvme ctl,
         uint op,
         ulong lba,
         uint count,
         ulong* frames,
         uint firstFrameIndex)
     {
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
-            if (c->IoQueue.Size == 0) return (int)KernelStatus.Unsupported;
-            if (count == 0 || count > GetMaxBlocks(in *c)) return (int)KernelStatus.OutOfRange;
-            if (lba >= c->BlockCount || lba + count > c->BlockCount) return (int)KernelStatus.OutOfRange;
+            if (c->IoQueue.Size == 0) return (int)KernelResult.Unsupported;
+            if (count == 0 || count > GetMaxBlocks(in *c)) return (int)KernelResult.OutOfRange;
+            if (lba >= c->BlockCount || lba + count > c->BlockCount) return (int)KernelResult.OutOfRange;
 
             int slot = AllocateSlot(c);
-            if (slot < 0) return (int)KernelStatus.Busy;
+            if (slot < 0) return (int)KernelResult.Busy;
 
             ulong bytes = (ulong)count * c->BlockSize;
             uint pages = (uint)((bytes + 4095) / 4096);
@@ -253,25 +253,25 @@ public unsafe struct NvmeController
     }
 
     public static int Start(
-        ref NvmeController ctl,
+        ref Nvme ctl,
         uint op,
         ulong lba,
         uint count,
         in DmaBuffer buffer,
         uint byteOffset)
     {
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
-            if (c->IoQueue.Size == 0) return (int)KernelStatus.Unsupported;
-            if (count == 0 || count > GetMaxBlocks(in *c)) return (int)KernelStatus.OutOfRange;
-            if (lba >= c->BlockCount || lba + count > c->BlockCount) return (int)KernelStatus.OutOfRange;
-            if ((byteOffset & 0xFFF) != 0) return (int)KernelStatus.Invalid;
+            if (c->IoQueue.Size == 0) return (int)KernelResult.Unsupported;
+            if (count == 0 || count > GetMaxBlocks(in *c)) return (int)KernelResult.OutOfRange;
+            if (lba >= c->BlockCount || lba + count > c->BlockCount) return (int)KernelResult.OutOfRange;
+            if ((byteOffset & 0xFFF) != 0) return (int)KernelResult.Invalid;
 
             ulong bytes = (ulong)count * c->BlockSize;
-            if ((ulong)byteOffset + bytes > (ulong)buffer.PageCount * 4096) return (int)KernelStatus.OutOfRange;
+            if ((ulong)byteOffset + bytes > (ulong)buffer.PageCount * 4096) return (int)KernelResult.OutOfRange;
 
             int slot = AllocateSlot(c);
-            if (slot < 0) return (int)KernelStatus.Busy;
+            if (slot < 0) return (int)KernelResult.Busy;
 
             ulong busAddr = buffer.PhysicalAddress + byteOffset;
             uint pages = (uint)((bytes + 4095) / 4096);
@@ -296,19 +296,19 @@ public unsafe struct NvmeController
         }
     }
 
-    public static int StartFlush(ref NvmeController ctl)
+    public static int StartFlush(ref Nvme ctl)
     {
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
             int slot = AllocateSlot(c);
-            if (slot < 0) return (int)KernelStatus.Busy;
+            if (slot < 0) return (int)KernelResult.Busy;
             return QueueIoCommand(c, (uint)slot, 0x00, 0, 0, 0, 0, 0);
         }
     }
 
-    public static uint DrainCompletions(ref NvmeController ctl)
+    public static uint DrainCompletions(ref Nvme ctl)
     {
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
             NvmeQueue* q = &c->IoQueue;
             uint completed = 0;
@@ -346,10 +346,10 @@ public unsafe struct NvmeController
         }
     }
 
-    public static bool TryReap(ref NvmeController ctl, out int tag, out int status)
+    public static bool TryReap(ref Nvme ctl, out int tag, out int status)
     {
         DrainCompletions(ref ctl);
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
             for (uint s = 0; s < MaxSlots; s++)
             {
@@ -361,7 +361,7 @@ public unsafe struct NvmeController
                 c->LastCompletionStatus = statusBits;
 
                 tag = (int)s;
-                status = statusBits != 0 ? (int)KernelStatus.DeviceError : 0;
+                status = statusBits != 0 ? (int)KernelResult.DeviceError : 0;
                 return true;
             }
         }
@@ -371,12 +371,12 @@ public unsafe struct NvmeController
         return false;
     }
 
-    public static int Wait(ref NvmeController ctl, int tag)
+    public static int Wait(ref Nvme ctl, int tag)
     {
         uint slot = (uint)tag;
         Deadline timeout = Deadline.AfterMilliseconds(CommandTimeoutMs);
 
-        fixed (NvmeController* c = &ctl)
+        fixed (Nvme* c = &ctl)
         {
             while (true)
             {
@@ -386,12 +386,12 @@ public unsafe struct NvmeController
                 if (c->IrqHandle >= 0)
                 {
                     Syscall.WaitAny(1UL << c->IrqHandle);
-                    if (Syscall.AcknowledgeInterrupt(c->IrqHandle) < 0) return (int)KernelStatus.DeviceError;
+                    if (Syscall.AcknowledgeInterrupt(c->IrqHandle) < 0) return (int)KernelResult.DeviceError;
                     c->InterruptWakeups++;
                 }
                 else if (timeout.IsExpired)
                 {
-                    return (int)KernelStatus.Timeout;
+                    return (int)KernelResult.Timeout;
                 }
             }
 
@@ -399,25 +399,25 @@ public unsafe struct NvmeController
             c->RequestState[slot] = 0;
             c->InflightCount--;
             c->LastCompletionStatus = st;
-            return st != 0 ? (int)KernelStatus.DeviceError : 0;
+            return st != 0 ? (int)KernelResult.DeviceError : 0;
         }
     }
 
-    public static int Read(ref NvmeController ctl, ulong lba, uint count, in DmaBuffer buffer, uint byteOffset)
+    public static int Read(ref Nvme ctl, ulong lba, uint count, in DmaBuffer buffer, uint byteOffset)
     {
         int tag = Start(ref ctl, 0x02, lba, count, in buffer, byteOffset);
         if (tag < 0) return tag;
         return Wait(ref ctl, tag);
     }
 
-    public static int Write(ref NvmeController ctl, ulong lba, uint count, in DmaBuffer buffer, uint byteOffset)
+    public static int Write(ref Nvme ctl, ulong lba, uint count, in DmaBuffer buffer, uint byteOffset)
     {
         int tag = Start(ref ctl, 0x01, lba, count, in buffer, byteOffset);
         if (tag < 0) return tag;
         return Wait(ref ctl, tag);
     }
 
-    public static int Flush(ref NvmeController ctl)
+    public static int Flush(ref Nvme ctl)
     {
         int tag = StartFlush(ref ctl);
         if (tag < 0) return tag;
@@ -426,19 +426,19 @@ public unsafe struct NvmeController
 
     // ------------------------------------------------------------ Private Helpers
 
-    private static uint MmioRead(NvmeController* c, uint offset)
+    private static uint MmioRead(Nvme* c, uint offset)
     {
         var reg = new MmioRegister32(c->Registers, offset);
         return reg.Read();
     }
 
-    private static void MmioWrite(NvmeController* c, uint offset, uint value)
+    private static void MmioWrite(Nvme* c, uint offset, uint value)
     {
         var reg = new MmioRegister32(c->Registers, offset);
         reg.Write(value);
     }
 
-    private static bool WaitReady(NvmeController* c, bool expected)
+    private static bool WaitReady(Nvme* c, bool expected)
     {
         Deadline deadline = Deadline.AfterMilliseconds(c->TimeoutMilliseconds);
         while (((MmioRead(c, 0x1C) & 1) != 0) != expected)
@@ -448,13 +448,13 @@ public unsafe struct NvmeController
         return true;
     }
 
-    private static byte* GetSlabPageVa(NvmeController* c, uint pageIndex) =>
+    private static byte* GetSlabPageVa(Nvme* c, uint pageIndex) =>
         c->SlabMemory.VirtualAddress + (ulong)pageIndex * 4096;
 
-    private static ulong GetSlabPageBus(NvmeController* c, uint pageIndex) =>
+    private static ulong GetSlabPageBus(Nvme* c, uint pageIndex) =>
         c->SlabMemory.PhysicalAddress + (ulong)pageIndex * 4096;
 
-    private static void InitQueue(NvmeController* c, NvmeQueue* q, uint id, uint size, uint sqPage, uint cqPage)
+    private static void InitQueue(Nvme* c, NvmeQueue* q, uint id, uint size, uint sqPage, uint cqPage)
     {
         q->Sq = GetSlabPageVa(c, sqPage); q->SqBus = GetSlabPageBus(c, sqPage);
         q->Cq = GetSlabPageVa(c, cqPage); q->CqBus = GetSlabPageBus(c, cqPage);
@@ -481,7 +481,7 @@ public unsafe struct NvmeController
     }
 
     private static int RunAdminCommand(
-        NvmeController* c,
+        Nvme* c,
         uint op,
         uint nsid,
         ulong prp1,
@@ -505,7 +505,7 @@ public unsafe struct NvmeController
             cqe = (uint*)(q->Cq + (ulong)q->Head * 16);
             d3 = cqe[3];
             if (((d3 >> 16) & 1) == q->Phase) break;
-            if (timeout.IsExpired) return (int)KernelStatus.Timeout;
+            if (timeout.IsExpired) return (int)KernelResult.Timeout;
         }
 
         Syscall.MemoryBarrier();
@@ -516,19 +516,19 @@ public unsafe struct NvmeController
         c->LastCompletionStatus = (d3 >> 17) & 0x7FF;
         if ((d3 & 0xFFFF) != cid || c->LastCompletionStatus != 0)
         {
-            return (int)KernelStatus.DeviceError;
+            return (int)KernelResult.DeviceError;
         }
 
         return 0;
     }
 
-    private static int Identify(NvmeController* c, uint cns, uint nsid)
+    private static int Identify(Nvme* c, uint cns, uint nsid)
     {
         MemoryOperations.Zero(GetSlabPageVa(c, PageScratch), 4096);
         return RunAdminCommand(c, 0x06, nsid, GetSlabPageBus(c, PageScratch), 0, cns, 0, 0);
     }
 
-    private static int AllocateSlot(NvmeController* c)
+    private static int AllocateSlot(Nvme* c)
     {
         if (c->InflightCount >= c->Depth) return -1;
         for (uint s = 0; s < MaxSlots; s++)
@@ -539,7 +539,7 @@ public unsafe struct NvmeController
     }
 
     private static int QueueIoCommand(
-        NvmeController* c,
+        Nvme* c,
         uint slot,
         uint op,
         ulong prp1,

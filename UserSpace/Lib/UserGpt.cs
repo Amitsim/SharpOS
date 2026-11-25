@@ -34,7 +34,7 @@ public static unsafe class UserGpt
         byte* header = client->BufferVa;
         if (*(ulong*)header != 0x5452415020494645UL) // "EFI PART"
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         ulong entryLba = *(ulong*)(header + 72);
@@ -43,12 +43,12 @@ public static unsafe class UserGpt
 
         if (entryCount == 0 || entryCount > 1024 || entrySize < 128 || entrySize > 512 || (entrySize & 7) != 0)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         if (slotIndex >= entryCount)
         {
-            return (int)KernelStatus.NotFound;
+            return (int)KernelResult.NotFound;
         }
 
         ulong byteOffset = entryLba * lbs + (ulong)slotIndex * entrySize;
@@ -58,7 +58,7 @@ public static unsafe class UserGpt
 
         if (block >= client->BlockCount)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         rc = client->Read(block, blocksToRead, byteOffset: 0);
@@ -73,7 +73,7 @@ public static unsafe class UserGpt
 
         if (!isUsed)
         {
-            return (int)KernelStatus.NotFound;
+            return (int)KernelResult.NotFound;
         }
 
         firstLba = *(ulong*)(entry + 32);
@@ -81,7 +81,7 @@ public static unsafe class UserGpt
 
         if (lastLba < firstLba || lastLba >= client->BlockCount)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         return 0;

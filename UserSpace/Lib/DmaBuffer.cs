@@ -6,7 +6,7 @@ namespace UserSpace;
 
 public unsafe struct DmaBuffer
 {
-    public const ulong VirtualAddressBase = KernelMemoryLayout.MapRangeStart + (1UL << 32);
+    public const ulong VirtualAddressBase = MemoryLayout.MapRangeStart + (1UL << 32);
     private static ulong s_virtualOffset;
 
     public int MemoryHandle;
@@ -21,7 +21,7 @@ public unsafe struct DmaBuffer
 
         if (pageCount == 0)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         int memHandle = Syscall.CreateMemory(pageCount, contiguous: true);
@@ -50,7 +50,7 @@ public unsafe struct DmaBuffer
         {
             Syscall.UnmapDma(deviceHandle, memHandle);
             Syscall.Close(memHandle);
-            return (int)KernelStatus.DeviceError;
+            return (int)KernelResult.DeviceError;
         }
 
         s_virtualOffset += (ulong)pageCount * 4096;

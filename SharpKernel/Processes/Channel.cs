@@ -220,7 +220,7 @@ public unsafe struct Channel
                 return 1;
             }
 
-            return self->Waiter.Arm(waiter) ? 0 : (int)KernelStatus.Busy;
+            return self->Waiter.Arm(waiter) ? 0 : (int)KernelResult.Busy;
         }
     }
 
@@ -282,25 +282,25 @@ public unsafe struct Channel
     {
         if (!process->Handles.TryAllocatePair(out int slot0, out int slot1))
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
         if (!CreatePair(process->Handles.GetPointer(slot0), process->Handles.GetPointer(slot1)))
         {
-            return (int)KernelStatus.OutOfMemory;
+            return (int)KernelResult.OutOfMemory;
         }
 
         return slot0 | (slot1 << 16);
     }
 
-    public static KernelStatus Send(Process* process, in SubmissionQueueEntry entry)
+    public static KernelResult Send(Process* process, in SubmissionQueueEntry entry)
     {
         if (!process->Handles.TryGet(
                 entry.Arg0,
                 HandleKind.Channel,
                 HandleRights.Send,
                 out Handle* channelHandle,
-                out KernelStatus error))
+                out KernelResult error))
         {
             return error;
         }
@@ -309,13 +309,13 @@ public unsafe struct Channel
         ulong payloadLength = entry.Arg2;
         if (payloadLength > MaxPayloadBytes)
         {
-            return KernelStatus.TooBig;
+            return KernelResult.TooBig;
         }
 
         var payloadSource = new VirtualAddress(entry.Arg1);
         if (payloadLength != 0 && !UserMemory.IsReadable(process->PageMapAddress, payloadSource, payloadLength))
         {
-            return KernelStatus.Fault;
+            return KernelResult.Fault;
         }
 
         Handle* transferredHandle = null;
@@ -330,12 +330,12 @@ public unsafe struct Channel
             {
                 if (transferredHandle->AsChannel() == channel)
                 {
-                    return KernelStatus.Invalid;
+                    return KernelResult.Invalid;
                 }
 
                 if (process->IsWaitingOnSlot(entry.Arg4))
                 {
-                    return KernelStatus.Busy;
+                    return KernelResult.Busy;
                 }
             }
         }
@@ -347,12 +347,12 @@ public unsafe struct Channel
 
             if (!peer->IsOpen)
             {
-                return KernelStatus.Closed;
+                return KernelResult.Closed;
             }
 
             if (self->OutboundQueue.IsFull)
             {
-                return KernelStatus.Full;
+                return KernelResult.Full;
             }
 
             ChannelMessage* message = self->OutboundQueue.PeekTail();
@@ -361,7 +361,7 @@ public unsafe struct Channel
             if (payloadLength != 0 &&
                 !UserMemory.CopyFromUser(process->PageMapAddress, payloadSource, message->Payload, payloadLength))
             {
-                return KernelStatus.Fault;
+                return KernelResult.Fault;
             }
 
             message->MessageType = (uint)entry.Arg3;
@@ -375,7 +375,7 @@ public unsafe struct Channel
 
             self->OutboundQueue.AdvanceTail();
             peer->WakeWaiter();
-            return KernelStatus.Ok;
+            return KernelResult.Ok;
         }
     }
 
@@ -386,7 +386,7 @@ public unsafe struct Channel
                 HandleKind.Channel,
                 HandleRights.Receive,
                 out Handle* channelHandle,
-                out KernelStatus error))
+                out KernelResult error))
         {
             return (int)error;
         }
@@ -397,7 +397,7 @@ public unsafe struct Channel
             ChannelEndpoint* peer = channel->GetEndpoint(1 - channelHandle->Side);
             if (peer->OutboundQueue.IsEmpty)
             {
-                return peer->IsOpen ? 0 : (int)KernelStatus.Closed;
+                return peer->IsOpen ? 0 : (int)KernelResult.Closed;
             }
 
             ChannelMessage* message = peer->OutboundQueue.PeekHead();
@@ -405,7 +405,7 @@ public unsafe struct Channel
 
             if (!message->AttachedHandle.IsNone && !process->Handles.TryAllocateSlot(out destinationSlot))
             {
-                return (int)KernelStatus.Busy;
+                return (int)KernelResult.Busy;
             }
 
             ChannelMessageRecord record = default;
@@ -416,7 +416,7 @@ public unsafe struct Channel
 
             if (!UserMemory.CopyToUser(process->PageMapAddress, userRecordAddress, &record, (ulong)sizeof(ChannelMessageRecord)))
             {
-                return (int)KernelStatus.Fault;
+                return (int)KernelResult.Fault;
             }
 
             if (destinationSlot >= 0)
@@ -434,7 +434,7 @@ public unsafe struct Channel
     {
         if (process->WaitSet != 0)
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
         if (!process->Handles.TryGet(
@@ -442,7 +442,7 @@ public unsafe struct Channel
                 HandleKind.Channel,
                 HandleRights.Receive,
                 out Handle* channelHandle,
-                out KernelStatus error))
+                out KernelResult error))
         {
             return (int)error;
         }
@@ -460,7 +460,7 @@ public unsafe struct Channel
 
             if (!self->Waiter.Arm(process))
             {
-                return (int)KernelStatus.Busy;
+                return (int)KernelResult.Busy;
             }
 
             ulong slotBit = 1UL << (int)slot;

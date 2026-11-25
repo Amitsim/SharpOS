@@ -37,37 +37,37 @@ public unsafe struct MemoryObject
         ulong pageCount,
         bool contiguous,
         out MemoryObject* memoryObject,
-        out KernelStatus error)
+        out KernelResult error)
     {
         memoryObject = null;
         if (pageCount == 0)
         {
-            error = KernelStatus.Invalid;
+            error = KernelResult.Invalid;
             return false;
         }
 
         if (pageCount > MaxPagesPerObject)
         {
-            error = KernelStatus.TooBig;
+            error = KernelResult.TooBig;
             return false;
         }
 
         if (creator->ChargedPages + pageCount > creator->PageQuota)
         {
-            error = KernelStatus.QuotaExceeded;
+            error = KernelResult.QuotaExceeded;
             return false;
         }
 
         if (!KernelHeap.TryAllocateZeroed(out MemoryObject* obj))
         {
-            error = KernelStatus.OutOfMemory;
+            error = KernelResult.OutOfMemory;
             return false;
         }
 
         if (!KernelHeap.TryAllocate(pageCount, out obj->Frames))
         {
             KernelHeap.Free(obj);
-            error = KernelStatus.OutOfMemory;
+            error = KernelResult.OutOfMemory;
             return false;
         }
 
@@ -78,7 +78,7 @@ public unsafe struct MemoryObject
             {
                 KernelHeap.Free(obj->Frames);
                 KernelHeap.Free(obj);
-                error = KernelStatus.OutOfMemory;
+                error = KernelResult.OutOfMemory;
                 return false;
             }
 
@@ -104,7 +104,7 @@ public unsafe struct MemoryObject
 
                     KernelHeap.Free(obj->Frames);
                     KernelHeap.Free(obj);
-                    error = KernelStatus.OutOfMemory;
+                    error = KernelResult.OutOfMemory;
                     return false;
                 }
 
@@ -119,7 +119,7 @@ public unsafe struct MemoryObject
         Processor.Xadd(&creator->ChargedPages, pageCount);
 
         memoryObject = obj;
-        error = KernelStatus.Ok;
+        error = KernelResult.Ok;
         return true;
     }
 
@@ -227,15 +227,15 @@ public unsafe struct MemoryObject
     {
         if (!process->Handles.IsInitialized || flags > 1)
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         if (!process->Handles.TryAllocateSlot(out int slot))
         {
-            return (int)KernelStatus.Busy;
+            return (int)KernelResult.Busy;
         }
 
-        if (!TryAllocate(process, pageCount, contiguous: (flags & 1) != 0, out MemoryObject* obj, out KernelStatus error))
+        if (!TryAllocate(process, pageCount, contiguous: (flags & 1) != 0, out MemoryObject* obj, out KernelResult error))
         {
             return (int)error;
         }
@@ -247,72 +247,72 @@ public unsafe struct MemoryObject
         return slot;
     }
 
-    public static KernelStatus Map(Process* process, ulong slot, VirtualAddress address, ulong flags)
+    public static KernelResult Map(Process* process, ulong slot, VirtualAddress address, ulong flags)
     {
-        if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelResult error))
         {
             return error;
         }
 
         if (flags > 1)
         {
-            return KernelStatus.Invalid;
+            return KernelResult.Invalid;
         }
 
         bool writable = flags == 1;
         HandleRights required = writable ? (HandleRights.Read | HandleRights.Write) : HandleRights.Read;
         if (!handle->HasRights(required))
         {
-            return KernelStatus.NoCapability;
+            return KernelResult.NoCapability;
         }
 
         if (!handle->MappedAddress.IsNull)
         {
-            return KernelStatus.Busy; // One active mapping per handle
+            return KernelResult.Busy; // One active mapping per handle
         }
 
         MemoryObject* obj = handle->AsMemory();
         ulong byteLength = (ulong)obj->PageCount * PhysicalMemoryAllocator.PageSize;
 
         if (!address.IsPageAligned ||
-            address.Value < KernelMemoryLayout.MapRangeStart ||
-            address.Value >= KernelMemoryLayout.MapRangeEnd ||
-            byteLength > KernelMemoryLayout.MapRangeEnd - address.Value)
+            address.Value < MemoryLayout.MapRangeStart ||
+            address.Value >= MemoryLayout.MapRangeEnd ||
+            byteLength > MemoryLayout.MapRangeEnd - address.Value)
         {
-            return KernelStatus.OutOfRange;
+            return KernelResult.OutOfRange;
         }
 
         for (ulong va = address.Value; va < address.Value + byteLength; va += PhysicalMemoryAllocator.PageSize)
         {
             if (PageTables.IsMapped(process->PageMapAddress, new VirtualAddress(va)))
             {
-                return KernelStatus.Busy;
+                return KernelResult.Busy;
             }
         }
 
         if (!obj->MapInto(process, address, writable))
         {
-            return KernelStatus.OutOfMemory;
+            return KernelResult.OutOfMemory;
         }
 
         handle->MappedAddress = address;
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 
-    public static KernelStatus Unmap(Process* process, ulong slot)
+    public static KernelResult Unmap(Process* process, ulong slot)
     {
-        if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelStatus error))
+        if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelResult error))
         {
             return error;
         }
 
         if (handle->MappedAddress.IsNull)
         {
-            return KernelStatus.Invalid;
+            return KernelResult.Invalid;
         }
 
         handle->AsMemory()->UnmapFrom(process, handle->MappedAddress);
         handle->MappedAddress = VirtualAddress.Zero;
-        return KernelStatus.Ok;
+        return KernelResult.Ok;
     }
 }

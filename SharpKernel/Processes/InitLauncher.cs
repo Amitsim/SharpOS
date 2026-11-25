@@ -12,14 +12,14 @@ public static unsafe class InitLauncher
 {
     public static void Run()
     {
-        if (!InitrdFileSystem.IsReady)
+        if (!Initrd.IsReady)
         {
             KernelConsole.Write("init: no \\initrd.bin on the boot volume, kernel shell only\n");
             return;
         }
 
         Handle fileHandle = default;
-        if (!InitrdFileSystem.TryOpenByName("init.elf", &fileHandle))
+        if (!Initrd.TryOpenByName("init.elf", &fileHandle))
         {
             KernelConsole.Write("init: no init.elf in the initrd\n");
             return;
@@ -34,7 +34,7 @@ public static unsafe class InitLauncher
 
         byte* rawHandles = stackalloc byte[56];
         var initialHandles = (Handle*)rawHandles;
-        InitrdFileSystem.InitializeRootHandle(&initialHandles[0]);
+        Initrd.InitializeRootHandle(&initialHandles[0]);
 
         byte* handleKinds = stackalloc byte[1];
         handleKinds[0] = 0;

@@ -7,7 +7,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Devices;
 
-public static unsafe class KeyboardDriver
+public static unsafe class Keyboard
 {
     private const string LowerKeyMap = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
     private const string UpperKeyMap = "\0\0!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
@@ -158,7 +158,7 @@ public static unsafe class KeyboardDriver
         {
             if (!Scheduler.IsReady)
             {
-                XhciController.Poll();
+                Xhci.Poll();
                 Poll();
 
                 using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
@@ -194,10 +194,10 @@ public static unsafe class KeyboardDriver
         while (true)
         {
             Scheduler.Reap();
-            bool poll = XhciController.IsKeyboardActive || (IsPresent && (!IsIrqMode || IrqByteCount == 0));
+            bool poll = Xhci.IsKeyboardActive || (IsPresent && (!IsIrqMode || IrqByteCount == 0));
             if (poll)
             {
-                XhciController.Poll();
+                Xhci.Poll();
                 Poll();
             }
 

@@ -59,7 +59,7 @@ internal static unsafe partial class Program
 
     private static int StoreRange(uint cluster, uint offset, uint length)
     {
-        if (s_cachedCluster != cluster) return (int)KernelStatus.IOError;
+        if (s_cachedCluster != cluster) return (int)KernelResult.IoError;
         return WriteRange(s_dataOffsetBytes + (ulong)(cluster - 2) * s_clusterBytes + offset, s_clusterBuffer + offset, length);
     }
 
@@ -71,7 +71,7 @@ internal static unsafe partial class Program
         ulong lba = (s_dataOffsetBytes + (ulong)(cluster - 2) * s_clusterBytes) / s_blockSize;
         if (s_block.Write(lba, s_clusterBytes / s_blockSize, 0) != 0)
         {
-            return (int)KernelStatus.IOError;
+            return (int)KernelResult.IoError;
         }
 
         s_cachedCluster = cluster;
@@ -132,13 +132,13 @@ internal static unsafe partial class Program
         for (uint k = 0; k < s_totalClusters; k++)
         {
             uint entry = GetFatEntry(candidate);
-            if (entry == 0xFFFFFFFFu) { s_writeErrorCode = (int)KernelStatus.IOError; return 0; }
+            if (entry == 0xFFFFFFFFu) { s_writeErrorCode = (int)KernelResult.IoError; return 0; }
 
             if (entry == 0)
             {
                 if (SetFatEntry(candidate, 0x0FFFFFFFu) != 0)
                 {
-                    s_writeErrorCode = (int)KernelStatus.IOError;
+                    s_writeErrorCode = (int)KernelResult.IoError;
                     return 0;
                 }
                 s_allocationHintCluster = candidate + 1;
@@ -149,7 +149,7 @@ internal static unsafe partial class Program
             if (candidate >= total) candidate = 2;
         }
 
-        s_writeErrorCode = (int)KernelStatus.NoSpace;
+        s_writeErrorCode = (int)KernelResult.NoSpace;
         return 0;
     }
 
@@ -161,9 +161,9 @@ internal static unsafe partial class Program
         while (current >= 2 && current < s_totalClusters + 2 && hops++ < 0x1000000)
         {
             uint next = GetFatEntry(current);
-            if (next == 0xFFFFFFFFu) return (int)KernelStatus.IOError;
+            if (next == 0xFFFFFFFFu) return (int)KernelResult.IoError;
 
-            if (SetFatEntry(current, 0) != 0) return (int)KernelStatus.IOError;
+            if (SetFatEntry(current, 0) != 0) return (int)KernelResult.IoError;
             if (current < s_allocationHintCluster) s_allocationHintCluster = current;
 
             if (next < 2 || next >= s_totalClusters + 2) break;
@@ -187,19 +187,19 @@ internal static unsafe partial class Program
                     *(uint*)(s + 492) = 0xFFFFFFFFu;
                     if (s_block.Write(lba, s_bytesPerSector / s_blockSize, 17 * 4096) != 0)
                     {
-                        return (int)KernelStatus.IOError;
+                        return (int)KernelResult.IoError;
                     }
                 }
             }
         }
 
         uint f1 = GetFatEntry(1);
-        if (f1 == 0xFFFFFFFFu) return (int)KernelStatus.IOError;
+        if (f1 == 0xFFFFFFFFu) return (int)KernelResult.IoError;
         s_wasCleanAtStart = (f1 & 0x08000000u) != 0;
 
         if (s_wasCleanAtStart && SetFatEntry(1, f1 & ~0x08000000u) != 0)
         {
-            return (int)KernelStatus.IOError;
+            return (int)KernelResult.IoError;
         }
 
         s_isDirtyMarked = true;
@@ -378,11 +378,11 @@ internal static unsafe partial class Program
             for (int i = 0; i < extLen; i++) out11[8 + i] = ext3[i];
 
             int occupied = IsShortNameOccupied(dirCluster, out11);
-            if (occupied < 0) return (int)KernelStatus.IOError;
+            if (occupied < 0) return (int)KernelResult.IoError;
             if (occupied == 0) return 0;
         }
 
-        return (int)KernelStatus.AlreadyExists;
+        return (int)KernelResult.AlreadyExists;
     }
 
     private static void BuildLfnEntry(byte* dest, byte* name, int nameLen, uint ordinal, bool isLast, byte checksum)
@@ -419,7 +419,7 @@ internal static unsafe partial class Program
 
     private static int WriteDirectorySlot(uint cluster, uint slotIndex, byte* entryData)
     {
-        if (!ReadCluster(cluster)) return (int)KernelStatus.IOError;
+        if (!ReadCluster(cluster)) return (int)KernelResult.IoError;
         for (int i = 0; i < 32; i++)
         {
             s_clusterBuffer[slotIndex * 32 + (uint)i] = entryData[i];
@@ -437,8 +437,8 @@ internal static unsafe partial class Program
 
         while (true)
         {
-            if (current < 2 || hops++ > 0x100000) return (int)KernelStatus.NoSpace;
-            if (!ReadCluster(current)) return (int)KernelStatus.IOError;
+            if (current < 2 || hops++ > 0x100000) return (int)KernelResult.NoSpace;
+            if (!ReadCluster(current)) return (int)KernelResult.IoError;
 
             for (uint i = 0; i < entriesPerCluster; i++)
             {
@@ -462,11 +462,11 @@ internal static unsafe partial class Program
             uint next = NextCluster(current);
             if (next == 0)
             {
-                if (s_hasIoError) return (int)KernelStatus.IOError;
+                if (s_hasIoError) return (int)KernelResult.IoError;
                 next = AllocateCluster();
                 if (next == 0) return s_writeErrorCode;
-                if (ZeroCluster(next) != 0) return (int)KernelStatus.IOError;
-                if (SetFatEntry(current, next) != 0) return (int)KernelStatus.IOError;
+                if (ZeroCluster(next) != 0) return (int)KernelResult.IoError;
+                if (SetFatEntry(current, next) != 0) return (int)KernelResult.IoError;
             }
             current = next;
         }
@@ -480,7 +480,7 @@ internal static unsafe partial class Program
 
         while (current >= 2 && hops++ < 0x100000)
         {
-            if (!ReadCluster(current)) return (int)KernelStatus.IOError;
+            if (!ReadCluster(current)) return (int)KernelResult.IoError;
             for (uint i = 0; i < entriesPerCluster; i++)
             {
                 byte* e = s_clusterBuffer + i * 32;
@@ -492,7 +492,7 @@ internal static unsafe partial class Program
 
             s_hasIoError = false;
             current = NextCluster(current);
-            if (current == 0 && s_hasIoError) return (int)KernelStatus.IOError;
+            if (current == 0 && s_hasIoError) return (int)KernelResult.IoError;
         }
 
         return 1;
@@ -513,12 +513,12 @@ internal static unsafe partial class Program
         outDirCluster = 0;
         outDirIndex = 0;
 
-        if (!IsValidFileName(name, nameLen)) return (int)KernelStatus.Invalid;
+        if (!IsValidFileName(name, nameLen)) return (int)KernelResult.Invalid;
 
         uint existingAttr = 0, existingClu = 0, existingSize = 0;
         int lookupRc = Lookup(dirCluster, name, nameLen, &existingAttr, &existingClu, &existingSize);
-        if (lookupRc == 0) return (int)KernelStatus.AlreadyExists;
-        if (lookupRc != (int)KernelStatus.NotFound) return lookupRc;
+        if (lookupRc == 0) return (int)KernelResult.AlreadyExists;
+        if (lookupRc != (int)KernelResult.NotFound) return lookupRc;
 
         byte* shortName11 = stackalloc byte[12];
         byte ntFlags = 0;
@@ -527,8 +527,8 @@ internal static unsafe partial class Program
         if (TryFormat8Dot3(name, nameLen, shortName11, &ntFlags))
         {
             int occupied = IsShortNameOccupied(dirCluster, shortName11);
-            if (occupied < 0) return (int)KernelStatus.IOError;
-            if (occupied == 1) return (int)KernelStatus.AlreadyExists;
+            if (occupied < 0) return (int)KernelResult.IoError;
+            if (occupied == 1) return (int)KernelResult.AlreadyExists;
         }
         else
         {
@@ -547,7 +547,7 @@ internal static unsafe partial class Program
         {
             newCluster = AllocateCluster();
             if (newCluster == 0) return s_writeErrorCode;
-            if (ZeroCluster(newCluster) != 0) return (int)KernelStatus.IOError;
+            if (ZeroCluster(newCluster) != 0) return (int)KernelResult.IoError;
 
             byte* dotName = stackalloc byte[12];
             for (int i = 0; i < 11; i++) dotName[i] = (byte)' ';
@@ -556,7 +556,7 @@ internal static unsafe partial class Program
 
             dotName[1] = (byte)'.';
             BuildShortEntry(s_clusterBuffer + 32, dotName, 0, 0x10, dirCluster == s_rootCluster ? 0u : dirCluster, 0);
-            if (StoreRange(newCluster, 0, 64) != 0) return (int)KernelStatus.IOError;
+            if (StoreRange(newCluster, 0, 64) != 0) return (int)KernelResult.IoError;
         }
 
         byte* entryBytes = stackalloc byte[32];
@@ -565,14 +565,14 @@ internal static unsafe partial class Program
         for (uint k = 0; k < lfnEntryCount; k++)
         {
             BuildLfnEntry(entryBytes, name, nameLen, lfnEntryCount - k, k == 0, chk);
-            if (WriteDirectorySlot(slotClusters[k], slotIndices[k], entryBytes) != 0) return (int)KernelStatus.IOError;
+            if (WriteDirectorySlot(slotClusters[k], slotIndices[k], entryBytes) != 0) return (int)KernelResult.IoError;
         }
 
         byte finalAttr = isDirectory ? (byte)0x10 : (byte)0x20;
         BuildShortEntry(entryBytes, shortName11, ntFlags, finalAttr, newCluster, 0);
         if (WriteDirectorySlot(slotClusters[lfnEntryCount], slotIndices[lfnEntryCount], entryBytes) != 0)
         {
-            return (int)KernelStatus.IOError;
+            return (int)KernelResult.IoError;
         }
 
         outCluster = newCluster;
@@ -590,23 +590,23 @@ internal static unsafe partial class Program
         if (lookupRc != 0) return lookupRc;
 
         bool isDir = (attr & 0x10) != 0;
-        if (isDir != wantDirectory) return (int)KernelStatus.WrongType;
+        if (isDir != wantDirectory) return (int)KernelResult.WrongType;
 
         if (isDir)
         {
             int empty = IsDirectoryEmpty(cluster < 2 ? s_rootCluster : cluster);
-            if (empty < 0) return (int)KernelStatus.IOError;
-            if (empty == 0) return (int)KernelStatus.NotEmpty;
+            if (empty < 0) return (int)KernelResult.IoError;
+            if (empty == 0) return (int)KernelResult.NotEmpty;
         }
 
         for (uint i = 0; i < s_locationEntryCount; i++)
         {
-            if (!ReadCluster(s_locationClusters[i])) return (int)KernelStatus.IOError;
+            if (!ReadCluster(s_locationClusters[i])) return (int)KernelResult.IoError;
             s_clusterBuffer[s_locationIndices[i] * 32] = 0xE5;
-            if (StoreRange(s_locationClusters[i], s_locationIndices[i] * 32, 1) != 0) return (int)KernelStatus.IOError;
+            if (StoreRange(s_locationClusters[i], s_locationIndices[i] * 32, 1) != 0) return (int)KernelResult.IoError;
         }
 
-        if (cluster >= 2 && FreeClusterChain(cluster) != 0) return (int)KernelStatus.IOError;
+        if (cluster >= 2 && FreeClusterChain(cluster) != 0) return (int)KernelResult.IoError;
         s_currentEpoch++;
         return 0;
     }
@@ -686,11 +686,11 @@ internal static unsafe partial class Program
 
         if (!TryGetDirectoryEntry(dirClu, dirIdx, out uint entryAttr, out uint startClu, out uint entrySize) || (entryAttr & 0x10) != 0)
         {
-            return (int)KernelStatus.BadObject;
+            return (int)KernelResult.BadObject;
         }
 
-        if (offset64 > entrySize) return (int)KernelStatus.OutOfRange;
-        if (offset64 + length > 0xFFFFFFFFu) return (int)KernelStatus.TooBig;
+        if (offset64 > entrySize) return (int)KernelResult.OutOfRange;
+        if (offset64 + length > 0xFFFFFFFFu) return (int)KernelResult.TooBig;
         uint offset = (uint)offset64;
 
         uint firstCluster = startClu;
@@ -699,7 +699,7 @@ internal static unsafe partial class Program
         {
             firstCluster = AllocateCluster();
             if (firstCluster == 0) return s_writeErrorCode;
-            if (ZeroCluster(firstCluster) != 0) return (int)KernelStatus.IOError;
+            if (ZeroCluster(firstCluster) != 0) return (int)KernelResult.IoError;
             isNewlyAllocated = true;
         }
 
@@ -721,15 +721,15 @@ internal static unsafe partial class Program
             uint next = NextCluster(currentClu);
             if (next == 0)
             {
-                if (s_hasIoError) return (int)KernelStatus.IOError;
+                if (s_hasIoError) return (int)KernelResult.IoError;
                 next = AllocateCluster();
                 if (next == 0)
                 {
-                    if (s_writeErrorCode != (int)KernelStatus.NoSpace) return s_writeErrorCode;
+                    if (s_writeErrorCode != (int)KernelResult.NoSpace) return s_writeErrorCode;
                     break;
                 }
-                if (ZeroCluster(next) != 0) return (int)KernelStatus.IOError;
-                if (SetFatEntry(currentClu, next) != 0) return (int)KernelStatus.IOError;
+                if (ZeroCluster(next) != 0) return (int)KernelResult.IoError;
+                if (SetFatEntry(currentClu, next) != 0) return (int)KernelResult.IoError;
             }
 
             currentClu = next;
@@ -737,7 +737,7 @@ internal static unsafe partial class Program
             if (curIdx == targetStartIdx) writeStartClu = currentClu;
         }
 
-        if (writeStartClu == 0) return (int)KernelStatus.NoSpace;
+        if (writeStartClu == 0) return (int)KernelResult.NoSpace;
         if (curIdx < targetEndIdx) length = (uint)(((ulong)curIdx + 1) * s_clusterBytes - offset);
 
         uint completed = 0;
@@ -753,7 +753,7 @@ internal static unsafe partial class Program
 
             if (chunk != s_clusterBytes)
             {
-                if (!ReadCluster(currentClu)) { errorOccurred = (int)KernelStatus.IOError; break; }
+                if (!ReadCluster(currentClu)) { errorOccurred = (int)KernelResult.IoError; break; }
             }
             else
             {
@@ -765,7 +765,7 @@ internal static unsafe partial class Program
             if (s_block.Write(lba, s_clusterBytes / s_blockSize, 0) != 0)
             {
                 s_cachedCluster = 0;
-                errorOccurred = (int)KernelStatus.IOError;
+                errorOccurred = (int)KernelResult.IoError;
                 break;
             }
 
@@ -785,7 +785,7 @@ internal static unsafe partial class Program
         uint newSize = (offset + completed > entrySize) ? offset + completed : entrySize;
         if (newSize != entrySize || isNewlyAllocated)
         {
-            if (!ReadCluster(dirClu)) return completed > 0 ? (int)completed : (int)KernelStatus.IOError;
+            if (!ReadCluster(dirClu)) return completed > 0 ? (int)completed : (int)KernelResult.IoError;
             byte* e = s_clusterBuffer + dirIdx * 32;
             if (isNewlyAllocated)
             {
@@ -794,7 +794,7 @@ internal static unsafe partial class Program
             }
             e[11] |= 0x20; // Archive
             *(uint*)(e + 28) = newSize;
-            if (StoreRange(dirClu, dirIdx * 32, 32) != 0) return completed > 0 ? (int)completed : (int)KernelStatus.IOError;
+            if (StoreRange(dirClu, dirIdx * 32, 32) != 0) return completed > 0 ? (int)completed : (int)KernelResult.IoError;
             s_currentEpoch++;
         }
 
@@ -802,7 +802,7 @@ internal static unsafe partial class Program
         c->Nodes[node].Size = newSize;
         c->Nodes[node].CachedEpoch = s_currentEpoch;
 
-        if (completed == 0) return errorOccurred != 0 ? errorOccurred : (int)KernelStatus.NoSpace;
+        if (completed == 0) return errorOccurred != 0 ? errorOccurred : (int)KernelResult.NoSpace;
         return (int)completed;
     }
 
@@ -813,10 +813,10 @@ internal static unsafe partial class Program
 
         if (!TryGetDirectoryEntry(dirClu, dirIdx, out uint attr, out uint startClu, out uint currentSize) || (attr & 0x10) != 0)
         {
-            return (int)KernelStatus.BadObject;
+            return (int)KernelResult.BadObject;
         }
 
-        if (newSize > currentSize) return (int)KernelStatus.Invalid;
+        if (newSize > currentSize) return (int)KernelResult.Invalid;
         if (newSize == currentSize) return 0;
 
         uint keepStart = startClu;
@@ -837,7 +837,7 @@ internal static unsafe partial class Program
             {
                 s_hasIoError = false;
                 cursor = NextCluster(cursor);
-                if (cursor == 0 && s_hasIoError) return (int)KernelStatus.IOError;
+                if (cursor == 0 && s_hasIoError) return (int)KernelResult.IoError;
             }
 
             keepLast = cursor;
@@ -845,19 +845,19 @@ internal static unsafe partial class Program
             {
                 s_hasIoError = false;
                 tailCluster = NextCluster(cursor);
-                if (tailCluster == 0 && s_hasIoError) return (int)KernelStatus.IOError;
+                if (tailCluster == 0 && s_hasIoError) return (int)KernelResult.IoError;
             }
         }
 
-        if (!ReadCluster(dirClu)) return (int)KernelStatus.IOError;
+        if (!ReadCluster(dirClu)) return (int)KernelResult.IoError;
         byte* e = s_clusterBuffer + dirIdx * 32;
         *(ushort*)(e + 20) = (ushort)(keepStart >> 16);
         *(ushort*)(e + 26) = (ushort)keepStart;
         *(uint*)(e + 28) = newSize;
-        if (StoreRange(dirClu, dirIdx * 32, 32) != 0) return (int)KernelStatus.IOError;
+        if (StoreRange(dirClu, dirIdx * 32, 32) != 0) return (int)KernelResult.IoError;
 
-        if (keepLast != 0 && SetFatEntry(keepLast, 0x0FFFFFFFu) != 0) return (int)KernelStatus.IOError;
-        if (tailCluster >= 2 && FreeClusterChain(tailCluster) != 0) return (int)KernelStatus.IOError;
+        if (keepLast != 0 && SetFatEntry(keepLast, 0x0FFFFFFFu) != 0) return (int)KernelResult.IoError;
+        if (tailCluster >= 2 && FreeClusterChain(tailCluster) != 0) return (int)KernelResult.IoError;
 
         s_currentEpoch++;
         c->Nodes[node].Cluster = keepStart;
@@ -872,21 +872,21 @@ internal static unsafe partial class Program
     {
         if (request->Length == 0 || request->Length > 255 || !IsInBufferRange(c, request->BufferOffset, request->Length))
         {
-            return (int)KernelStatus.OutOfRange;
+            return (int)KernelResult.OutOfRange;
         }
 
         int len = (int)request->Length;
         for (int i = 0; i < len; i++)
         {
             byte ch = c->Buffer[request->BufferOffset + (uint)i];
-            if (ch == (byte)'/' || ch == (byte)'\\' || ch == 0) return (int)KernelStatus.Invalid;
+            if (ch == (byte)'/' || ch == (byte)'\\' || ch == 0) return (int)KernelResult.Invalid;
             destination[i] = ch;
         }
         destination[len] = 0;
 
         if ((len == 1 && destination[0] == (byte)'.') || (len == 2 && destination[0] == (byte)'.' && destination[1] == (byte)'.'))
         {
-            return (int)KernelStatus.Invalid;
+            return (int)KernelResult.Invalid;
         }
 
         return len;
@@ -894,9 +894,9 @@ internal static unsafe partial class Program
 
     private static void HandleCreate(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.WrongType); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelResult.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelResult.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelResult.WrongType); return; }
 
         byte* name = stackalloc byte[264];
         int nameLen = ExtractPathName(c, request, name);
@@ -917,7 +917,7 @@ internal static unsafe partial class Program
         int nodeSlot = AllocateNode(c, cluster, 0, attributes, dirClu, dirIdx);
         if (nodeSlot < 0)
         {
-            SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.Full);
+            SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelResult.Full);
             return;
         }
 
@@ -926,10 +926,10 @@ internal static unsafe partial class Program
 
     private static void HandleWrite(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.WrongType); return; }
-        if (!IsInBufferRange(c, request->BufferOffset, request->Length)) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.OutOfRange); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelResult.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelResult.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelResult.WrongType); return; }
+        if (!IsInBufferRange(c, request->BufferOffset, request->Length)) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelResult.OutOfRange); return; }
 
         int bytesWritten = WriteFileContent(c, request->Node, request->Offset, c->Buffer + request->BufferOffset, request->Length);
         SendReply(c, (uint)FileSystemOperation.Write, request->Tag, bytesWritten);
@@ -937,10 +937,10 @@ internal static unsafe partial class Program
 
     private static void HandleTruncate(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.WrongType); return; }
-        if (request->Offset > 0xFFFFFFFFu) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.OutOfRange); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelResult.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelResult.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelResult.WrongType); return; }
+        if (request->Offset > 0xFFFFFFFFu) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelResult.OutOfRange); return; }
 
         int rc = TruncateFile(c, request->Node, (uint)request->Offset);
         SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, rc);
@@ -948,9 +948,9 @@ internal static unsafe partial class Program
 
     private static void HandleUnlink(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelStatus.WrongType); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelResult.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelResult.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelResult.WrongType); return; }
 
         byte* name = stackalloc byte[264];
         int nameLen = ExtractPathName(c, request, name);

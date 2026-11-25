@@ -50,8 +50,8 @@ internal static unsafe class Program
         int a0 = chanA & 0xFFFF, a1 = chanA >> 16;
         int b0 = chanB & 0xFFFF, b1 = chanB >> 16;
 
-        Check("empty mask rejected", Syscall.Call(RingOperation.WaitAny, 0) == (int)KernelStatus.Invalid);
-        Check("unallocated slot rejected", Syscall.Call(RingOperation.WaitAny, 1UL << 63) == (int)KernelStatus.BadObject);
+        Check("empty mask rejected", Syscall.Call(RingOperation.WaitAny, 0) == (int)KernelResult.Invalid);
+        Check("unallocated slot rejected", Syscall.Call(RingOperation.WaitAny, 1UL << 63) == (int)KernelResult.BadObject);
 
         uint* sendMsg = stackalloc uint[1];
         sendMsg[0] = 5;
@@ -102,7 +102,7 @@ internal static unsafe class Program
         Check("process termination wakes waiter", readySlot == peerProcess);
 
         readySlot = Syscall.WaitAny(1UL << a1);
-        Check("closed peer channel reports ready", readySlot == a1 && Syscall.ReceiveChannel(a1, &record) == (int)KernelStatus.Closed);
+        Check("closed peer channel reports ready", readySlot == a1 && Syscall.ReceiveChannel(a1, &record) == (int)KernelResult.Closed);
 
         Syscall.Close(peerProcess);
         Syscall.Print(s_failures == 0 ? "waitany PASS\n" : "waitany FAIL\n");

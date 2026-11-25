@@ -39,7 +39,7 @@ public enum XhciError : uint
     SetConfigurationFailed = 30,
 }
 
-public static unsafe class XhciController
+public static unsafe class Xhci
 {
     private const uint RingTrbs = 256; // One 4 KiB page per ring; last slot is Link TRB
     private const string LowerKeyMap = "abcdefghijklmnopqrstuvwxyz1234567890\n\0\b\t -=[]\\\0;'`,./";
@@ -945,9 +945,9 @@ public static unsafe class XhciController
 
         uint modsByte = report[0];
         bool shift = (modsByte & 0x22) != 0;
-        uint mods = (shift ? KeyboardDriver.ModShift : 0u) |
-                    ((modsByte & 0x11) != 0 ? KeyboardDriver.ModCtrl : 0u) |
-                    ((modsByte & 0x44) != 0 ? KeyboardDriver.ModAlt : 0u);
+        uint mods = (shift ? Keyboard.ModShift : 0u) |
+                    ((modsByte & 0x11) != 0 ? Keyboard.ModCtrl : 0u) |
+                    ((modsByte & 0x44) != 0 ? Keyboard.ModAlt : 0u);
 
         for (int i = 2; i < 8; i++)
         {
@@ -962,7 +962,7 @@ public static unsafe class XhciController
 
             if (stillHeld) continue;
             uint key = MapHidKey(keyCode, (previous[0] & 0x22) != 0);
-            if (key != 0) KeyboardDriver.Event( false, key, mods);
+            if (key != 0) Keyboard.Event( false, key, mods);
         }
 
         for (int i = 2; i < 8; i++)
@@ -978,7 +978,7 @@ public static unsafe class XhciController
 
             if (wasHeld) continue;
             uint key = MapHidKey(keyCode, shift);
-            if (key != 0) KeyboardDriver.Event(true, key, mods);
+            if (key != 0) Keyboard.Event(true, key, mods);
         }
 
         MemoryOperations.Copy(previous, report, 8);
@@ -994,18 +994,18 @@ public static unsafe class XhciController
 
         return usage switch
         {
-            0x29 => KeyboardDriver.KeyEsc,
-            >= 0x3A and <= 0x45 => KeyboardDriver.KeyF1 + (uint)(usage - 0x3A),
-            0x49 => KeyboardDriver.KeyIns,
-            0x4A => KeyboardDriver.KeyHome,
-            0x4B => KeyboardDriver.KeyPgUp,
-            0x4C => KeyboardDriver.KeyDel,
-            0x4D => KeyboardDriver.KeyEnd,
-            0x4E => KeyboardDriver.KeyPgDn,
-            0x4F => KeyboardDriver.KeyRight,
-            0x50 => KeyboardDriver.KeyLeft,
-            0x51 => KeyboardDriver.KeyDown,
-            0x52 => KeyboardDriver.KeyUp,
+            0x29 => Keyboard.KeyEsc,
+            >= 0x3A and <= 0x45 => Keyboard.KeyF1 + (uint)(usage - 0x3A),
+            0x49 => Keyboard.KeyIns,
+            0x4A => Keyboard.KeyHome,
+            0x4B => Keyboard.KeyPgUp,
+            0x4C => Keyboard.KeyDel,
+            0x4D => Keyboard.KeyEnd,
+            0x4E => Keyboard.KeyPgDn,
+            0x4F => Keyboard.KeyRight,
+            0x50 => Keyboard.KeyLeft,
+            0x51 => Keyboard.KeyDown,
+            0x52 => Keyboard.KeyUp,
             _ => 0,
         };
     }

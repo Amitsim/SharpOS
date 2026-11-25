@@ -18,7 +18,7 @@ internal static unsafe class Program
 
     private static void Main()
     {
-        int rc = NvmeController.Initialize(out NvmeController controller, deviceHandle: 0);
+        int rc = Nvme.Initialize(out Nvme controller, deviceHandle: 0);
         if (rc < 0) Fail("NvmeController.Initialize", rc);
 
         Syscall.Print("nvmeqd: ");
@@ -48,7 +48,7 @@ internal static unsafe class Program
         int* tags = stackalloc int[(int)BatchCount];
         for (uint i = 0; i < BatchCount; i++)
         {
-            tags[i] = NvmeController.Start(
+            tags[i] = Nvme.Start(
                 ref controller,
                 op: 0x02,
                 lba: (ulong)i * blocksPerPage,
@@ -65,14 +65,14 @@ internal static unsafe class Program
 
         for (uint i = 0; i < BatchCount; i++)
         {
-            rc = NvmeController.Wait(ref controller, tags[i]);
+            rc = Nvme.Wait(ref controller, tags[i]);
             if (rc < 0) Fail("NvmeController.Wait", rc);
         }
 
         // Read the identical blocks synchronously to compare payload data
         for (uint i = 0; i < BatchCount; i++)
         {
-            rc = NvmeController.Read(
+            rc = Nvme.Read(
                 ref controller,
                 lba: (ulong)i * blocksPerPage,
                 count: blocksPerPage,
@@ -98,7 +98,7 @@ internal static unsafe class Program
         Syscall.PrintInt64((long)controller.InterruptWakeups);
         Syscall.Print("\n");
 
-        NvmeController.Stop(ref controller);
+        Nvme.Stop(ref controller);
         DmaBuffer.Free(0, ref bufferAsync);
         DmaBuffer.Free(0, ref bufferSync);
 
