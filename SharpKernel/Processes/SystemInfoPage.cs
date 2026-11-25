@@ -41,7 +41,7 @@ public static unsafe class SystemInfoPage
         Mmio.CompilerBarrier();
 
         info->Ticks = Processor.Ticks;
-        info->TscFrequencyKilohertz = SystemClock.TscFrequencyKilohertz;
+        info->TscFrequencyKilohertz = Clock.TscFrequencyKilohertz;
         info->LiveProcessCount = Process.LiveCount;
         info->ContextSwitches = Scheduler.Switches;
         info->Doorbells = RingDispatcher.TotalDoorbells;

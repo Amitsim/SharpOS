@@ -161,7 +161,7 @@ public static unsafe class LocalApic
         }
 
         ulong now = Processor.Rdtsc();
-        ulong khz = SystemClock.TscFrequencyKilohertz;
+        ulong khz = Clock.TscFrequencyKilohertz;
         ulong delta = tsc > now ? tsc - now : 0;
         if (delta > 100 * khz) delta = 100 * khz;
 

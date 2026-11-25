@@ -270,7 +270,7 @@ unsafe class Program
         }
 
         KernelConsole.Write("scheduler running, input thread started\n");
-        SystemClock.Initialize();
+        Clock.Initialize();
         PageTables.EnablePcid();
 
         KernelConsole.Write(LocalApic.StartTickless()

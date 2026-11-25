@@ -4,7 +4,7 @@ using SharpKernel.Console;
 
 namespace SharpKernel.Cpu;
 
-public static unsafe class SystemClock
+public static unsafe class Clock
 {
     private const ulong DefaultTscFrequencyKilohertz = 2_000_000UL;
 
@@ -71,10 +71,10 @@ public readonly struct TscDeadline
     private TscDeadline(ulong deadlineTsc) => _deadlineTsc = deadlineTsc;
 
     public static TscDeadline AfterMilliseconds(ulong milliseconds) =>
-        new(Processor.Rdtsc() + milliseconds * SystemClock.TscFrequencyKilohertz);
+        new(Processor.Rdtsc() + milliseconds * Clock.TscFrequencyKilohertz);
 
     public static TscDeadline AfterMicroseconds(ulong microseconds) =>
-        new(Processor.Rdtsc() + (microseconds * SystemClock.TscFrequencyKilohertz) / 1000);
+        new(Processor.Rdtsc() + (microseconds * Clock.TscFrequencyKilohertz) / 1000);
 
     public bool IsExpired => Processor.Rdtsc() >= _deadlineTsc;
 }

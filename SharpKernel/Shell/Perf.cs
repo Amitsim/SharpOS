@@ -37,7 +37,7 @@ public static unsafe class Perf
 
     private static void ReportPerOp(string name, ulong cycles, ulong ops)
     {
-        ulong khz = SystemClock.TscFrequencyKilohertz;
+        ulong khz = Clock.TscFrequencyKilohertz;
         ulong cyclesPerOp = cycles / ops;
 
         KernelConsole.Write("  ");
@@ -50,7 +50,7 @@ public static unsafe class Perf
 
     private static void ReportRate(string name, ulong bytes, ulong cycles)
     {
-        ulong khz = SystemClock.TscFrequencyKilohertz;
+        ulong khz = Clock.TscFrequencyKilohertz;
         KernelConsole.Write("  ");
         WritePadded(name, 30);
         KernelConsole.WriteDecimal((uint)(bytes * khz / cycles / 1000));
@@ -147,7 +147,7 @@ public static unsafe class Perf
         else
         {
             KernelConsole.Write("  TSC ");
-            KernelConsole.WriteDecimal((uint)(SystemClock.TscFrequencyKilohertz / 1000));
+            KernelConsole.WriteDecimal((uint)(Clock.TscFrequencyKilohertz / 1000));
             KernelConsole.Write(" MHz, cpus ");
             KernelConsole.WriteDecimal(Processor.Count);
             KernelConsole.Write("\n");
@@ -259,7 +259,7 @@ public static unsafe class Perf
             ReportRate("blit RAM -> framebuffer", bytes, bestFb);
 
             KernelConsole.Write("  full-screen present: ");
-            KernelConsole.WriteDecimal((uint)(bestFb / SystemClock.TscFrequencyKilohertz));
+            KernelConsole.WriteDecimal((uint)(bestFb / Clock.TscFrequencyKilohertz));
             KernelConsole.Write(" ms (60 fps needs 16)\n");
         }
 

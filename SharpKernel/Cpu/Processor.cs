@@ -53,7 +53,7 @@ public static unsafe class Processor
     public static PerCpu** Table { get; set; }
     public static uint Count { get; set; }
 
-    public static ulong Ticks => SystemClock.IsReady ? SystemClock.GetTicks() : EarlyTicks;
+    public static ulong Ticks => Clock.IsReady ? Clock.GetTicks() : EarlyTicks;
     public static uint IrqDepth => IsGsReady ? ReadIrqDepth() : 0;
 
     private static void* StubAt(int offset) => s_codePage + offset;

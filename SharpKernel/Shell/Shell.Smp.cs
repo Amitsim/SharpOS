@@ -297,8 +297,8 @@ public static unsafe partial class Shell
         uint cpu = Processor.Current->Id;
         Processor.RestoreFlags(flags);
 
-        ulong end = SystemClock.GetMilliseconds() + 25;
-        while (SystemClock.GetMilliseconds() < end) Processor.Pause();
+        ulong end = Clock.GetMilliseconds() + 25;
+        while (Clock.GetMilliseconds() < end) Processor.Pause();
 
         using (Mutex.Enter(&ctl->Lock))
         {
@@ -309,23 +309,23 @@ public static unsafe partial class Shell
 
     private static void RunTickTest()
     {
-        KernelConsole.Write("  clock ready: "); KernelConsole.Write(SystemClock.IsReady ? "yes" : "NO");
+        KernelConsole.Write("  clock ready: "); KernelConsole.Write(Clock.IsReady ? "yes" : "NO");
         KernelConsole.Write(", tickless: ");
         KernelConsole.Write(LocalApic.IsTickless ? (LocalApic.UsesTscDeadline ? "TSC-deadline\n" : "one-shot\n") : "no (100 Hz)\n");
 
-        if (!SystemClock.IsReady)
+        if (!Clock.IsReady)
         {
             KernelConsole.Write("  ticktest FAIL (SystemClock not ready)\n");
             return;
         }
 
-        ulong m0 = SystemClock.GetMilliseconds();
+        ulong m0 = Clock.GetMilliseconds();
         Scheduler.Sleep(5);
-        ulong dt5 = SystemClock.GetMilliseconds() - m0;
+        ulong dt5 = Clock.GetMilliseconds() - m0;
 
-        ulong m1 = SystemClock.GetMilliseconds();
+        ulong m1 = Clock.GetMilliseconds();
         Scheduler.Sleep(200);
-        ulong dt200 = SystemClock.GetMilliseconds() - m1;
+        ulong dt200 = Clock.GetMilliseconds() - m1;
 
         bool okSleep = dt5 >= 4 && dt5 < 40 && dt200 >= 190 && dt200 < 270;
         KernelConsole.Write("  Sleep(5)   : "); KernelConsole.WriteDecimal((uint)dt5); KernelConsole.Write(" ms\n");
@@ -337,9 +337,9 @@ public static unsafe partial class Shell
         {
             ulong ap0 = 0, ap1 = 0;
             for (uint i = 1; i < Processor.Count; i++) ap0 += Processor.Table[i]->Ticks;
-            ulong c0 = SystemClock.GetMilliseconds();
+            ulong c0 = Clock.GetMilliseconds();
             Scheduler.Sleep(500);
-            ulong dc = SystemClock.GetMilliseconds() - c0;
+            ulong dc = Clock.GetMilliseconds() - c0;
             for (uint i = 1; i < Processor.Count; i++) ap1 += Processor.Table[i]->Ticks;
             ulong apIrqs = ap1 - ap0;
 

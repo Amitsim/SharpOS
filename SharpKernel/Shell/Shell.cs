@@ -122,7 +122,7 @@ public static unsafe partial class Shell
         else if (Equals(cmd, n, "ipitest")) RunIpiTest();
         else if (Equals(cmd, n, "smp")) PrintSmpInfo();
         else if (Equals(cmd, n, "tlbtest")) RunTlbTest();
-        else if (Equals(cmd, n, "freq")) SystemClock.MeasureEffectiveFrequency();
+        else if (Equals(cmd, n, "freq")) Clock.MeasureEffectiveFrequency();
         else if (Equals(cmd, n, "ticktest")) RunTickTest();
         else if (Equals(cmd, n, "pcidtest")) RunPcidTest();
         else if (Equals(cmd, n, "threadtest")) RunThreadTest();
