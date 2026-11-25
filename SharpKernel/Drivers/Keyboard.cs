@@ -117,8 +117,7 @@ static unsafe class Keyboard
         while (Cpu.Ticks - t0 < ticks)
         {
             Poll();
-            Nvme.Tick();
-            Cpu.Pause();
+                        Cpu.Pause();
         }
     }
 
@@ -330,8 +329,7 @@ static unsafe class Keyboard
             bool poll = Xhci.KbdActive || (Present && (!IrqMode || IrqBytes == 0));   // poll until IRQ1 has proven itself
             if (poll) { Xhci.Poll(); Poll(); }
             Input.Pump();
-            Nvme.Tick();
-            ServiceWait(poll || Nvme.Busy);
+                        ServiceWait(poll);
         }
     }
 }

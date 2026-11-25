@@ -10,7 +10,6 @@
 		<GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
 
 		<NoWarn>$(NoWarn);CS0436</NoWarn>
-		<DefineConstants Condition="'$(UserDisk)' == 'true'">$(DefineConstants);USERDISK</DefineConstants>
 	</PropertyGroup>
 
 	<PropertyGroup>
@@ -40,8 +39,6 @@
 			<_BflatRspLines Include="--arch:$(BflatArch)" />
 			<_BflatRspLines Include="-Ot" Condition="'$(Configuration)' == 'Release'" />
 			<_BflatRspLines Include="-O0" Condition="'$(Configuration)' == 'Debug'" />
-			<_BflatRspLines Include="-d" Condition="'$(UserDisk)' == 'true'" />
-			<_BflatRspLines Include="USERDISK" Condition="'$(UserDisk)' == 'true'" />
 			<_BflatRspLines Include="-o" />
 			<_BflatRspLines Include="&quot;$(BflatOutFile)&quot;" />
 			<_BflatRspLines Include="@(_BflatSources->'&quot;%(FullPath)&quot;')" />

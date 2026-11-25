@@ -27,7 +27,7 @@ static unsafe class Cpu
     static void* Fn(int off) => code + off;
 
     public static bool TimerDead;
-    public const uint VecResched = 49, VecTlb = 50, VecHalt = 51, VecNvme = 52;
+    public const uint VecResched = 49, VecTlb = 50, VecHalt = 51;
     public static PerCpu* Bsp;
     public static PerCpu** Table;            // Count entries, Table[i]->Id == i
     public static uint Count;
@@ -247,10 +247,6 @@ static unsafe class Cpu
             for (int i = 9; i < 16; i++) s[i] = 0xCC;
         }
 
-        byte* sv = p + 0x800;
-        sv[0] = 0x6A; sv[1] = 0x00; sv[2] = 0x6A; sv[3] = (byte)VecNvme; sv[4] = 0xE9;
-        *(int*)(sv + 5) = (int)(common - (sv + 9));
-        for (int i = 9; i < 16; i++) sv[i] = 0xCC;
 
         for (uint v = Irqs.FirstVec; v < Irqs.FirstVec + Irqs.VecCount; v++)
         {
@@ -371,8 +367,7 @@ static unsafe class Cpu
         // IDT
         for (int v = 0; v < 52; v++)
             SetGate(v, (ulong)(code + 0x100 + v * 16));
-        SetGate((int)VecNvme, (ulong)(code + 0x800));
-        for (uint v = Irqs.FirstVec; v < Irqs.FirstVec + Irqs.VecCount; v++)
+                for (uint v = Irqs.FirstVec; v < Irqs.FirstVec + Irqs.VecCount; v++)
             SetGate((int)v, (ulong)(code + Irqs.StubBase + (v - Irqs.FirstVec) * 16));
         byte* idt = (byte*)gdtPage + 0x120;
         *(ushort*)idt = 4095;
@@ -454,8 +449,7 @@ static unsafe class Cpu
             else if (v == VecResched) { ReschedIpis++; tick = true; }
             else if (v == VecTlb) { TlbIpis++; Paging.ShootService(); }
             else if (v == VecHalt) { Apic.Eoi(); Cli(); while (true) Hlt(); }
-            else if (v == VecNvme) Nvme.OnIrq();
-            else if (v >= Irqs.FirstVec && v < Irqs.FirstVec + Irqs.VecCount) Irqs.OnVector((uint)v);
+                        else if (v >= Irqs.FirstVec && v < Irqs.FirstVec + Irqs.VecCount) Irqs.OnVector((uint)v);
             Apic.Eoi();
         }
         else

@@ -10,9 +10,6 @@
 //   killall         kill every process that is not init
 //   faulttest       16 faulting processes while every CPU is busy; counts faults, reports how many hit an AP
 //   panictest       load, then a kernel panic. Expect every CPU to halt. Reboot afterwards.
-//
-// Needs no disk and no user programs: all processes are hand-assembled. Run it from the kernel shell
-// (type 'exit' in init first).
 
 static unsafe class Stress
 {
@@ -21,30 +18,41 @@ static unsafe class Stress
     const string AsmRing = "0010000000010000";      // RingVa 0x10000001000, little-endian imm64
     const string AsmStub = "0000000000010000";      // StubVa 0x10000000000
 
-    // jmp $
     const string ProgBurn = "EBFE";
-
-    // hlt in ring 3 -> #GP -> the process dies
     const string ProgFault = "F4 EBFE";
-
-    // rdi = ring, r10 = stub
-    // L: inc dword [rdi+4]        SqTail++   (the zeroed SQ slots are OpNop)
-    //    mov eax,[rdi+12]         CqTail
-    //    mov [rdi+8],eax          CqHead = CqTail, so the CQ never fills
-    //    mov eax,0x101 ; call r10 doorbell + wait
-    //    jmp L                    EB ED = -19
     const string ProgStorm =
         "48BF " + AsmRing + " 49BA " + AsmStub + " " +
         "FF4704 8B470C 894708 B801010000 41FFD2 EBED";
 
-    // ------------------------------------------------------------ helpers
+    public static int Arg(char* c, int n, string w)
+    {
+        int len = w.Length;
+        if (n < len) return -1;
+        for (int i = 0; i < len; i++) if (c[i] != w[i]) return -1;
+        if (n == len) return n;
+        if (c[len] != ' ') return -1;
+        int p = len;
+        while (p < n && c[p] == ' ') p++;
+        return p;
+    }
 
-    // Process with code + stack and a running thread. Returns its id, 0 on failure.
+    public static bool Num(char* c, int n, int* p, ulong* v)
+    {
+        int i = *p;
+        while (i < n && c[i] == ' ') i++;
+        ulong r = 0;
+        int digits = 0;
+        while (i < n && c[i] >= '0' && c[i] <= '9') { r = r * 10 + (ulong)(c[i] - '0'); i++; digits++; }
+        if (digits == 0) return false;
+        *p = i; *v = r;
+        return true;
+    }
+
     public static ulong Spawn(string prog)
     {
         Proc* p = Procs.Create();
         if (p == null) return 0;
-        ulong id = p->Id;                                   // p may be gone once the thread dies
+        ulong id = p->Id;
         ulong code = Procs.MapNew(p, Code, false);
         ulong stack = Procs.MapNew(p, StackVa, true);
         if (code == 0 || stack == 0) { Procs.Destroy(p); return 0; }
@@ -58,10 +66,9 @@ static unsafe class Stress
     {
         int p = 0;
         ulong v = 0;
-        return NvmeShell.Num(c, n, &p, &v) ? (uint)v : def;
+        return Num(c, n, &p, &v) ? (uint)v : def;
     }
 
-    // Waits until every process is gone and reaped.
     static bool Drain(uint ms)
     {
         for (uint w = 0; w < ms / 10; w++)
@@ -81,7 +88,6 @@ static unsafe class Stress
         return s;
     }
 
-    // One churn step: 4 short-lived processes, killed after a few ms. Every 256th step one of them faults.
     static void Batch(ulong* ids, uint iter)
     {
         for (uint i = 0; i < 4; i++)
@@ -94,7 +100,6 @@ static unsafe class Stress
             if (ids[i] != 0) Rings.KillId(ids[i]);
     }
 
-    // Once per second. Returns the number of failed checks.
     static uint Health(ulong* lastT, ulong* lastOps, uint ncpu)
     {
         uint bad = 0;
@@ -116,20 +121,18 @@ static unsafe class Stress
         return bad;
     }
 
-    // ------------------------------------------------------------ dispatch
-
     public static bool Handle(char* cmd, int n)
     {
-        int a = NvmeShell.Arg(cmd, n, "stress");
+        int a = Arg(cmd, n, "stress");
         if (a >= 0) { StressRun(ArgNum(cmd + a, n - a, 60)); return true; }
 
-        a = NvmeShell.Arg(cmd, n, "burn");
+        a = Arg(cmd, n, "burn");
         if (a >= 0) { Load(ArgNum(cmd + a, n - a, Cpu.Count), 0); return true; }
 
-        a = NvmeShell.Arg(cmd, n, "storm");
+        a = Arg(cmd, n, "storm");
         if (a >= 0) { Load(0, ArgNum(cmd + a, n - a, Cpu.Count)); return true; }
 
-        a = NvmeShell.Arg(cmd, n, "killall");
+        a = Arg(cmd, n, "killall");
         if (a >= 0)
         {
             uint k = Rings.KillAll();
@@ -137,10 +140,10 @@ static unsafe class Stress
             return true;
         }
 
-        a = NvmeShell.Arg(cmd, n, "faulttest");
+        a = Arg(cmd, n, "faulttest");
         if (a >= 0) { FaultTest(); return true; }
 
-        a = NvmeShell.Arg(cmd, n, "panictest");
+        a = Arg(cmd, n, "panictest");
         if (a >= 0) { PanicTest(); return true; }
 
         return false;
@@ -155,8 +158,6 @@ static unsafe class Stress
         Efi.PrintDec(s); Efi.Print(" storm(s). 'killall' stops them.\n");
     }
 
-    // ------------------------------------------------------------ stress
-
     static void StressRun(uint secs)
     {
         if (secs == 0 || secs > 3600) secs = 60;
@@ -168,12 +169,10 @@ static unsafe class Stress
         ulong* ids = stackalloc ulong[8];
         ulong* lastT = stackalloc ulong[16];
 
-        // Warm-up: lazy allocations and page-table splits happen once and are never undone,
-        // so take the baseline only after a first round of churn.
         for (uint i = 0; i < 20; i++) Batch(ids, i);
         if (!Drain(5000)) { Efi.Print("  FAIL warm-up did not drain\n"); return; }
         ulong baseUsed = Heap.Used;
-        ulong basePmm = Pmm.FreeFrames + Paging.Tables;     // a split moves a frame into a table, the sum holds
+        ulong basePmm = Pmm.FreeFrames + Paging.Tables;
 
         uint started = 0;
         for (uint i = 0; i < ncpu; i++)
@@ -230,8 +229,6 @@ static unsafe class Stress
         Efi.Print(bad == 0 && drained && okHeap && okPmm ? "  stress PASS\n" : "  stress FAIL\n");
     }
 
-    // ------------------------------------------------------------ fault injection
-
     static void FaultTest()
     {
         if (!Drain(2000)) { Efi.Print("  processes are still running: 'killall' first\n"); return; }
@@ -246,7 +243,7 @@ static unsafe class Stress
 
         uint faults = Faults(false) - f0, ap = Faults(true) - a0;
         bool okFaults = faults == started;
-        bool okAlive = Procs.Count == ncpu;                 // only the burners are left
+        bool okAlive = Procs.Count == ncpu;
 
         Efi.Print("  faults "); Efi.PrintDec(faults); Efi.Print(" of "); Efi.PrintDec(started);
         Efi.Print(okFaults ? "  OK\n" : "  FAIL\n");
@@ -261,8 +258,6 @@ static unsafe class Stress
         Efi.Print(okFaults && okAlive && drained ? "  faulttest PASS\n" : "  faulttest FAIL\n");
     }
 
-    // Panic with every CPU busy and the ring worker running. Pass = the panic text appears,
-    // the machine does not reboot, and the other CPUs stop (QEMU monitor: 'info cpus' shows halted).
     static void PanicTest()
     {
         Efi.Print("  panictest: load now, kernel panic in 1 s. Every CPU should halt. Reboot afterwards.\n");

@@ -320,7 +320,7 @@ static unsafe class Rings
         if (e->Op == OpSurfCreate) return Surfaces.CreateLocked(p, e->A0, e->A1);   // returns the slot
         if (e->Op == OpSurfDestroy) return Surfaces.DestroyLocked(p, e->A0);
         if (e->Op == OpPresent) return Surfaces.Present(p, e);
-        if (e->Op == OpOpen) return Files.DoOpen(p, e->A0, e->A1, e->A2);
+        // reserved: disk ops moved to fatd (OpOpen)
         if (e->Op == OpRead) return Files.DoRead(p, e->A0, e->A1, e->A2);
         if (e->Op == OpSeek) return Files.DoSeek(p, e->A0, (long)e->A1, e->A2);
         if (e->Op == OpClose) return Handles.DoClose(p, e->A0);
@@ -339,10 +339,10 @@ static unsafe class Rings
         if (e->Op == OpKill) return ProcRefs.DoKill(p, e->A0);
         if (e->Op == OpInputOpen) return Input.DoOpen(p);
         if (e->Op == OpClear) { Efi.Clear(); return 0; }
-        if (e->Op == OpFCreate) return Files.DoFCreate(p, e->A0, e->A1, e->A2, e->A3);
-        if (e->Op == OpFWrite) return Files.DoFWrite(p, e->A0, e->A1, e->A2);
-        if (e->Op == OpFTrunc) return Files.DoFTrunc(p, e->A0, e->A1);
-        if (e->Op == OpUnlink) return Files.DoUnlink(p, e->A0, e->A1, e->A2, e->A3);
+        // reserved: disk ops moved to fatd (OpFCreate)
+        // reserved: disk ops moved to fatd (OpFWrite)
+        // reserved: disk ops moved to fatd (OpFTrunc)
+        // reserved: disk ops moved to fatd (OpUnlink)
 
         // Device operations
         if (e->Op == OpDevOpen) return Devices.DoOpen(p, e->A0, e->A1, e->A2);

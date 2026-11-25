@@ -1,32 +1,21 @@
-// HandleTests.cs - kernel-level checks for the object model: per-process handle tables, channels that
-// carry handles, memory objects (map / rights / refcount / quota), surfaces as memory objects,
-// confinement of ambient authority, hostile slots, and a leak check at the end.
-//
-// No ring-3 code: two Procs are built without threads and the ring op functions are called directly
-// under RingMutex, exactly as the ring worker would. Shell command: handletest
-//
-// Slot bookkeeping (A = first process, B = second):
-//   start      A[0] = pair end 0, B[0] = pair end 1
-//   after Move A[1] = kept end of a new channel, B[1] = the moved end of it
+// HandleTests.cs - kernel-level checks for the object model.
 
 static unsafe class HandleTests
 {
-    const ulong D = 0x0000008000001000UL;           // one RW data page in each test process
+    const ulong D = 0x0000008000001000UL;
     static uint fails, checks;
     static Proc* A;
     static Proc* B;
-    static ulong DA, DB;                            // kernel view of each process's data page
-    static ulong baseline;                          // A.Pages before any memory object exists
+    static ulong DA, DB;
+    static ulong baseline;
 
     public static bool Dispatch(char* cmd, int n)
     {
-        int a = NvmeShell.Arg(cmd, n, "handletest");
+        int a = Stress.Arg(cmd, n, "handletest");
         if (a < 0) return false;
         Run();
         return true;
     }
-
-    // ------------------------------------------------------------ reporting
 
     static void PrintInt(int v)
     {
@@ -56,7 +45,6 @@ static unsafe class HandleTests
         Efi.Print("  - "); Efi.Print(name); Efi.Print("\n");
     }
 
-    // Physical address behind a user va of p (0 if unmapped). Includes the page offset.
     static ulong Phys(Proc* p, ulong va, ulong* flags)
     {
         ulong ph = 0, fl = 0;
@@ -65,15 +53,12 @@ static unsafe class HandleTests
         return ph;
     }
 
-    // SQE for OpChanSend: no payload unless len > 0, handle slot hs (>= 16 = none), rights mask.
     static Sqe Send(ulong slot, ulong payloadVa, ulong len, ulong type, ulong hs, ulong mask)
     {
         Sqe e = default;
         e.A0 = slot; e.A1 = payloadVa; e.A2 = len; e.A3 = type; e.A4 = hs; e.A5 = mask;
         return e;
     }
-
-    // ------------------------------------------------------------ driver
 
     static void Run()
     {
@@ -103,14 +88,12 @@ static unsafe class HandleTests
         B->Handles[0] = h1;
         baseline = A->Pages;
 
-
         Section("channel queue limits"); QueueLimits();
         Section("memory objects: share + rights"); MemoryShare();
         Section("channel end moves"); ChannelMove();
         Section("surfaces are memory objects"); Surface();
         Section("authority + table limits"); Authority();
         Section("closing + hostile slots"); ClosingAndHostile();
-
 
         Procs.Destroy(A);
         Procs.Destroy(B);
@@ -122,9 +105,6 @@ static unsafe class HandleTests
         Efi.Print(fails == 0 ? "  handletest PASS\n" : "  handletest FAIL\n");
     }
 
-    // ------------------------------------------------------------ sections
-
-    // 16 messages fit, the 17th is EFull, the receiver drains exactly 16.
     static void QueueLimits()
     {
         Sqe e = Send(0, 0, 0, 1, 16, 0);
@@ -139,7 +119,6 @@ static unsafe class HandleTests
         Expect("queue empty", Channels.DoRecv(B, 0, D + 0x100), 0);
     }
 
-    // Create, map, send with reduced rights, verify shared frames, refcount, refund.
     static void MemoryShare()
     {
         Expect("mem create slot", MemObjs.DoCreate(A, 4, 0), 1);
@@ -215,11 +194,10 @@ static unsafe class HandleTests
         Check("quota refunded to A", A->Pages == baseline);
     }
 
-    // A channel end is MOVED through a channel; both sides can talk afterwards.
     static void ChannelMove()
     {
         Expect("new channel slots", Channels.DoCreate(A), 1 | (2 << 16));
-        Sqe e = Send(0, 0, 0, 8, 2, 0);                              // send end 1 (slot 2) to B
+        Sqe e = Send(0, 0, 0, 8, 2, 0);
         Expect("send channel end", Channels.DoSend(A, &e), 0);
         Check("sender's slot emptied", A->Handles[2].Is(HandleKind.None));
 
@@ -237,7 +215,6 @@ static unsafe class HandleTests
         Check("reply payload", r[16] == (byte)'p' && r[17] == (byte)'o' && r[18] == (byte)'n' && r[19] == (byte)'g');
     }
 
-    // A surface is a contiguous memory object with W x H, mapped by the kernel at Va(slot).
     static void Surface()
     {
         int s = Surfaces.CreateLocked(A, 16, 16);
@@ -255,29 +232,25 @@ static unsafe class HandleTests
         Expect("destroy on a non-surface", Surfaces.DestroyLocked(A, 3), Rings.EType);
         Expect("destroy surface", Surfaces.DestroyLocked(A, 2), 0);
         Check("surface unmapped", Phys(A, Surfaces.Va(2), null) == 0);
+        Check("quota back", A->Pages == baseline + 1);
         Expect("close plain object", Handles.DoClose(A, 3), 0);
         Check("quota back", A->Pages == baseline);
         Expect("bad size", Surfaces.CreateLocked(A, 0, 10), Rings.EInval);
         Expect("too wide", Surfaces.CreateLocked(A, 5000, 10), Rings.EInval);
     }
 
-    // No ambient open without permission, wrong handle kinds, missing RTransfer, full tables.
     static void Authority()
     {
-        A->Ambient = 0;
-        Expect("OpOpen without ambient", Files.DoOpen(A, D, 1, 0), Rings.ENoCap);
-        A->Ambient = 1;
-
         Expect("mem object slot", MemObjs.DoCreate(A, 1, 0), 2);
         Expect("OpOpenAt on a memory handle", Files.DoOpenAt(A, 2, D, 1, 0), Rings.EType);
         Expect("OpRead on a memory handle", Files.DoRead(A, 2, D, 1), Rings.EType);
 
-        A->Handles[2].Rights = Right.Read | Right.Write;       // strip RTransfer
+        A->Handles[2].Rights = Right.Read | Right.Write;
         Sqe e = Send(0, 0, 0, 1, 2, 0);
         Expect("send without RTransfer", Channels.DoSend(A, &e), Rings.ENoCap);
-        e = Send(0, 0, 0, 1, 0, 0);                                  // an end of this very channel
+        e = Send(0, 0, 0, 1, 0, 0);
         Expect("send own channel end through itself", Channels.DoSend(A, &e), Rings.EInval);
-        e = Send(0, 0, 0, 1, 77, 0);                                 // 77 >= Max means no handle: plain send works
+        e = Send(0, 0, 0, 1, 77, 0);
         Expect("handle slot >= Max means none", Channels.DoSend(A, &e), 0);
         Expect("receiver gets it", Channels.DoRecv(B, 0, D + 0x100), 1);
         Check("no handle attached", *(uint*)(DB + 0x108) == 0xFFFFFFFFu);
@@ -292,10 +265,9 @@ static unsafe class HandleTests
         Check("quota back after table test", A->Pages == baseline);
     }
 
-    // Peer close is visible as EClosed on both recv and send; bad slots are rejected.
     static void ClosingAndHostile()
     {
-        Sqe e = Send(1, 0, 0, 1, 16, 0);                             // B's moved end is B[1]
+        Sqe e = Send(1, 0, 0, 1, 16, 0);
         Expect("A closes kept end", Handles.DoClose(A, 1), 0);
         Expect("recv after peer closed", Channels.DoRecv(B, 1, D + 0x100), Rings.EClosed);
         Expect("send after peer closed", Channels.DoSend(B, &e), Rings.EClosed);
@@ -306,6 +278,6 @@ static unsafe class HandleTests
         Expect("close slot out of range", Handles.DoClose(A, 99), Rings.EBadObj);
         Expect("recv on empty slot", Channels.DoRecv(A, 5, D + 0x100), Rings.EBadObj);
         Expect("map on a channel handle", MemObjs.DoMap(B, 0, MemObjs.MapLow, 0), Rings.EType);
-        Expect("recv with bad buffer", Channels.DoRecv(B, 0, 0x1000), Rings.EClosed);   // closed is reported first
+        Expect("recv with bad buffer", Channels.DoRecv(B, 0, 0x1000), Rings.EClosed);
     }
 }
