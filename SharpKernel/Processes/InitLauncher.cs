@@ -3,13 +3,10 @@
 using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.FileSystem;
-using SharpKernel.Handles;
-using SharpKernel.Input;
-using SharpKernel.Ipc;
-using SharpKernel.Processes;
+using SharpKernel.Devices;
 using SharpKernel.Text;
 
-namespace SharpKernel.Execution;
+namespace SharpKernel.Processes;
 
 public static unsafe class InitLauncher
 {
@@ -77,7 +74,7 @@ public static unsafe class InitLauncher
             Scheduler.Sleep(50);
         }
 
-        InputManager.ClearFocus();
+        InputRouter.ClearFocus();
         KernelConsole.Write("init exited, kernel shell\n");
     }
 }

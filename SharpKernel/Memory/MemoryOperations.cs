@@ -50,6 +50,7 @@ public static unsafe class MemoryOperations
             d[i] = s[i];
         }
     }
+
     [UnmanagedCallersOnly(EntryPoint = "memset")]
     public static void* Memset(void* dst, int c, nuint n)
     {

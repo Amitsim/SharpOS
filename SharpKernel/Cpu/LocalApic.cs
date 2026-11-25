@@ -1,6 +1,6 @@
 // Local APIC + IOAPIC controller, tickless one-shot / TSC-deadline timer, and IPI delivery.
 
-using SharpKernel.Drivers;
+using SharpKernel.Devices;
 using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 

@@ -1,6 +1,5 @@
 using SharpKernel.Abi;
 using SharpKernel.Boot;
-using SharpKernel.Handles;
 using SharpKernel.Memory;
 
 namespace SharpKernel.FileSystem;

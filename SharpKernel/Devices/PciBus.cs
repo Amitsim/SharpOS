@@ -6,7 +6,7 @@ using SharpKernel.Cpu;
 using SharpKernel.Memory;
 using SharpKernel.Text;
 
-namespace SharpKernel.Drivers;
+namespace SharpKernel.Devices;
 
 public enum PciConfigRegister : uint
 {
@@ -250,7 +250,7 @@ public static unsafe class PciBus
     {
         KernelConsole.Write("  config access: ");
         KernelConsole.Write(UseEcam ? "ECAM (MCFG)\n" : "legacy 0xCF8/0xCFC\n");
-        Walk(usbOnly: false, print: true, pause: !BootManager.HasBootServicesExited);
+        Walk(usbOnly: false, print: true, pause: !BootHandoff.HasBootServicesExited);
         KernelConsole.Write("  ");
         KernelConsole.WriteDecimal(FunctionCount);
         KernelConsole.Write(" functions, ");
@@ -262,7 +262,7 @@ public static unsafe class PciBus
 
     public static void DumpUsb()
     {
-        Walk(usbOnly: true, print: true, pause: !BootManager.HasBootServicesExited);
+        Walk(usbOnly: true, print: true, pause: !BootHandoff.HasBootServicesExited);
         if (UsbControllerCount == 0)
         {
             KernelConsole.Write("  no USB controllers found\n");
@@ -409,8 +409,8 @@ public static unsafe class PciBus
 
         if (isMemory && progIf == 0x30)
         {
-            PageResult rc = BootManager.HasBootServicesExited
-                ? PageTableManager.MapMmio(new PhysicalAddress(bar), 0x10000)
+            PageResult rc = BootHandoff.HasBootServicesExited
+                ? PageTables.MapMmio(new PhysicalAddress(bar), 0x10000)
                 : PageResult.NotReady;
 
             if (rc == PageResult.Ok)

@@ -3,7 +3,7 @@
 // Syscalls run in thread context on the caller's kernel stack with interrupts enabled (IrqDepth == 0).
 
 using SharpKernel.Console;
-using SharpKernel.Ipc;
+using SharpKernel.Processes;
 
 namespace SharpKernel.Cpu;
 

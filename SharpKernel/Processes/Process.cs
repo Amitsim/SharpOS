@@ -1,9 +1,6 @@
 using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Cpu;
-using SharpKernel.Handles;
-using SharpKernel.Interrupts;
-using SharpKernel.Ipc;
 using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
@@ -80,7 +77,7 @@ public unsafe struct Process
             return null;
         }
 
-        process->PageMapAddress = PageTableManager.CreateAddressSpace();
+        process->PageMapAddress = PageTables.CreateAddressSpace();
         if (process->PageMapAddress.IsZero)
         {
             process->Handles.Dispose();
@@ -96,7 +93,7 @@ public unsafe struct Process
         if (process->Reference == null)
         {
             process->Handles.Dispose();
-            PageTableManager.FreeAddressSpace(process->PageMapAddress);
+            PageTables.FreeAddressSpace(process->PageMapAddress);
             KernelHeap.Free(process);
             return null;
         }
@@ -123,7 +120,7 @@ public unsafe struct Process
                 Scheduler.Panic("destroying the live address space");
             }
 
-            PageTableManager.FreeAddressSpace(PageMapAddress);
+            PageTables.FreeAddressSpace(PageMapAddress);
             Handles.Dispose();
             RecordExit(self);
             KernelHeap.Free(self);
@@ -220,7 +217,7 @@ public unsafe struct Process
         if (writable) flags |= UserMappingFlags.Write;
         if (executable) flags |= UserMappingFlags.Executable;
 
-        if (PageTableManager.MapUser(PageMapAddress, virtualAddress, frame, flags) != PageResult.Ok)
+        if (PageTables.MapUser(PageMapAddress, virtualAddress, frame, flags) != PageResult.Ok)
         {
             PhysicalMemoryAllocator.Free(frame, 1);
             return PhysicalAddress.Zero;

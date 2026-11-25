@@ -1,14 +1,14 @@
 // Physically-contiguous shared memory surfaces mapped at slot-derived virtual addresses and presented to the screen.
 
 using SharpKernel.Abi;
-using SharpKernel.Handles;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Graphics;
+namespace SharpKernel.Console;
 
-internal static unsafe class SurfaceManager
+internal static unsafe class Surfaces
 {
     public const ulong BaseVirtualAddress = KernelMemoryLayout.SystemVa + 0x1000000;
     public const ulong SlotStrideBytes = 0x1000000; // 16 MiB window per slot

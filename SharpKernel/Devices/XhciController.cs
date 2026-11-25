@@ -4,7 +4,7 @@ using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Memory;
 
-namespace SharpKernel.Drivers;
+namespace SharpKernel.Devices;
 
 public enum XhciError : uint
 {
@@ -174,7 +174,7 @@ public static unsafe class XhciController
         IsRunning = false;
         Address = address;
 
-        if (PageTableManager.KernelPml4.IsZero)
+        if (PageTables.KernelPml4.IsZero)
         {
             return Fail(XhciError.PagingNotActive);
         }
@@ -199,7 +199,7 @@ public static unsafe class XhciController
         BarSize = barSize;
         if (BarAddress.IsZero) return Fail(XhciError.BarUnassigned);
         if (BarSize < 0x1000 || BarSize > 0x4000000) return Fail(XhciError.InvalidBarSize);
-        if (PageTableManager.MapMmio(BarAddress, BarSize) != PageResult.Ok) return Fail(XhciError.MapMmioFailed);
+        if (PageTables.MapMmio(BarAddress, BarSize) != PageResult.Ok) return Fail(XhciError.MapMmioFailed);
 
         CapRegs = BarAddress.ToPointer<byte>();
         uint cap0 = Mmio.ReadUInt32(CapRegs, 0);

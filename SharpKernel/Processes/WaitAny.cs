@@ -1,8 +1,7 @@
 using SharpKernel.Abi;
-using SharpKernel.Handles;
 using SharpKernel.Processes;
 
-namespace SharpKernel.Interrupts;
+namespace SharpKernel.Processes;
 
 /// <summary>
 /// Implements <see cref="RingOperation.WaitAny"/> across Channel, Process, and Irq handles.

@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Cpu;
 using SharpKernel.Devices;
-using SharpKernel.Handles;
 using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
@@ -146,7 +145,7 @@ public unsafe struct MemoryObject
                 KernelHeap.Free(self);
             }
 
-            DeviceManager.ReleaseBarReference(device);
+            PciDevices.ReleaseBarReference(device);
             return;
         }
 
@@ -198,14 +197,14 @@ public unsafe struct MemoryObject
             }
 
             VirtualAddress pageVa = baseAddress + i * PhysicalMemoryAllocator.PageSize;
-            if (PageTableManager.MapUser(process->PageMapAddress, pageVa, new PhysicalAddress(Frames[i]), flags) == PageResult.Ok)
+            if (PageTables.MapUser(process->PageMapAddress, pageVa, new PhysicalAddress(Frames[i]), flags) == PageResult.Ok)
             {
                 continue;
             }
 
             for (ulong j = 0; j < i; j++)
             {
-                PageTableManager.Unmap(process->PageMapAddress, baseAddress + j * PhysicalMemoryAllocator.PageSize);
+                PageTables.Unmap(process->PageMapAddress, baseAddress + j * PhysicalMemoryAllocator.PageSize);
             }
 
             return false;
@@ -218,7 +217,7 @@ public unsafe struct MemoryObject
     {
         for (ulong i = 0; i < PageCount; i++)
         {
-            PageTableManager.Unmap(process->PageMapAddress, baseAddress + i * PhysicalMemoryAllocator.PageSize);
+            PageTables.Unmap(process->PageMapAddress, baseAddress + i * PhysicalMemoryAllocator.PageSize);
         }
     }
 
@@ -285,7 +284,7 @@ public unsafe struct MemoryObject
 
         for (ulong va = address.Value; va < address.Value + byteLength; va += PhysicalMemoryAllocator.PageSize)
         {
-            if (PageTableManager.IsMapped(process->PageMapAddress, new VirtualAddress(va)))
+            if (PageTables.IsMapped(process->PageMapAddress, new VirtualAddress(va)))
             {
                 return KernelStatus.Busy;
             }

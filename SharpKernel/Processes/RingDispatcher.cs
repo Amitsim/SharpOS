@@ -6,15 +6,11 @@ using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Devices;
 using SharpKernel.FileSystem;
-using SharpKernel.Graphics;
-using SharpKernel.Handles;
-using SharpKernel.Input;
-using SharpKernel.Interrupts;
-using SharpKernel.Memory;
 using SharpKernel.Processes;
+using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Ipc;
+namespace SharpKernel.Processes;
 
 public static unsafe class RingDispatcher
 {
@@ -59,24 +55,24 @@ public static unsafe class RingDispatcher
         if (ringPages.IsZero) return false;
         PhysicalMemoryAllocator.ZeroPages(ringPages, 2);
 
-        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa), ringPages, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa), ringPages, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
         {
             PhysicalMemoryAllocator.Free(ringPages, 2);
             return false;
         }
 
-        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa + 0x1000), ringPages + 0x1000, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa + 0x1000), ringPages + 0x1000, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
         {
             PhysicalMemoryAllocator.Free(ringPages + 0x1000, 1);
             return false;
         }
 
-        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.StubVa), s_sharedStubPage, UserMappingFlags.Executable) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.StubVa), s_sharedStubPage, UserMappingFlags.Executable) != PageResult.Ok)
         {
             return false;
         }
 
-        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.InfoVa), SystemInfoPage.PhysicalFrame, UserMappingFlags.None) != PageResult.Ok)
+        if (PageTables.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.InfoVa), SystemInfoPage.PhysicalFrame, UserMappingFlags.None) != PageResult.Ok)
         {
             return false;
         }
@@ -278,9 +274,9 @@ public static unsafe class RingDispatcher
             RingOperation.Exit => HandleExit(process, sqe.Arg0, action),
             RingOperation.Sleep => HandleSleep(sqe.Arg0, action, sleepTicks),
             RingOperation.WaitForChannel => Channel.Wait(process, sqe.Arg0),
-            RingOperation.CreateSurface => SurfaceManager.Create(process, sqe.Arg0, sqe.Arg1),
-            RingOperation.DestroySurface => (int)SurfaceManager.Destroy(process, sqe.Arg0),
-            RingOperation.PresentSurface => (int)SurfaceManager.Present(process, in sqe),
+            RingOperation.CreateSurface => Surfaces.Create(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.DestroySurface => (int)Surfaces.Destroy(process, sqe.Arg0),
+            RingOperation.PresentSurface => (int)Surfaces.Present(process, in sqe),
             RingOperation.Read => InitrdFiles.Read(process, sqe.Arg0, new VirtualAddress(sqe.Arg1), sqe.Arg2),
             RingOperation.Seek => InitrdFiles.Seek(process, sqe.Arg0, (long)sqe.Arg1, sqe.Arg2),
             RingOperation.Close => (int)HandleTable.Close(process, sqe.Arg0),
@@ -297,17 +293,17 @@ public static unsafe class RingDispatcher
             RingOperation.SpawnProcess => ProcessReference.Spawn(process, in sqe),
             RingOperation.WaitForProcess => ProcessReference.Wait(process, sqe.Arg0),
             RingOperation.KillProcess => (int)ProcessReference.Kill(process, sqe.Arg0),
-            RingOperation.OpenInput => InputManager.Open(process),
+            RingOperation.OpenInput => InputRouter.Open(process),
             RingOperation.ClearConsole => ClearConsole(),
-            RingOperation.OpenDevice => DeviceManager.Open(process, sqe.Arg0, sqe.Arg1, sqe.Arg2),
-            RingOperation.GetDeviceInfo => (int)DeviceManager.GetInfo(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
-            RingOperation.OpenDeviceBar => DeviceManager.OpenBar(process, sqe.Arg0, sqe.Arg1),
-            RingOperation.SetDeviceControl => (int)DeviceManager.Control(process, sqe.Arg0, sqe.Arg1),
-            RingOperation.GetDeviceList => DeviceManager.List(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
-            RingOperation.MapDma => DeviceManager.MapDma(process, sqe.Arg0, sqe.Arg1, new VirtualAddress(sqe.Arg2), sqe.Arg3),
-            RingOperation.UnmapDma => (int)DeviceManager.UnmapDma(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.OpenDevice => PciDevices.Open(process, sqe.Arg0, sqe.Arg1, sqe.Arg2),
+            RingOperation.GetDeviceInfo => (int)PciDevices.GetInfo(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.OpenDeviceBar => PciDevices.OpenBar(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.SetDeviceControl => (int)PciDevices.Control(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.GetDeviceList => PciDevices.List(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.MapDma => PciDevices.MapDma(process, sqe.Arg0, sqe.Arg1, new VirtualAddress(sqe.Arg2), sqe.Arg3),
+            RingOperation.UnmapDma => (int)PciDevices.UnmapDma(process, sqe.Arg0, sqe.Arg1),
             RingOperation.WaitAny => WaitAny.Wait(process, sqe.Arg0),
-            RingOperation.BindInterrupt => DeviceManager.BindIrq(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.BindInterrupt => PciDevices.BindIrq(process, sqe.Arg0, sqe.Arg1),
             RingOperation.AcknowledgeInterrupt => InterruptObject.Acknowledge(process, sqe.Arg0),
             _ => (int)KernelStatus.Invalid,
         };

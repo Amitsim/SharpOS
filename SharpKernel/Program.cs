@@ -6,12 +6,12 @@ using SharpKernel.Boot;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Devices;
-using SharpKernel.Drivers;
-using SharpKernel.Execution;
+using SharpKernel.Devices;
+using SharpKernel.Processes;
 using SharpKernel.FileSystem;
-using SharpKernel.Graphics;
-using SharpKernel.Interrupts;
-using SharpKernel.Ipc;
+using SharpKernel.Console;
+using SharpKernel.Cpu;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 using SharpKernel.Processes;
 using SharpKernel.Synchronization;
@@ -147,14 +147,14 @@ unsafe class Program
         }
 
         KernelConsole.Write("exiting boot services...\n");
-        if (!BootManager.ExitBootServices(systemTable))
+        if (!BootHandoff.ExitBootServices(systemTable))
         {
             KernelConsole.Write("ExitBootServices FAILED\n");
             Shell.Run();
         }
 
         // ================= UEFI boot services are gone =================
-        BootManager.ClaimConventionalMemory();
+        BootHandoff.ClaimConventionalMemory();
         Processor.InstallBsp();
         KernelConsole.Write("GDT + IDT + PIC + PIT installed\n");
 
@@ -183,7 +183,7 @@ unsafe class Program
             KernelConsole.Write("WARNING: PIT IRQ0 not arriving\n");
         }
 
-        if (!PageTableManager.Initialize())
+        if (!PageTables.Initialize())
         {
             KernelConsole.Write("paging initialization FAILED\n");
             KernelConsole.HaltForever();
@@ -210,7 +210,7 @@ unsafe class Program
 
     static void Kernel()
     {
-        ulong freed = BootManager.ReclaimBootServicesMemory();
+        ulong freed = BootHandoff.ReclaimBootServicesMemory();
         KernelConsole.Write("reclaimed ");
         KernelConsole.WriteDecimal((uint)(freed / 256));
         KernelConsole.Write(" MiB of boot services memory\n");
@@ -262,7 +262,7 @@ unsafe class Program
             KernelConsole.HaltForever();
         }
 
-        if (!DeviceManager.Initialize())
+        if (!PciDevices.Initialize())
         {
             KernelConsole.Write("device manager initialization FAILED\n");
             KernelConsole.HaltForever();
@@ -276,13 +276,13 @@ unsafe class Program
 
         KernelConsole.Write("scheduler running, input thread started\n");
         SystemClock.Initialize();
-        PageTableManager.EnablePcid();
+        PageTables.EnablePcid();
 
         KernelConsole.Write(LocalApic.StartTickless()
             ? (LocalApic.UsesTscDeadline ? "timer: tickless, TSC-deadline\n" : "timer: tickless, one-shot\n")
             : "timer: periodic 100 Hz\n");
 
-        KernelConsole.Write(PageTableManager.IsPcidEnabled ? "tlb: PGE + PCID\n" : "tlb: PGE\n");
+        KernelConsole.Write(PageTables.IsPcidEnabled ? "tlb: PGE + PCID\n" : "tlb: PGE\n");
         Smp.Start();
 
         if (!XhciController.IsKeyboardActive)

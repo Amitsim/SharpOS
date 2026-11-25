@@ -123,10 +123,10 @@ public static unsafe class Smp
         gdt[3] = 0x00AF9A000000FFFFUL;
 
         *(ulong*)(p + DataEntry) = (ulong)(void*)(delegate*<void>)&ApEntry;
-        *(ulong*)(p + DataCr3) = PageTableManager.KernelPml4.Value;
+        *(ulong*)(p + DataCr3) = PageTables.KernelPml4.Value;
         *(ulong*)(p + DataCr0) = Processor.ReadCr0();
         *(uint*)(p + DataCr4) = (uint)(Processor.ReadCr4() & ~(1UL << 17));
-        ((ulong*)(p + 0x1000))[0] = PageTableManager.KernelPml4.ToPointer<ulong>()[0];
+        ((ulong*)(p + 0x1000))[0] = PageTables.KernelPml4.ToPointer<ulong>()[0];
     }
 
     private static void ApEntry()
@@ -156,14 +156,14 @@ public static unsafe class Smp
         cpu->Idle = idle;
         idle->Home = cpu->Id;
 
-        if (PageTableManager.IsPcidEnabled)
+        if (PageTables.IsPcidEnabled)
         {
             cpu->PcidSeen = KernelHeap.AllocateZeroed<ulong>(128);
             if (cpu->PcidSeen == null) return false;
         }
 
         cpu->Current = idle;
-        cpu->Cr3 = PageTableManager.KernelPml4.Value;
+        cpu->Cr3 = PageTables.KernelPml4.Value;
         cpu->KernelRsp = top.Value;
         cpu->Idling = 1;
         if (!Processor.BuildApTables(cpu)) return false;

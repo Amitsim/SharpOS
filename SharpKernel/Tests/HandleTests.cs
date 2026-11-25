@@ -1,9 +1,9 @@
 using SharpKernel.Abi;
 using SharpKernel.Console;
 using SharpKernel.FileSystem;
-using SharpKernel.Graphics;
-using SharpKernel.Handles;
-using SharpKernel.Ipc;
+using SharpKernel.Console;
+using SharpKernel.Processes;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 using SharpKernel.Processes;
 
@@ -79,7 +79,7 @@ public static unsafe class HandleTests
 
     private static PhysicalAddress TranslateUser(Process* process, ulong va, out ulong flags)
     {
-        if (!PageTableManager.Translate(process->PageMapAddress, new VirtualAddress(va), out PhysicalAddress phys, out flags))
+        if (!PageTables.Translate(process->PageMapAddress, new VirtualAddress(va), out PhysicalAddress phys, out flags))
         {
             flags = 0;
             return PhysicalAddress.Zero;
@@ -297,9 +297,9 @@ public static unsafe class HandleTests
 
     private static void Surface()
     {
-        int slot = SurfaceManager.Create(s_procA, 16, 16);
+        int slot = Surfaces.Create(s_procA, 16, 16);
         Expect("surface slot", slot, 2);
-        Check("surface mapped at GetSlotAddress(slot)", slot >= 0 && !TranslateUser(s_procA, SurfaceManager.GetSlotAddress((uint)slot).Value).IsZero);
+        Check("surface mapped at GetSlotAddress(slot)", slot >= 0 && !TranslateUser(s_procA, Surfaces.GetSlotAddress((uint)slot).Value).IsZero);
         Check("quota charged", s_procA->ChargedPages == s_baselinePages + 1);
 
         Expect("info", HandleTable.GetInfo(s_procA, (ulong)slot, new VirtualAddress(DataVa + 0x200)), KernelStatus.Ok);
@@ -309,14 +309,14 @@ public static unsafe class HandleTests
 
         int plain = MemoryObject.Create(s_procA, 1, 0);
         Expect("plain object slot", plain, 3);
-        Expect("destroy on a non-surface", SurfaceManager.Destroy(s_procA, 3), KernelStatus.WrongType);
-        Expect("destroy surface", SurfaceManager.Destroy(s_procA, 2), KernelStatus.Ok);
-        Check("surface unmapped", TranslateUser(s_procA, SurfaceManager.GetSlotAddress(2).Value).IsZero);
+        Expect("destroy on a non-surface", Surfaces.Destroy(s_procA, 3), KernelStatus.WrongType);
+        Expect("destroy surface", Surfaces.Destroy(s_procA, 2), KernelStatus.Ok);
+        Check("surface unmapped", TranslateUser(s_procA, Surfaces.GetSlotAddress(2).Value).IsZero);
         Check("quota back", s_procA->ChargedPages == s_baselinePages + 1);
         Expect("close plain object", HandleTable.Close(s_procA, 3), KernelStatus.Ok);
         Check("quota back", s_procA->ChargedPages == s_baselinePages);
-        Expect("bad size", SurfaceManager.Create(s_procA, 0, 10), (int)KernelStatus.Invalid);
-        Expect("too wide", SurfaceManager.Create(s_procA, 5000, 10), (int)KernelStatus.Invalid);
+        Expect("bad size", Surfaces.Create(s_procA, 0, 10), (int)KernelStatus.Invalid);
+        Expect("too wide", Surfaces.Create(s_procA, 5000, 10), (int)KernelStatus.Invalid);
     }
 
     private static void Authority()

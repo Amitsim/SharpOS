@@ -27,9 +27,9 @@ public static unsafe partial class Shell
 
     private static bool TryGetMemoryMap(out EfiMemoryMap map, out bool freePoolOnExit)
     {
-        if (BootManager.HasBootServicesExited)
+        if (BootHandoff.HasBootServicesExited)
         {
-            map = BootManager.MemoryMap;
+            map = BootHandoff.MemoryMap;
             freePoolOnExit = false;
             return map.IsValid;
         }
@@ -332,13 +332,13 @@ public static unsafe partial class Shell
 
     private static void PrintPagingInfo()
     {
-        PageTableManager.GetStats(out ulong large, out ulong pts, out ulong small);
+        PageTables.GetStats(out ulong large, out ulong pts, out ulong small);
         KernelConsole.Write("  cr3         : "); KernelConsole.WriteHex(Processor.ReadCr3()); KernelConsole.Write("\n");
         KernelConsole.Write("  2 MiB pages : "); KernelConsole.WriteDecimal((uint)large); KernelConsole.Write("\n");
         KernelConsole.Write("  4 KiB tables: "); KernelConsole.WriteDecimal((uint)pts);
         KernelConsole.Write("  ("); KernelConsole.WriteDecimal((uint)small); KernelConsole.Write(" pages present)\n");
-        KernelConsole.Write("  splits      : "); KernelConsole.WriteDecimal((uint)PageTableManager.SplitPageCount); KernelConsole.Write("\n");
-        KernelConsole.Write("  table pages : "); KernelConsole.WriteDecimal((uint)PageTableManager.TablePageCount); KernelConsole.Write(" allocated\n");
+        KernelConsole.Write("  splits      : "); KernelConsole.WriteDecimal((uint)PageTables.SplitPageCount); KernelConsole.Write("\n");
+        KernelConsole.Write("  table pages : "); KernelConsole.WriteDecimal((uint)PageTables.TablePageCount); KernelConsole.Write(" allocated\n");
     }
 
     private static void RunPagingTest()
@@ -354,38 +354,38 @@ public static unsafe partial class Shell
         }
         PhysicalMemoryAllocator.ZeroPages(page, 1);
 
-        bool ok1 = PageTableManager.Map(PageTableManager.KernelPml4, vaA, page, PageTableFlags.Ram) == PageResult.Ok &&
-                   PageTableManager.Map(PageTableManager.KernelPml4, vaB, page, PageTableFlags.Ram) == PageResult.Ok;
+        bool ok1 = PageTables.Map(PageTables.KernelPml4, vaA, page, PageTableFlags.Ram) == PageResult.Ok &&
+                   PageTables.Map(PageTables.KernelPml4, vaB, page, PageTableFlags.Ram) == PageResult.Ok;
         if (ok1)
         {
             *vaA.ToPointer<ulong>() = 0x1122334455667788UL;
             ok1 = *vaB.ToPointer<ulong>() == 0x1122334455667788UL;
         }
 
-        bool ok2 = PageTableManager.Translate(vaB + 0x123, out PhysicalAddress translated, out _) &&
+        bool ok2 = PageTables.Translate(vaB + 0x123, out PhysicalAddress translated, out _) &&
                    translated == page + 0x123;
 
         KernelConsole.Write("  alias map/read  : "); KernelConsole.Write(ok1 ? "OK\n" : "FAIL\n");
         KernelConsole.Write("  translate       : "); KernelConsole.Write(ok2 ? "OK\n" : "FAIL\n");
 
-        bool ok3 = PageTableManager.Unmap(PageTableManager.KernelPml4, vaA) == PageResult.Ok &&
-                   !PageTableManager.IsMapped(vaA) &&
+        bool ok3 = PageTables.Unmap(PageTables.KernelPml4, vaA) == PageResult.Ok &&
+                   !PageTables.IsMapped(vaA) &&
                    *vaB.ToPointer<ulong>() == 0x1122334455667788UL;
-        bool ok4 = PageTableManager.Unmap(PageTableManager.KernelPml4, vaB) == PageResult.Ok &&
-                   !PageTableManager.IsMapped(vaB);
+        bool ok4 = PageTables.Unmap(PageTables.KernelPml4, vaB) == PageResult.Ok &&
+                   !PageTables.IsMapped(vaB);
         KernelConsole.Write("  unmap           : "); KernelConsole.Write(ok3 && ok4 ? "OK\n" : "FAIL\n");
 
-        ulong splits = PageTableManager.SplitPageCount;
-        bool ok5 = PageTableManager.UnmapKernelPage(page) == PageResult.Ok &&
-                   !PageTableManager.IsMapped(new VirtualAddress(page.Value)) &&
-                   PageTableManager.IsMapped(new VirtualAddress(page.Value + 4096)) &&
-                   PageTableManager.IsMapped(new VirtualAddress(page.Value - 4096));
-        bool ok6 = PageTableManager.MapKernelPage(page, page, PageTableFlags.Ram) == PageResult.Ok &&
-                   PageTableManager.IsMapped(new VirtualAddress(page.Value));
+        ulong splits = PageTables.SplitPageCount;
+        bool ok5 = PageTables.UnmapKernelPage(page) == PageResult.Ok &&
+                   !PageTables.IsMapped(new VirtualAddress(page.Value)) &&
+                   PageTables.IsMapped(new VirtualAddress(page.Value + 4096)) &&
+                   PageTables.IsMapped(new VirtualAddress(page.Value - 4096));
+        bool ok6 = PageTables.MapKernelPage(page, page, PageTableFlags.Ram) == PageResult.Ok &&
+                   PageTables.IsMapped(new VirtualAddress(page.Value));
         *page.ToPointer<ulong>() = 42;
 
         KernelConsole.Write("  identity hole   : "); KernelConsole.Write(ok5 && ok6 ? "OK" : "FAIL");
-        KernelConsole.Write(PageTableManager.SplitPageCount != splits ? " (split a 2 MiB page)\n" : " (already 4 KiB)\n");
+        KernelConsole.Write(PageTables.SplitPageCount != splits ? " (split a 2 MiB page)\n" : " (already 4 KiB)\n");
 
         PhysicalMemoryAllocator.Free(page, 1);
         KernelConsole.Write(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 ? "  pagetest PASS\n" : "  pagetest FAIL\n");

@@ -1,8 +1,8 @@
 using SharpKernel.Boot;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
-using SharpKernel.Drivers;
-using SharpKernel.Execution;
+using SharpKernel.Devices;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 
 public static unsafe partial class Shell
@@ -165,7 +165,7 @@ public static unsafe partial class Shell
 
     private static void PrintGopInfo()
     {
-        if (BootManager.HasBootServicesExited)
+        if (BootHandoff.HasBootServicesExited)
         {
             KernelConsole.Write("  (needs boot services)\n");
             return;
@@ -191,7 +191,7 @@ public static unsafe partial class Shell
 
     private static void ScanRawScancodes()
     {
-        if (!BootManager.HasBootServicesExited || KeyboardDriver.IsIrqMode)
+        if (!BootHandoff.HasBootServicesExited || KeyboardDriver.IsIrqMode)
         {
             KernelConsole.Write("  (needs polling mode after exit)\n");
             return;
@@ -238,7 +238,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        if (!BootManager.HasBootServicesExited)
+        if (!BootHandoff.HasBootServicesExited)
         {
             KernelConsole.Write("  (boot normally, not via Esc: needs our page tables)\n");
             return;
@@ -279,7 +279,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        if (!BootManager.HasBootServicesExited)
+        if (!BootHandoff.HasBootServicesExited)
         {
             KernelConsole.Write("  (boot normally, not via Esc)\n");
             return;
@@ -343,7 +343,7 @@ public static unsafe partial class Shell
         ulong sp = (ulong)&here;
         KernelConsole.Write("  guard   : "); KernelConsole.WriteHex(KernelStack.BootGuard.Value); KernelConsole.Write("\n");
         KernelConsole.Write("  guard is: ");
-        KernelConsole.Write(PageTableManager.IsMapped(new VirtualAddress(KernelStack.BootGuard.Value)) ? "MAPPED (bad!)\n" : "unmapped\n");
+        KernelConsole.Write(PageTables.IsMapped(new VirtualAddress(KernelStack.BootGuard.Value)) ? "MAPPED (bad!)\n" : "unmapped\n");
         KernelConsole.Write("  range   : "); KernelConsole.WriteHex(KernelStack.BootBase.Value);
         KernelConsole.Write(" - "); KernelConsole.WriteHex(KernelStack.BootTop.Value); KernelConsole.Write("\n");
         KernelConsole.Write("  sp      : "); KernelConsole.WriteHex(sp);

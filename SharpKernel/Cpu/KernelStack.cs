@@ -39,7 +39,7 @@ public static class KernelStack
             return false;
         }
 
-        if (PageTableManager.UnmapKernelPage(allocation) != PageResult.Ok)
+        if (PageTables.UnmapKernelPage(allocation) != PageResult.Ok)
         {
             PhysicalMemoryAllocator.Free(allocation, usablePages + 1);
             guardAddress = PhysicalAddress.Zero;
@@ -55,7 +55,7 @@ public static class KernelStack
     public static void Free(PhysicalAddress guardAddress, ulong usablePages)
     {
         // Re-map the guard page before returning its frame, otherwise the next consumer faults on it.
-        PageTableManager.MapKernelPage(guardAddress, guardAddress, PageTableFlags.Ram);
+        PageTables.MapKernelPage(guardAddress, guardAddress, PageTableFlags.Ram);
         PhysicalMemoryAllocator.Free(guardAddress, usablePages + 1);
     }
 }

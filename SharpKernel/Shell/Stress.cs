@@ -1,6 +1,6 @@
 using SharpKernel.Console;
 using SharpKernel.Cpu;
-using SharpKernel.Ipc;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 using SharpKernel.Processes;
 using SharpKernel.Synchronization;
@@ -271,7 +271,7 @@ public static unsafe class Stress
         }
 
         ulong baseUsed = KernelHeap.UsedBytes;
-        ulong basePmm = PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount;
+        ulong basePmm = PhysicalMemoryAllocator.FreeFrames + PageTables.TablePageCount;
 
         uint started = 0;
         for (uint i = 0; i < cpuCount; i++)
@@ -320,7 +320,7 @@ public static unsafe class Stress
         KillAllTracked();
         bool drained = DrainProcesses(10000);
         bool okHeap = KernelHeap.VerifyIntegrity() && KernelHeap.UsedBytes == baseUsed;
-        bool okPmm = PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount == basePmm;
+        bool okPmm = PhysicalMemoryAllocator.FreeFrames + PageTables.TablePageCount == basePmm;
 
         KernelConsole.Write("  doorbells "); KernelConsole.WriteDecimal((uint)(RingDispatcher.TotalDoorbells - db0));
         KernelConsole.Write("  ring ops "); KernelConsole.WriteDecimal((uint)(RingDispatcher.TotalOperations - ops0));
@@ -330,7 +330,7 @@ public static unsafe class Stress
         KernelConsole.Write(" (used "); KernelConsole.WriteDecimal((uint)KernelHeap.UsedBytes);
         KernelConsole.Write(", want "); KernelConsole.WriteDecimal((uint)baseUsed); KernelConsole.Write(")\n");
         KernelConsole.Write("  frames             : "); KernelConsole.Write(okPmm ? "OK" : "FAIL (leak)");
-        KernelConsole.Write(" (free+tables "); KernelConsole.WriteDecimal((uint)(PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount));
+        KernelConsole.Write(" (free+tables "); KernelConsole.WriteDecimal((uint)(PhysicalMemoryAllocator.FreeFrames + PageTables.TablePageCount));
         KernelConsole.Write(", want "); KernelConsole.WriteDecimal((uint)basePmm); KernelConsole.Write(")\n");
         KernelConsole.Write(failures == 0 && drained && okHeap && okPmm ? "  stress PASS\n" : "  stress FAIL\n");
     }

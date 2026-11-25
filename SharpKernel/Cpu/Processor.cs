@@ -11,10 +11,9 @@
 using System.Runtime.InteropServices;
 using SharpKernel.Boot;
 using SharpKernel.Console;
-using SharpKernel.Drivers;
-using SharpKernel.Graphics;
-using SharpKernel.Interrupts;
-using SharpKernel.Ipc;
+using SharpKernel.Devices;
+using SharpKernel.Cpu;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 
 namespace SharpKernel.Cpu;
@@ -389,7 +388,7 @@ public static unsafe class Processor
         EnableSyscallAndNx();
         Wrmsr(0xC0000100, 0);
         ConfigurePat();
-        if (PageTableManager.IsPcidEnabled)
+        if (PageTables.IsPcidEnabled)
         {
             WriteCr4(ReadCr4() | (1UL << 17));
         }
@@ -493,7 +492,7 @@ public static unsafe class Processor
             }
             else if (vector == 33) KeyboardDriver.OnIrq();
             else if (vector == RescheduleVector) { RescheduleIpis++; tick = true; }
-            else if (vector == TlbShootdownVector) { TlbIpis++; PageTableManager.ServiceShootdownIpi(); }
+            else if (vector == TlbShootdownVector) { TlbIpis++; PageTables.ServiceShootdownIpi(); }
             else if (vector == HaltVector) { LocalApic.SignalEndOfInterrupt(); Cli(); while (true) Hlt(); }
             else if (vector >= InterruptObject.FirstVector && vector < InterruptObject.FirstVector + InterruptObject.VectorCount)
             {
@@ -577,7 +576,7 @@ public static unsafe class Processor
         KernelConsole.Write("  rsp "); KernelConsole.WriteHex(frame->Rsp); KernelConsole.Write("\n");
         KernelConsole.Write("  rax "); KernelConsole.WriteHex(frame->Rax); KernelConsole.Write("\n");
         KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(ReadCr3()); KernelConsole.Write("\n");
-        KernelConsole.Write("  kernel "); KernelConsole.WriteHex(PageTableManager.KernelPml4.Value); KernelConsole.Write("\n");
+        KernelConsole.Write("  kernel "); KernelConsole.WriteHex(PageTables.KernelPml4.Value); KernelConsole.Write("\n");
         KernelConsole.HaltForever();
     }
 }

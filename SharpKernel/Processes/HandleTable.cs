@@ -2,12 +2,9 @@ using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Cpu;
 using SharpKernel.Devices;
-using SharpKernel.Interrupts;
-using SharpKernel.Ipc;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 
-namespace SharpKernel.Handles;
+namespace SharpKernel.Processes;
 
 /// <summary>
 /// Fixed-capacity per-process handle table (<see cref="MaxHandles"/> entries).
@@ -239,7 +236,7 @@ public unsafe struct HandleTable
                 break;
 
             case HandleKind.Device:
-                DeviceManager.Close(copy.AsDevice());
+                PciDevices.Close(copy.AsDevice());
                 break;
 
             case HandleKind.Irq:

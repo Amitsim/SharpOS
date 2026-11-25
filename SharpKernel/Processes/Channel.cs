@@ -7,12 +7,10 @@
 
 using System.Runtime.InteropServices;
 using SharpKernel.Abi;
-using SharpKernel.Handles;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Ipc;
+namespace SharpKernel.Processes;
 
 /// <summary>
 /// Fixed-capacity circular buffer whose capacity must be a power of two.

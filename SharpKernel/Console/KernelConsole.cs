@@ -1,7 +1,7 @@
 using SharpKernel.Boot;
 using SharpKernel.Cpu;
-using SharpKernel.Drivers;
-using SharpKernel.Graphics;
+using SharpKernel.Devices;
+using SharpKernel.Console;
 using SharpKernel.Synchronization;
 using SharpKernel.Text;
 
@@ -39,7 +39,7 @@ public static unsafe class KernelConsole
             {
                 FramebufferConsole.Write(utf16NullTerminated);
             }
-            else if (!BootManager.HasBootServicesExited && SystemTable != null)
+            else if (!BootHandoff.HasBootServicesExited && SystemTable != null)
             {
                 SystemTable->ConOut->OutputString(SystemTable->ConOut, utf16NullTerminated);
             }
@@ -54,7 +54,7 @@ public static unsafe class KernelConsole
             {
                 FramebufferConsole.Clear();
             }
-            else if (!BootManager.HasBootServicesExited && SystemTable != null)
+            else if (!BootHandoff.HasBootServicesExited && SystemTable != null)
             {
                 SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
             }
@@ -112,7 +112,7 @@ public static unsafe class KernelConsole
     public static EfiInputKey ReadKeyBlocking()
     {
         EfiInputKey key = default;
-        if (BootManager.HasBootServicesExited)
+        if (BootHandoff.HasBootServicesExited)
         {
             key.UnicodeChar = (char)KeyboardDriver.ReadBlocking();
             return key;

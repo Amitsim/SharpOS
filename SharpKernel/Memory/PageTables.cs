@@ -4,12 +4,9 @@
 //   RAM = write-back, framebuffer = write-through (PAT WC), MMIO/holes = uncached (PCD | PWT).
 // A 2 MiB entry splits into 512 x 4 KiB pages on demand when a sub-page mapping changes.
 
-using System;
 using SharpKernel.Boot;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
-using SharpKernel.Drivers;
-using SharpKernel.Graphics;
 using SharpKernel.Synchronization;
 
 namespace SharpKernel.Memory;
@@ -45,7 +42,7 @@ public enum UserMappingFlags : uint
 /// <summary>
 /// Manages x86-64 page tables, MMIO aliases, PCID tracking, and cross-CPU TLB shootdowns.
 /// </summary>
-public static unsafe class PageTableManager
+public static unsafe class PageTables
 {
     private const ulong AddressMask4Kb = 0x000FFFFFFFFFF000UL;
     private const ulong AddressMask2Mb = 0x000FFFFFFFE00000UL;
@@ -83,7 +80,7 @@ public static unsafe class PageTableManager
     public static bool Initialize()
     {
         ulong highest = 4UL << 30;
-        EfiMemoryMap map = BootManager.MemoryMap;
+        EfiMemoryMap map = BootHandoff.MemoryMap;
 
         for (ulong i = 0; i < map.Count; i++)
         {

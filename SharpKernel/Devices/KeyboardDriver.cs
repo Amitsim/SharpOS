@@ -1,11 +1,11 @@
 // PS/2 i8042 keyboard controller driver, scan-code translation, and input service thread.
 
 using SharpKernel.Cpu;
-using SharpKernel.Input;
+using SharpKernel.Devices;
 using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Drivers;
+namespace SharpKernel.Devices;
 
 public static unsafe class KeyboardDriver
 {
@@ -201,7 +201,7 @@ public static unsafe class KeyboardDriver
                 Poll();
             }
 
-            InputManager.Pump();
+            InputRouter.Pump();
             ServiceWait(poll);
         }
     }
@@ -235,12 +235,12 @@ public static unsafe class KeyboardDriver
 
     private static void EmitEventLocked(bool isDown, uint key, uint mods)
     {
-        if (InputManager.IsActive)
+        if (InputRouter.IsActive)
         {
             if (s_eventWrite - s_eventRead < EventQueueCapacity)
             {
                 uint* e = s_eventBuffer + (s_eventWrite & (EventQueueCapacity - 1)) * 5;
-                e[0] = isDown ? InputManager.EventKeyDown : InputManager.EventKeyUp;
+                e[0] = isDown ? InputRouter.EventKeyDown : InputRouter.EventKeyUp;
                 e[1] = key;
                 e[2] = mods;
                 e[3] = 0;

@@ -5,12 +5,11 @@
 using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Devices;
-using SharpKernel.Handles;
-using SharpKernel.Memory;
 using SharpKernel.Processes;
+using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Interrupts;
+namespace SharpKernel.Cpu;
 
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct InterruptObject

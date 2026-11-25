@@ -6,9 +6,7 @@ using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
-using SharpKernel.Execution;
-using SharpKernel.Handles;
-using SharpKernel.Ipc;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 

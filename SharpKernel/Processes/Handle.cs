@@ -1,12 +1,10 @@
 using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Devices;
-using SharpKernel.Interrupts;
-using SharpKernel.Ipc;
+using SharpKernel.Cpu;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 
-namespace SharpKernel.Handles;
+namespace SharpKernel.Processes;
 
 /// <summary>
 /// Per-process capability entry (56 bytes, embedded directly inside <see cref="ChannelMessage"/>).

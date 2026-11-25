@@ -9,11 +9,8 @@ using System;
 using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Cpu;
-using SharpKernel.Drivers;
-using SharpKernel.Handles;
-using SharpKernel.Interrupts;
-using SharpKernel.Memory;
 using SharpKernel.Processes;
+using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
 namespace SharpKernel.Devices;
@@ -136,7 +133,7 @@ public unsafe struct PciDevice
 /// <summary>
 /// Manages PCI endpoint discovery, exclusive driver claims, BAR mapping, DMA pinning, and MSI-X bindings.
 /// </summary>
-internal static unsafe class DeviceManager
+internal static unsafe class PciDevices
 {
     public const uint MaxDevices = 64;
 
@@ -331,7 +328,7 @@ internal static unsafe class DeviceManager
 
         if (device->NvmeResetAlias.IsZero)
         {
-            device->NvmeResetAlias = PageTableManager.MapMmioAlias(
+            device->NvmeResetAlias = PageTables.MapMmioAlias(
                 new PhysicalAddress(device->BarPhysicalAddresses[0]),
                 device->BarSizes[0]);
         }
@@ -500,7 +497,7 @@ internal static unsafe class DeviceManager
         if (device->MsixTableAlias.IsZero)
         {
             var tablePhys = new PhysicalAddress(device->BarPhysicalAddresses[device->MsixTableBar] + device->MsixTableOffset);
-            device->MsixTableAlias = PageTableManager.MapMmioAlias(
+            device->MsixTableAlias = PageTables.MapMmioAlias(
                 tablePhys,
                 (ulong)device->MsixVectorCount * (ulong)sizeof(MsixTableEntry));
         }

@@ -1,7 +1,7 @@
 // Spleen 8x16 bitmap font (ASCII 0x20..0x7E, 16 bytes per glyph, bit 7 = leftmost pixel).
 // BSD 2-Clause License (c) Frederic Cambus.
 
-namespace SharpKernel.Graphics;
+namespace SharpKernel.Console;
 
 internal static class Font8x16
 {

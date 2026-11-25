@@ -73,7 +73,7 @@ public static unsafe class Ring3Tests
     }
 
     public static ulong GetTotalFramesAndTables() =>
-        PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount;
+        PhysicalMemoryAllocator.FreeFrames + PageTables.TablePageCount;
 
     public static void Settle(ulong procsBefore, ulong framesBefore, ulong heapBefore)
     {

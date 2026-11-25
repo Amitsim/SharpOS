@@ -34,7 +34,7 @@ public readonly unsafe struct EfiMemoryMap
 /// <summary>
 /// Coordinates <c>ExitBootServices</c> and physical memory reclamation from the final UEFI memory map.
 /// </summary>
-public static unsafe class BootManager
+public static unsafe class BootHandoff
 {
     private const ulong OneMiB = 0x100000;
 

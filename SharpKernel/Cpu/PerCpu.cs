@@ -4,7 +4,6 @@
 // (UserRsp=0x00, KernelRsp=0x08, Self=0x10, Current=0x18, IrqDepth=0x38, PrevOnCpu=0x58). Do not reorder them.
 
 using System.Runtime.InteropServices;
-using SharpKernel.Synchronization;
 
 namespace SharpKernel.Cpu;
 

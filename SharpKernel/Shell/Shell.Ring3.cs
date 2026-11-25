@@ -57,8 +57,8 @@ public static unsafe partial class Shell
             PhysicalMemoryAllocator.ZeroPages(s_r3Code, 1);
             PhysicalMemoryAllocator.ZeroPages(s_r3Stack, 1);
 
-            if (PageTableManager.MapUser(PageTableManager.KernelPml4, codeVa, s_r3Code, UserMappingFlags.Executable) != PageResult.Ok ||
-                PageTableManager.MapUser(PageTableManager.KernelPml4, stackVa, s_r3Stack, UserMappingFlags.Write) != PageResult.Ok)
+            if (PageTables.MapUser(PageTables.KernelPml4, codeVa, s_r3Code, UserMappingFlags.Executable) != PageResult.Ok ||
+                PageTables.MapUser(PageTables.KernelPml4, stackVa, s_r3Stack, UserMappingFlags.Write) != PageResult.Ok)
             {
                 KernelConsole.Write("  user mapping failed\n");
                 s_r3Code = PhysicalAddress.Zero;
@@ -107,8 +107,8 @@ public static unsafe partial class Shell
             PhysicalMemoryAllocator.ZeroPages(s_crashCode, 1);
             PhysicalMemoryAllocator.ZeroPages(s_crashStack, 1);
 
-            if (PageTableManager.MapUser(PageTableManager.KernelPml4, codeVa, s_crashCode, UserMappingFlags.Executable) != PageResult.Ok ||
-                PageTableManager.MapUser(PageTableManager.KernelPml4, stackVa, s_crashStack, UserMappingFlags.Write) != PageResult.Ok)
+            if (PageTables.MapUser(PageTables.KernelPml4, codeVa, s_crashCode, UserMappingFlags.Executable) != PageResult.Ok ||
+                PageTables.MapUser(PageTables.KernelPml4, stackVa, s_crashStack, UserMappingFlags.Write) != PageResult.Ok)
             {
                 KernelConsole.Write("  user mapping failed\n");
                 s_crashCode = PhysicalAddress.Zero;

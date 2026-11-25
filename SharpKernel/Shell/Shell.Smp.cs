@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
-using SharpKernel.Ipc;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 using SharpKernel.Processes;
 using SharpKernel.Synchronization;
@@ -258,7 +258,7 @@ public static unsafe partial class Shell
         ctl->OldValue = 0x1111111111111111UL;
         ctl->NewValue = 0x2222222222222222UL;
 
-        if (PageTableManager.Map(PageTableManager.KernelPml4, va, f1, PageTableFlags.Ram) != PageResult.Ok)
+        if (PageTables.Map(PageTables.KernelPml4, va, f1, PageTableFlags.Ram) != PageResult.Ok)
         {
             KernelConsole.Write("  map failed\n");
             return;
@@ -272,7 +272,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        PageTableManager.Map(PageTableManager.KernelPml4, va, f2, PageTableFlags.Ram);
+        PageTables.Map(PageTables.KernelPml4, va, f2, PageTableFlags.Ram);
         for (int wait = 0; wait < 300 && ctl->Done == 0; wait++) Scheduler.Sleep(10);
 
         KernelConsole.Write("  reader ran on cpu ");
@@ -282,7 +282,7 @@ public static unsafe partial class Shell
 
         if (ctl->Done != 0)
         {
-            PageTableManager.Unmap(PageTableManager.KernelPml4, va);
+            PageTables.Unmap(PageTables.KernelPml4, va);
             PhysicalMemoryAllocator.Free(f1, 1);
             PhysicalMemoryAllocator.Free(f2, 1);
             KernelHeap.Free(ctl);
@@ -382,14 +382,14 @@ public static unsafe partial class Shell
     private static void RunPcidTest()
     {
         KernelConsole.Write("  PCID enabled : ");
-        KernelConsole.Write(PageTableManager.IsPcidEnabled ? "yes\n" : "no (fallback PCID 0)\n");
+        KernelConsole.Write(PageTables.IsPcidEnabled ? "yes\n" : "no (fallback PCID 0)\n");
 
         bool okWrap = true;
         for (int i = 0; i < 80; i++)
         {
-            PhysicalAddress pml = PageTableManager.CreateAddressSpace();
+            PhysicalAddress pml = PageTables.CreateAddressSpace();
             if (pml.IsZero) { okWrap = false; break; }
-            PageTableManager.FreeAddressSpace(pml);
+            PageTables.FreeAddressSpace(pml);
         }
         KernelConsole.Write("  80 AS wrap   : "); KernelConsole.Write(okWrap ? "OK\n" : "FAIL\n");
 
@@ -421,7 +421,7 @@ public static unsafe partial class Shell
         PhysicalAddress s1 = p1->MapNewPage(new VirtualAddress(StackVa), writable: true, executable: false);
         PhysicalAddress flg = p1->MapNewPage(new VirtualAddress(FlagVa), writable: true, executable: false);
         bool m1 = !c1.IsZero && !s1.IsZero && !flg.IsZero &&
-                  PageTableManager.MapUser(p1->PageMapAddress, new VirtualAddress(DataVa), f1, UserMappingFlags.None) == PageResult.Ok;
+                  PageTables.MapUser(p1->PageMapAddress, new VirtualAddress(DataVa), f1, UserMappingFlags.None) == PageResult.Ok;
 
         PhysicalAddress c2 = p2->MapNewPage(new VirtualAddress(CodeVa), writable: true, executable: true);
         PhysicalAddress s2 = p2->MapNewPage(new VirtualAddress(StackVa), writable: true, executable: false);
@@ -469,7 +469,7 @@ public static unsafe partial class Shell
             }
         }
 
-        PageTableManager.MapUser(pml1, new VirtualAddress(DataVa), f2, UserMappingFlags.None);
+        PageTables.MapUser(pml1, new VirtualAddress(DataVa), f2, UserMappingFlags.None);
 
         ProcessExitKind exit1 = ProcessExitKind.Running;
         for (int wait = 0; wait < 200; wait++)

@@ -1,7 +1,7 @@
 using SharpKernel.Console;
 using SharpKernel.Cpu;
-using SharpKernel.Graphics;
-using SharpKernel.Ipc;
+using SharpKernel.Console;
+using SharpKernel.Processes;
 using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 

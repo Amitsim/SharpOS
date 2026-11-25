@@ -4,11 +4,9 @@
 
 using System.Runtime.InteropServices;
 using SharpKernel.Console;
-using SharpKernel.Drivers;
-using SharpKernel.Graphics;
-using SharpKernel.Ipc;
-using SharpKernel.Memory;
+using SharpKernel.Devices;
 using SharpKernel.Processes;
+using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
 namespace SharpKernel.Cpu;
@@ -194,7 +192,7 @@ public static unsafe class Scheduler
         boot->StackGuard = KernelStack.BootGuard.Value;
         boot->StackPages = KernelStack.BootStackPages;
         boot->KernelStackTop = KernelStack.BootTop.Value;
-        boot->Pml4 = PageTableManager.KernelPml4.Value;
+        boot->Pml4 = PageTables.KernelPml4.Value;
         boot->OnCpu = 1;
         boot->CpuId = 0;
         boot->Home = 0;
@@ -270,7 +268,7 @@ public static unsafe class Scheduler
         t->StackGuard = guard.Value;
         t->StackPages = StackPages;
         t->KernelStackTop = top.Value;
-        t->Pml4 = PageTableManager.KernelPml4.Value;
+        t->Pml4 = PageTables.KernelPml4.Value;
         return t;
     }
 
@@ -367,7 +365,7 @@ public static unsafe class Scheduler
         t->Entry = entry;
         t->Arg = arg;
         t->KernelStackTop = top.Value;
-        t->Pml4 = PageTableManager.KernelPml4.Value;
+        t->Pml4 = PageTables.KernelPml4.Value;
         return t;
     }
 
@@ -400,7 +398,7 @@ public static unsafe class Scheduler
         t->StackPages = StackPages;
         t->KernelStackTop = top.Value;
         t->IsUser = 1;
-        t->Pml4 = process != null ? process->PageMapAddress.Value : PageTableManager.KernelPml4.Value;
+        t->Pml4 = process != null ? process->PageMapAddress.Value : PageTables.KernelPml4.Value;
         t->Process = process;
         t->FsBase = fsBase;
         return t;
@@ -669,7 +667,7 @@ public static unsafe class Scheduler
 
         if (next->Pml4 != cpu->Cr3)
         {
-            PageTableManager.LoadAddressSpace(cpu, new PhysicalAddress(next->Pml4));
+            PageTables.LoadAddressSpace(cpu, new PhysicalAddress(next->Pml4));
         }
 
         if (next->FsBase != cpu->CurFs)

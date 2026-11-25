@@ -3,15 +3,12 @@
 using SharpKernel.Abi;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
-using SharpKernel.Drivers;
-using SharpKernel.Handles;
-using SharpKernel.Ipc;
 using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Input;
+namespace SharpKernel.Devices;
 
-public static unsafe class InputManager
+public static unsafe class InputRouter
 {
     public const uint EventKeyDown = 1;
     public const uint EventKeyUp = 2;

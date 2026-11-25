@@ -9,14 +9,11 @@
 using SharpKernel.Abi;
 using SharpKernel.Cpu;
 using SharpKernel.FileSystem;
-using SharpKernel.Handles;
-using SharpKernel.Input;
-using SharpKernel.Ipc;
+using SharpKernel.Devices;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Execution;
+namespace SharpKernel.Processes;
 
 public enum ElfError : uint
 {
@@ -401,7 +398,7 @@ internal static unsafe class ElfLoader
         if (mainThread == null)
         {
             error = ElfError.ThreadCreateFailed;
-            InputManager.ReleaseUnused(inputChannel);
+            InputRouter.ReleaseUnused(inputChannel);
             process->Destroy();
             return 0;
         }

@@ -1,7 +1,7 @@
 // Physical 4 KiB page-frame bitmap allocator (1 = allocated, 0 = free).
 //
 // Before ExitBootServices, only an explicit arena claimed via UEFI AllocatePages is marked free so we never
-// hand out memory firmware still owns. After ExitBootServices, BootManager releases Conventional and
+// hand out memory firmware still owns. After ExitBootServices, BootHandoff releases Conventional and
 // BootServices* regions into the same bitmap.
 
 using SharpKernel.Boot;

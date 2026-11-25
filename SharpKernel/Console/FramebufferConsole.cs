@@ -4,7 +4,7 @@ using SharpKernel.Boot;
 using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
-namespace SharpKernel.Graphics;
+namespace SharpKernel.Console;
 
 public static unsafe class FramebufferConsole
 {

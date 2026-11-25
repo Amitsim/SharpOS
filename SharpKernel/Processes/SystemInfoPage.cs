@@ -3,11 +3,10 @@
 
 using SharpKernel.Abi;
 using SharpKernel.Cpu;
-using SharpKernel.Graphics;
+using SharpKernel.Console;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 
-namespace SharpKernel.Ipc;
+namespace SharpKernel.Processes;
 
 public static unsafe class SystemInfoPage
 {
