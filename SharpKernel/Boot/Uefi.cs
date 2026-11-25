@@ -11,7 +11,9 @@
 
 // ---------------------------------------------------------------- basics
 
-unsafe struct EfiTableHeader
+namespace SharpKernel.Boot;
+
+public unsafe struct EfiTableHeader
 {
     public ulong Signature;
     public uint Revision;
@@ -20,7 +22,7 @@ unsafe struct EfiTableHeader
     public uint Reserved;
 }
 
-unsafe struct EfiGuid
+public unsafe struct EfiGuid
 {
     public uint Data1;
     public ushort Data2;
@@ -119,7 +121,7 @@ static class EfiPixelFormat
 
 // NOTE: firmware may report a DescriptorSize larger than sizeof(EfiMemoryDescriptor)
 // (40). Always walk the map as: (EfiMemoryDescriptor*)((byte*)map + i * descriptorSize).
-unsafe struct EfiMemoryDescriptor
+public unsafe struct EfiMemoryDescriptor
 {
     public uint Type;            // offset 0 (+4 padding)
     public ulong PhysicalStart;  // 8
@@ -130,13 +132,13 @@ unsafe struct EfiMemoryDescriptor
 
 // ---------------------------------------------------------------- text input
 
-unsafe struct EfiInputKey
+public unsafe struct EfiInputKey
 {
     public ushort ScanCode;
     public char UnicodeChar;
 }
 
-unsafe struct EfiSimpleTextInput
+public unsafe struct EfiSimpleTextInput
 {
     // EFI_STATUS Reset(this, BOOLEAN ExtendedVerification)
     public delegate* unmanaged<EfiSimpleTextInput*, byte, ulong> Reset;
@@ -148,7 +150,7 @@ unsafe struct EfiSimpleTextInput
 
 // ---------------------------------------------------------------- text output
 
-unsafe struct EfiSimpleTextOutputMode
+public unsafe struct EfiSimpleTextOutputMode
 {
     public int MaxMode;
     public int Mode;
@@ -158,7 +160,7 @@ unsafe struct EfiSimpleTextOutputMode
     public byte CursorVisible;
 }
 
-unsafe struct EfiSimpleTextOutput
+public unsafe struct EfiSimpleTextOutput
 {
     public delegate* unmanaged<EfiSimpleTextOutput*, byte, ulong> Reset;
     public delegate* unmanaged<EfiSimpleTextOutput*, char*, ulong> OutputString;
@@ -181,7 +183,7 @@ static class EfiLocateSearchType
     public const uint ByProtocol = 2;
 }
 
-unsafe struct EfiLoadedImage
+public unsafe struct EfiLoadedImage
 {
     public uint Revision;          // 0 (+4 padding)
     public void* ParentHandle;     // 8
@@ -197,7 +199,7 @@ unsafe struct EfiLoadedImage
 
 // ---------------------------------------------------------------- boot services
 
-unsafe struct EfiBootServices
+public unsafe struct EfiBootServices
 {
     public EfiTableHeader Hdr;
 
@@ -294,7 +296,7 @@ static class EfiResetType
     public const uint Shutdown = 2;
 }
 
-unsafe struct EfiRuntimeServices
+public unsafe struct EfiRuntimeServices
 {
     public EfiTableHeader Hdr;
 
@@ -322,7 +324,7 @@ unsafe struct EfiRuntimeServices
 
 // ---------------------------------------------------------------- graphics output (GOP)
 
-unsafe struct EfiPixelBitmask
+public unsafe struct EfiPixelBitmask
 {
     public uint RedMask;
     public uint GreenMask;
@@ -330,7 +332,7 @@ unsafe struct EfiPixelBitmask
     public uint ReservedMask;
 }
 
-unsafe struct EfiGopModeInfo
+public unsafe struct EfiGopModeInfo
 {
     public uint Version;
     public uint HorizontalResolution;
@@ -340,7 +342,7 @@ unsafe struct EfiGopModeInfo
     public uint PixelsPerScanLine;           // stride in PIXELS (not bytes)
 }
 
-unsafe struct EfiGopMode
+public unsafe struct EfiGopMode
 {
     public uint MaxMode;
     public uint Mode;
@@ -350,7 +352,7 @@ unsafe struct EfiGopMode
     public ulong FrameBufferSize;   // bytes
 }
 
-unsafe struct EfiGraphicsOutput
+public unsafe struct EfiGraphicsOutput
 {
     // QueryMode(this, uint modeNumber, UINTN* sizeOfInfo, EfiGopModeInfo** info)
     public delegate* unmanaged<EfiGraphicsOutput*, uint, ulong*, EfiGopModeInfo**, ulong> QueryMode;
@@ -362,13 +364,13 @@ unsafe struct EfiGraphicsOutput
 
 // ---------------------------------------------------------------- configuration table / system table
 
-unsafe struct EfiConfigurationTable
+public unsafe struct EfiConfigurationTable
 {
     public EfiGuid VendorGuid;
     public void* VendorTable;
 }
 
-unsafe struct EfiSystemTable
+public unsafe struct EfiSystemTable
 {
     public EfiTableHeader Hdr;                 // 0
     public char* FirmwareVendor;               // 24

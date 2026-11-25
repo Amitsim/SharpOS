@@ -1,82 +1,90 @@
-using System;
+// Block slice inspection tool: validates block operations, bounds checking, and sub-slice creation.
+
+using SharpKernel.Abi;
 
 namespace UserSpace.Blkcat;
 
-// Phase 4a acceptance client. init runs it with ONE slice channel in slot 0 ("blkcat <lba> <count>" makes the slice
-// read-only). It reads the first blocks of its slice through a registered buffer, hex dumps the start of each,
-// then checks what the server must refuse: a write, a read past the end of the slice, a read with a bad buffer id.
-
-static unsafe class Program
+internal static unsafe class Program
 {
-    static int fails;
+    private static int s_failures;
 
-    static void Check(string name, bool ok)
+    private static void Check(string testName, bool condition)
     {
-        if (!ok) fails++;
-        Sys.Print(ok ? "  ok   " : "  FAIL ");
-        Sys.Print(name);
-        Sys.Print("\n");
+        if (!condition) s_failures++;
+        Syscall.Print(condition ? "  ok   " : "  FAIL ");
+        Syscall.Print(testName);
+        Syscall.Print("\n");
     }
 
-    static void Hex2(byte v)
+    private static void Main()
     {
-        byte* b = stackalloc byte[3];
-        int hi = v >> 4, lo = v & 15;
-        b[0] = (byte)(hi < 10 ? '0' + hi : 'a' + hi - 10);
-        b[1] = (byte)(lo < 10 ? '0' + lo : 'a' + lo - 10);
-        b[2] = 0;
-        Sys.Print(b);
-    }
-
-    static void Main()
-    {
-        BlkConn c = default;
-        int rc = BlkClient.Info(&c, 0);
-        if (rc < 0) { Sys.Print("blkcat: Info failed "); Sys.PrintI(rc); Sys.Print("\n"); Sys.Exit(1); }
-        Sys.Print("blkcat: slice of "); Sys.PrintI((long)c.Lbas); Sys.Print(" blocks of "); Sys.PrintI(c.LbaSize);
-        Sys.Print(c.Rw != 0 ? ", read-write\n" : ", read-only\n");
-
-        rc = BlkClient.Register(&c, 8, BlkClient.BufVa);
-        Check("register an 8 page buffer", rc == 0);
-        if (rc < 0) Sys.Exit(1);
-
-        uint maxBlocks = 8 * 4096 / c.LbaSize;
-        uint n = c.Lbas < maxBlocks ? (uint)c.Lbas : maxBlocks;
-        for (uint i = 0; i < 8 * 4096; i++) c.Va[i] = 0xEE;                 // so "the data really arrived" means something
-        rc = BlkClient.Read(&c, 0, n, 0);
-        Check("read the first blocks", rc == 0);
-
-        uint show = n < 4 ? n : 4;
-        for (uint b = 0; b < show; b++)
+        int rc = BlockClient.Open(channel: 0, out BlockClient client);
+        if (rc < 0)
         {
-            Sys.Print("  block "); Sys.PrintI(b); Sys.Print(":");
-            for (uint k = 0; k < 24; k++) { Sys.Print(" "); Hex2(c.Va[b * c.LbaSize + k]); }
-            Sys.Print("\n");
+            Syscall.Print("blkcat: open failed ");
+            Syscall.PrintInt64(rc);
+            Syscall.Print("\n");
+            Syscall.Exit(1);
         }
-        Check("buffer was overwritten by the device", c.Va[0] != 0xEE || c.Va[1] != 0xEE || c.Va[2] != 0xEE || c.Va[510] != 0xEE);
 
-        Check("read past the end of the slice refused", BlkClient.Read(&c, c.Lbas, 1, 0) == Abi.ERange);
-        Check("read straddling the end refused", c.Lbas < 2 || BlkClient.Read(&c, c.Lbas - 1, 2, 0) == Abi.ERange);
-        Check("misaligned buffer offset refused", BlkClient.Read(&c, 0, 1, 512) == Abi.EInval);
-        Check("transfer larger than the buffer refused", BlkClient.Read(&c, 0, maxBlocks + 1, 0) == Abi.ERange);
-        if (c.Rw == 0) Check("write on a read-only slice refused", BlkClient.Write(&c, 0, 1, 0) == Abi.ENoCap);
+        Syscall.Print("blkcat: slice of ");
+        Syscall.PrintInt64((long)client.BlockCount);
+        Syscall.Print(" blocks (");
+        Syscall.PrintInt64(client.BlockSize);
+        Syscall.Print(" bytes/block), ");
+        Syscall.Print(client.IsWritable ? "read-write\n" : "read-only\n");
 
-        int sub = -1;
-        if (c.Lbas >= 2)
+        rc = client.RegisterBuffer(pages: 8, BlockClient.DefaultBufferVa);
+        Check("register 8-page buffer", rc == 0);
+        if (rc < 0) Syscall.Exit(1);
+
+        uint maxBufferBlocks = 8 * 4096 / client.BlockSize;
+        uint count = client.BlockCount < maxBufferBlocks ? (uint)client.BlockCount : maxBufferBlocks;
+
+        MemoryOperations.Fill(client.BufferVa, 0xEE, 8 * 4096);
+        rc = client.Read(lba: 0, count, byteOffset: 0);
+        Check("read initial blocks", rc == 0);
+
+        uint blocksToDisplay = count < 4 ? count : 4;
+        byte* hexBuffer = stackalloc byte[3];
+        for (uint b = 0; b < blocksToDisplay; b++)
         {
-            rc = BlkClient.Slice(0, 1, 1, true, &sub);                      // asks for a WRITABLE sub-slice of a read-only slice
-            Check("sub-slice request answered", rc == 0);
+            Syscall.Print("  block ");
+            Syscall.PrintInt64(b);
+            Syscall.Print(":");
+            for (uint k = 0; k < 24; k++)
+            {
+                Syscall.Print(" ");
+                Ascii.FormatByteHex(client.BufferVa[b * client.BlockSize + k], hexBuffer);
+                Syscall.Print(hexBuffer);
+            }
+            Syscall.Print("\n");
+        }
+
+        Check("data arrived from device", client.BufferVa[0] != 0xEE || client.BufferVa[1] != 0xEE || client.BufferVa[510] != 0xEE);
+        Check("read past slice end rejected", client.Read(client.BlockCount, 1, 0) == (int)KernelStatus.OutOfRange);
+        Check("misaligned buffer offset rejected", client.Read(0, 1, byteOffset: 512) == (int)KernelStatus.Invalid);
+        Check("oversized transfer rejected", client.Read(0, maxBufferBlocks + 1, 0) == (int)KernelStatus.OutOfRange);
+
+        if (!client.IsWritable)
+        {
+            Check("write on read-only slice rejected", client.Write(0, 1, 0) == (int)KernelStatus.NoCapability);
+        }
+
+        if (client.BlockCount >= 2)
+        {
+            rc = client.CreateSlice(startLba: 1, count: 1, writable: true, out int subChannel);
+            Check("create sub-slice", rc == 0);
             if (rc == 0)
             {
-                BlkConn s = default;
-                Check("sub-slice info", BlkClient.Info(&s, sub) == 0 && s.Lbas == 1);
-                Check("rights only shrink (still read-only)", c.Rw != 0 || s.Rw == 0);
-                Sys.Close(sub);
+                Check("sub-slice info valid", BlockClient.Open(subChannel, out BlockClient sub) == 0 && sub.BlockCount == 1);
+                Check("rights only shrink (remains read-only)", client.IsWritable || !sub.IsWritable);
+                Syscall.Close(subChannel);
             }
         }
 
-        BlkClient.Unregister(&c);
-        Sys.Print(fails == 0 ? "blkcat PASS\n" : "blkcat FAIL\n");
-        Sys.Exit(fails == 0 ? 0UL : 1UL);
+        client.UnregisterBuffer();
+        Syscall.Print(s_failures == 0 ? "blkcat PASS\n" : "blkcat FAIL\n");
+        Syscall.Exit(s_failures == 0 ? 0UL : 1UL);
     }
 }

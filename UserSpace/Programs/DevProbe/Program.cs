@@ -1,66 +1,91 @@
-﻿using System;
+// Phase 1 acceptance test: claims a PCI endpoint in slot 0, maps its primary BAR, and reads registers.
+
+using SharpKernel.Abi;
 
 namespace UserSpace.DevProbe;
 
-// Phase 1 acceptance program. init claims a PCI device ("devprobe <index>") and spawns this with the Dev
-// handle MOVED into slot 0. We ask for memory decode, map the first usable BAR uncached, read registers.
-// For an NVMe controller reg 0x08 is VS, so compare it with the kernel's own 'nvme' shell command.
-
-static unsafe class Program
+internal static unsafe class Program
 {
-    static void Fail(string what, int rc)
+    private static void Fail(string operation, int statusCode)
     {
-        Sys.Print("devprobe: "); Sys.Print(what); Sys.Print(" failed, rc ");
-        Sys.PrintI(rc); Sys.Print("\n");
-        Sys.Exit(1);
+        Syscall.Print("devprobe: ");
+        Syscall.Print(operation);
+        Syscall.Print(" failed, rc ");
+        Syscall.PrintInt64(statusCode);
+        Syscall.Print("\n");
+        Syscall.Exit(1);
     }
 
-    static void Main()
+    private static void Main()
     {
-        ulong* info = stackalloc ulong[16];
-        int rc = Sys.DevInfo(0, info);
-        if (rc < 0) Fail("DevInfo", rc);
+        DeviceInfoRecord info = default;
+        int rc = Syscall.DeviceInfo(0, &info);
+        if (rc < 0) Fail("DeviceInfo", rc);
 
-        Sys.Print("devprobe: loc "); Sys.PrintHex(info[0]);
-        Sys.Print(" class "); Sys.PrintHex(info[1]);
-        Sys.Print(" id "); Sys.PrintHex(info[2]); Sys.Print("\n");
+        Syscall.Print("devprobe: loc ");
+        Syscall.PrintHex(info.Location);
+        Syscall.Print(" class ");
+        Syscall.PrintHex(info.ClassCode);
+        Syscall.Print(" id ");
+        Syscall.PrintHex(info.PciId);
+        Syscall.Print("\n");
 
-        int bi = -1;
+        int targetBar = -1;
         for (int i = 0; i < 6; i++)
         {
-            if (info[10 + i] == 0) continue;
-            Sys.Print("  bar "); Sys.PrintI(i);
-            Sys.Print(" phys "); Sys.PrintHex(info[4 + i]);
-            Sys.Print(" size "); Sys.PrintHex(info[10 + i]); Sys.Print("\n");
-            if (bi < 0 && info[4 + i] != 0 && info[10 + i] >= 4096) bi = i;
+            if (info.BarSize[i] == 0) continue;
+            Syscall.Print("  bar ");
+            Syscall.PrintInt64(i);
+            Syscall.Print(" phys ");
+            Syscall.PrintHex(info.BarPhysical[i]);
+            Syscall.Print(" size ");
+            Syscall.PrintHex(info.BarSize[i]);
+            Syscall.Print("\n");
+
+            if (targetBar < 0 && info.BarPhysical[i] != 0 && info.BarSize[i] >= 4096)
+            {
+                targetBar = i;
+            }
         }
-        if (bi < 0) Fail("no mappable BAR", -1);
 
-        rc = Sys.DevCtl(0, 1);                              // memory decode on, bus master stays off
-        if (rc < 0) Fail("DevCtl", rc);
+        if (targetBar < 0) Fail("no mappable BAR", -1);
 
-        int bar = Sys.DevBar(0, bi);
-        if (bar < 0) Fail("DevBar", bar);
+        rc = Syscall.DeviceControl(0, DeviceControlFlags.MemoryDecode);
+        if (rc < 0) Fail("DeviceControl", rc);
 
-        rc = Sys.MemMap(bar, Abi.MapLow, true);
-        if (rc < 0) Fail("MemMap", rc);
+        int barHandle = Syscall.DeviceOpenBar(0, targetBar);
+        if (barHandle < 0) Fail("DeviceOpenBar", barHandle);
 
-        byte* regs = (byte*)Abi.MapLow;
-        Reg32 r0 = new Reg32(regs, 0);
-        Reg32 r8 = new Reg32(regs, 8);
-        uint lo = r0.Read();
-        uint vs = r8.Read();
+        rc = Syscall.MemoryMap(barHandle, KernelMemoryLayout.MapRangeStart, writable: true);
+        if (rc < 0) Fail("MemoryMap", rc);
 
-        Sys.Print("  reg[0x00] "); Sys.PrintHex(lo); Sys.Print("\n");
-        if (info[1] == 0x010802)
+        byte* registers = (byte*)KernelMemoryLayout.MapRangeStart;
+        var r0 = new MmioRegister32(registers, 0);
+        var r8 = new MmioRegister32(registers, 8);
+        uint cap0 = r0.Read();
+        uint version = r8.Read();
+
+        Syscall.Print("  reg[0x00] ");
+        Syscall.PrintHex(cap0);
+        Syscall.Print("\n");
+
+        if (info.ClassCode == 0x010802) // NVMe
         {
-            Sys.Print("  NVMe VS "); Sys.PrintI(vs >> 16); Sys.Print("."); Sys.PrintI((vs >> 8) & 0xFF);
-            Sys.Print("  CAP.MQES "); Sys.PrintI((lo & 0xFFFF) + 1); Sys.Print("\n");
+            Syscall.Print("  NVMe VS ");
+            Syscall.PrintInt64(version >> 16);
+            Syscall.Print(".");
+            Syscall.PrintInt64((version >> 8) & 0xFF);
+            Syscall.Print("  CAP.MQES ");
+            Syscall.PrintInt64((cap0 & 0xFFFF) + 1);
+            Syscall.Print("\n");
         }
 
-        if (lo == 0xFFFFFFFF || lo == 0) Fail("registers read as all ones / zero", -1);
+        if (cap0 == 0xFFFFFFFFu || cap0 == 0)
+        {
+            Fail("registers read as all ones / zero", -1);
+        }
 
-        Sys.Print("devprobe PASS\n");
-        Sys.Exit(0);
+        Syscall.Print("devprobe PASS\n");
+        Syscall.Exit(0);
     }
 }

@@ -1,269 +1,396 @@
-// Stress.cs - SMP stress and fault-injection commands for the kernel shell.
-//
-//   stress [secs]   the gate: a burner and a doorbell-storm process per CPU, plus continuous process churn
-//                   (create / run a few ms / kill, with an occasional faulting process). Every second it
-//                   checks that each CPU's timer is ticking, the ring worker is making progress, the heap
-//                   walks clean and dead processes are reaped. At the end it kills everything and compares
-//                   heap bytes and free frames against a baseline taken after a warm-up.
-//   burn [n]        n processes that spin forever (default: one per CPU)
-//   storm [n]       n processes that ring the doorbell in a loop (default: one per CPU)
-//   killall         kill every process that is not init
-//   faulttest       16 faulting processes while every CPU is busy; counts faults, reports how many hit an AP
-//   panictest       load, then a kernel panic. Expect every CPU to halt. Reboot afterwards.
+using SharpKernel.Console;
+using SharpKernel.Cpu;
+using SharpKernel.Ipc;
+using SharpKernel.Memory;
+using SharpKernel.Processes;
+using SharpKernel.Synchronization;
 
-static unsafe class Stress
+public static unsafe class Stress
 {
-    const ulong Code = 0x0000008000000000UL;
-    const ulong StackVa = Code + 0x10000;
-    const string AsmRing = "0010000000010000";      // RingVa 0x10000001000, little-endian imm64
-    const string AsmStub = "0000000000010000";      // StubVa 0x10000000000
+    private const ulong CodeVa = 0x0000008000000000UL;
+    private const ulong StackVa = CodeVa + 0x10000;
+    private const string AsmRing = "0010000000010000";
+    private const string AsmStub = "0000000000010000";
+    private const int MaxTracked = 64;
 
-    const string ProgBurn = "EBFE";
-    const string ProgFault = "F4 EBFE";
-    const string ProgStorm =
+    private const string ProgBurn = "EBFE";
+    private const string ProgFault = "F4 EBFE";
+    private const string ProgStorm =
         "48BF " + AsmRing + " 49BA " + AsmStub + " " +
         "FF4704 8B470C 894708 B801010000 41FFD2 EBED";
 
-    public static int Arg(char* c, int n, string w)
+    private static readonly ulong* s_trackedIds = null; // lazily allocated on KernelHeap
+    private static ulong* s_tracked;
+
+    private static void TrackId(ulong id)
     {
-        int len = w.Length;
-        if (n < len) return -1;
-        for (int i = 0; i < len; i++) if (c[i] != w[i]) return -1;
-        if (n == len) return n;
-        if (c[len] != ' ') return -1;
-        int p = len;
-        while (p < n && c[p] == ' ') p++;
-        return p;
+        if (id == 0) return;
+        if (s_tracked == null)
+        {
+            s_tracked = KernelHeap.AllocateZeroed<ulong>(MaxTracked);
+            if (s_tracked == null) return;
+        }
+
+        for (int i = 0; i < MaxTracked; i++)
+        {
+            if (s_tracked[i] == 0)
+            {
+                s_tracked[i] = id;
+                return;
+            }
+        }
     }
 
-    public static bool Num(char* c, int n, int* p, ulong* v)
+    public static int MatchArg(char* cmd, int n, string word)
     {
-        int i = *p;
-        while (i < n && c[i] == ' ') i++;
-        ulong r = 0;
+        int len = word.Length;
+        if (n < len) return -1;
+        for (int i = 0; i < len; i++)
+        {
+            if (cmd[i] != word[i]) return -1;
+        }
+        if (n == len) return n;
+        if (cmd[len] != ' ') return -1;
+
+        int pos = len;
+        while (pos < n && cmd[pos] == ' ') pos++;
+        return pos;
+    }
+
+    public static bool ParseUInt64(char* cmd, int n, ref int pos, out ulong value)
+    {
+        int i = pos;
+        while (i < n && cmd[i] == ' ') i++;
+        ulong result = 0;
         int digits = 0;
-        while (i < n && c[i] >= '0' && c[i] <= '9') { r = r * 10 + (ulong)(c[i] - '0'); i++; digits++; }
+
+        while (i < n && cmd[i] >= '0' && cmd[i] <= '9')
+        {
+            result = result * 10 + (ulong)(cmd[i] - '0');
+            i++;
+            digits++;
+        }
+
+        value = result;
         if (digits == 0) return false;
-        *p = i; *v = r;
+        pos = i;
         return true;
     }
 
-    public static ulong Spawn(string prog)
+    private static uint ParseArgOrDefault(char* cmd, int n, uint defaultValue)
     {
-        Proc* p = Procs.Create();
+        int pos = 0;
+        return ParseUInt64(cmd, n, ref pos, out ulong value) ? (uint)value : defaultValue;
+    }
+
+    public static ulong Spawn(string progHex)
+    {
+        Process* p = Process.Create();
         if (p == null) return 0;
         ulong id = p->Id;
-        ulong code = Procs.MapNew(p, Code, false);
-        ulong stack = Procs.MapNew(p, StackVa, true);
-        if (code == 0 || stack == 0) { Procs.Destroy(p); return 0; }
-        Cpu.Put((byte*)code, prog);
-        Thread* t = Sched.CreateUserIn(p, Code, StackVa + 4096 - 8, 0);
-        if (t == null) { Procs.Destroy(p); return 0; }
+
+        PhysicalAddress code = p->MapNewPage(new VirtualAddress(CodeVa), writable: false, executable: true);
+        PhysicalAddress stack = p->MapNewPage(new VirtualAddress(StackVa), writable: true, executable: false);
+        if (code.IsZero || stack.IsZero)
+        {
+            p->Destroy();
+            return 0;
+        }
+
+        Processor.PutBytes(code.ToPointer<byte>(), progHex);
+        Thread* t = Scheduler.CreateUserIn(p, CodeVa, StackVa + 4096 - 8, 0, 0);
+        if (t == null)
+        {
+            p->Destroy();
+            return 0;
+        }
+
+        TrackId(id);
         return id;
     }
 
-    static uint ArgNum(char* c, int n, uint def)
+    public static int KillProcess(ulong processId)
     {
-        int p = 0;
-        ulong v = 0;
-        return Num(c, n, &p, &v) ? (uint)v : def;
-    }
-
-    static bool Drain(uint ms)
-    {
-        for (uint w = 0; w < ms / 10; w++)
+        using (Locks.Registry.Enter())
         {
-            Sched.Reap();
-            if (Procs.Count == 0) return true;
-            Sched.Sleep(10);
-        }
-        Sched.Reap();
-        return Procs.Count == 0;
-    }
-
-    static uint Faults(bool apOnly)
-    {
-        uint s = 0;
-        for (uint i = apOnly ? 1u : 0u; i < Cpu.Count; i++) s += Cpu.Table[i]->UserFaults;
-        return s;
-    }
-
-    static void Batch(ulong* ids, uint iter)
-    {
-        for (uint i = 0; i < 4; i++)
-        {
-            if (iter % 256 == 255 && i == 0) ids[i] = Spawn(ProgFault);
-            else ids[i] = Spawn(ProgBurn);
-        }
-        Sched.Sleep(1 + (iter * 7) % 25);
-        for (uint i = 0; i < 4; i++)
-            if (ids[i] != 0) Rings.KillId(ids[i]);
-    }
-
-    static uint Health(ulong* lastT, ulong* lastOps, uint ncpu)
-    {
-        uint bad = 0;
-        for (uint i = 0; i < ncpu; i++)
-        {
-            ulong t = Cpu.Table[i]->Ticks;
-            if (t - lastT[i] < 50)
+            Process* p = RingDispatcher.FindProcess(processId);
+            if (p != null && !p->IsTrusted && p->MainThread != null && p->MainThread->State != ThreadState.Dead)
             {
-                Efi.Print("  FAIL cpu "); Efi.PrintDec(i); Efi.Print(": timer stalled, ");
-                Efi.PrintDec((uint)(t - lastT[i])); Efi.Print(" ticks in 1 s (want ~100)\n");
-                bad++;
+                Scheduler.Kill(&p->DoneQueue, p->MainThread);
+                return 1;
             }
-            lastT[i] = t;
+            return 0;
         }
-        ulong ops = Rings.Ops;
-        if (ops == *lastOps) { Efi.Print("  FAIL ring worker made no progress\n"); bad++; }
-        *lastOps = ops;
-        if (!Heap.Check()) { Efi.Print("  FAIL heap walk corrupt\n"); bad++; }
-        return bad;
+    }
+
+    public static uint KillAllTracked()
+    {
+        if (s_tracked == null) return 0;
+
+        uint killed = 0;
+        for (int i = 0; i < MaxTracked; i++)
+        {
+            if (s_tracked[i] == 0) continue;
+            killed += (uint)KillProcess(s_tracked[i]);
+            s_tracked[i] = 0;
+        }
+        return killed;
+    }
+
+    private static bool DrainProcesses(uint timeoutMs)
+    {
+        for (uint w = 0; w < timeoutMs / 10; w++)
+        {
+            Scheduler.Reap();
+            if (Process.LiveCount == 0) return true;
+            Scheduler.Sleep(10);
+        }
+        Scheduler.Reap();
+        return Process.LiveCount == 0;
+    }
+
+    private static uint GetUserFaultCount(bool apOnly)
+    {
+        uint sum = 0;
+        for (uint i = apOnly ? 1u : 0u; i < Processor.Count; i++)
+        {
+            sum += Processor.Table[i]->UserFaults;
+        }
+        return sum;
+    }
+
+    private static void RunChurnBatch(ulong* ids, uint iteration)
+    {
+        for (uint i = 0; i < 4; i++)
+        {
+            ids[i] = Spawn((iteration % 256 == 255 && i == 0) ? ProgFault : ProgBurn);
+        }
+
+        Scheduler.Sleep(1 + (iteration * 7) % 25);
+
+        for (uint i = 0; i < 4; i++)
+        {
+            if (ids[i] != 0) KillProcess(ids[i]);
+        }
+    }
+
+    private static uint CheckHealth(ulong* lastTicks, ref ulong lastOps, uint cpuCount)
+    {
+        uint failures = 0;
+        for (uint i = 0; i < cpuCount; i++)
+        {
+            ulong ticks = Processor.Table[i]->Ticks;
+            if (ticks - lastTicks[i] < 50)
+            {
+                KernelConsole.Write("  FAIL cpu "); KernelConsole.WriteDecimal(i);
+                KernelConsole.Write(": timer stalled, "); KernelConsole.WriteDecimal((uint)(ticks - lastTicks[i]));
+                KernelConsole.Write(" ticks in 1 s (want ~100)\n");
+                failures++;
+            }
+            lastTicks[i] = ticks;
+        }
+
+        ulong ops = RingDispatcher.TotalOperations;
+        if (ops == lastOps)
+        {
+            KernelConsole.Write("  FAIL ring worker made no progress\n");
+            failures++;
+        }
+        lastOps = ops;
+
+        if (!KernelHeap.VerifyIntegrity())
+        {
+            KernelConsole.Write("  FAIL heap walk corrupt\n");
+            failures++;
+        }
+
+        return failures;
     }
 
     public static bool Handle(char* cmd, int n)
     {
-        int a = Arg(cmd, n, "stress");
-        if (a >= 0) { StressRun(ArgNum(cmd + a, n - a, 60)); return true; }
+        int a = MatchArg(cmd, n, "stress");
+        if (a >= 0) { RunStress(ParseArgOrDefault(cmd + a, n - a, 60)); return true; }
 
-        a = Arg(cmd, n, "burn");
-        if (a >= 0) { Load(ArgNum(cmd + a, n - a, Cpu.Count), 0); return true; }
+        a = MatchArg(cmd, n, "burn");
+        if (a >= 0) { StartLoad(ParseArgOrDefault(cmd + a, n - a, Processor.Count), 0); return true; }
 
-        a = Arg(cmd, n, "storm");
-        if (a >= 0) { Load(0, ArgNum(cmd + a, n - a, Cpu.Count)); return true; }
+        a = MatchArg(cmd, n, "storm");
+        if (a >= 0) { StartLoad(0, ParseArgOrDefault(cmd + a, n - a, Processor.Count)); return true; }
 
-        a = Arg(cmd, n, "killall");
+        a = MatchArg(cmd, n, "killall");
         if (a >= 0)
         {
-            uint k = Rings.KillAll();
-            Efi.Print("  killed "); Efi.PrintDec(k); Efi.Print(" process(es)\n");
+            uint killed = KillAllTracked();
+            KernelConsole.Write("  killed "); KernelConsole.WriteDecimal(killed); KernelConsole.Write(" process(es)\n");
             return true;
         }
 
-        a = Arg(cmd, n, "faulttest");
-        if (a >= 0) { FaultTest(); return true; }
+        a = MatchArg(cmd, n, "faulttest");
+        if (a >= 0) { RunFaultTest(); return true; }
 
-        a = Arg(cmd, n, "panictest");
-        if (a >= 0) { PanicTest(); return true; }
+        a = MatchArg(cmd, n, "panictest");
+        if (a >= 0) { RunPanicTest(); return true; }
 
         return false;
     }
 
-    static void Load(uint burn, uint storm)
+    private static void StartLoad(uint burners, uint storms)
     {
         uint b = 0, s = 0;
-        for (uint i = 0; i < burn; i++) if (Spawn(ProgBurn) != 0) b++;
-        for (uint i = 0; i < storm; i++) if (Spawn(ProgStorm) != 0) s++;
-        Efi.Print("  started "); Efi.PrintDec(b); Efi.Print(" burner(s), ");
-        Efi.PrintDec(s); Efi.Print(" storm(s). 'killall' stops them.\n");
+        for (uint i = 0; i < burners; i++) if (Spawn(ProgBurn) != 0) b++;
+        for (uint i = 0; i < storms; i++) if (Spawn(ProgStorm) != 0) s++;
+
+        KernelConsole.Write("  started "); KernelConsole.WriteDecimal(b);
+        KernelConsole.Write(" burner(s), "); KernelConsole.WriteDecimal(s);
+        KernelConsole.Write(" storm(s). 'killall' stops them.\n");
     }
 
-    static void StressRun(uint secs)
+    private static void RunStress(uint seconds)
     {
-        if (secs == 0 || secs > 3600) secs = 60;
-        uint ncpu = Cpu.Count;
-        if (!Drain(2000)) { Efi.Print("  processes are still running: 'killall' first\n"); return; }
+        if (seconds == 0 || seconds > 3600) seconds = 60;
+        uint cpuCount = Processor.Count;
 
-        Efi.Print("  stress: "); Efi.PrintDec(secs); Efi.Print(" s on "); Efi.PrintDec(ncpu); Efi.Print(" cpu(s)\n");
+        if (!DrainProcesses(2000))
+        {
+            KernelConsole.Write("  processes are still running: 'killall' first\n");
+            return;
+        }
+
+        KernelConsole.Write("  stress: "); KernelConsole.WriteDecimal(seconds);
+        KernelConsole.Write(" s on "); KernelConsole.WriteDecimal(cpuCount); KernelConsole.Write(" cpu(s)\n");
 
         ulong* ids = stackalloc ulong[8];
-        ulong* lastT = stackalloc ulong[16];
+        ulong* lastTicks = stackalloc ulong[16];
 
-        for (uint i = 0; i < 20; i++) Batch(ids, i);
-        if (!Drain(5000)) { Efi.Print("  FAIL warm-up did not drain\n"); return; }
-        ulong baseUsed = Heap.Used;
-        ulong basePmm = Pmm.FreeFrames + Paging.Tables;
+        for (uint i = 0; i < 20; i++) RunChurnBatch(ids, i);
+        if (!DrainProcesses(5000))
+        {
+            KernelConsole.Write("  FAIL warm-up did not drain\n");
+            return;
+        }
+
+        ulong baseUsed = KernelHeap.UsedBytes;
+        ulong basePmm = PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount;
 
         uint started = 0;
-        for (uint i = 0; i < ncpu; i++)
+        for (uint i = 0; i < cpuCount; i++)
         {
             if (Spawn(ProgBurn) != 0) started++;
             if (Spawn(ProgStorm) != 0) started++;
         }
-        Efi.Print("  load: "); Efi.PrintDec(started); Efi.Print(" long-running processes + churn\n");
+        KernelConsole.Write("  load: "); KernelConsole.WriteDecimal(started);
+        KernelConsole.Write(" long-running processes + churn\n");
 
-        for (uint i = 0; i < ncpu; i++) lastT[i] = Cpu.Table[i]->Ticks;
-        ulong lastOps = Rings.Ops;
-        ulong db0 = Rings.Doorbells, ops0 = Rings.Ops;
+        for (uint i = 0; i < cpuCount; i++) lastTicks[i] = Processor.Table[i]->Ticks;
+        ulong lastOps = RingDispatcher.TotalOperations;
+        ulong db0 = RingDispatcher.TotalDoorbells;
+        ulong ops0 = RingDispatcher.TotalOperations;
 
-        uint bad = 0, iter = 0, sec = 0;
-        ulong t0 = Cpu.Ticks;
-        ulong end = t0 + (ulong)secs * 100;
+        uint failures = 0, iter = 0, sec = 0;
+        ulong t0 = Processor.Ticks;
+        ulong end = t0 + (ulong)seconds * 100;
         ulong next = t0 + 100;
-        while (Cpu.Ticks < end)
+
+        while (Processor.Ticks < end)
         {
-            Batch(ids, iter++);
-            if (Cpu.Ticks < next) continue;
+            RunChurnBatch(ids, iter++);
+            if (Processor.Ticks < next) continue;
             next += 100;
             sec++;
 
-            bad += Health(lastT, &lastOps, ncpu);
-            if (Procs.Count > 2UL * ncpu + 24)
+            failures += CheckHealth(lastTicks, ref lastOps, cpuCount);
+            if (Process.LiveCount > 2UL * cpuCount + 24)
             {
-                Efi.Print("  FAIL "); Efi.PrintDec((uint)Procs.Count); Efi.Print(" processes alive: dead ones are not being reaped\n");
-                bad++;
+                KernelConsole.Write("  FAIL "); KernelConsole.WriteDecimal((uint)Process.LiveCount);
+                KernelConsole.Write(" processes alive: dead ones are not being reaped\n");
+                failures++;
             }
+
             if (sec % 10 == 0)
             {
-                Efi.Print("  t="); Efi.PrintDec(sec); Efi.Print("s churn "); Efi.PrintDec(iter * 4);
-                Efi.Print(" ops "); Efi.PrintDec((uint)(Rings.Ops - ops0));
-                Efi.Print(" procs "); Efi.PrintDec((uint)Procs.Count);
-                Efi.Print(" bad "); Efi.PrintDec(bad); Efi.Print("\n");
+                KernelConsole.Write("  t="); KernelConsole.WriteDecimal(sec);
+                KernelConsole.Write("s churn "); KernelConsole.WriteDecimal(iter * 4);
+                KernelConsole.Write(" ops "); KernelConsole.WriteDecimal((uint)(RingDispatcher.TotalOperations - ops0));
+                KernelConsole.Write(" procs "); KernelConsole.WriteDecimal((uint)Process.LiveCount);
+                KernelConsole.Write(" bad "); KernelConsole.WriteDecimal(failures); KernelConsole.Write("\n");
             }
         }
 
-        Rings.KillAll();
-        bool drained = Drain(10000);
-        bool okHeap = Heap.Check() && Heap.Used == baseUsed;
-        bool okPmm = Pmm.FreeFrames + Paging.Tables == basePmm;
+        KillAllTracked();
+        bool drained = DrainProcesses(10000);
+        bool okHeap = KernelHeap.VerifyIntegrity() && KernelHeap.UsedBytes == baseUsed;
+        bool okPmm = PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount == basePmm;
 
-        Efi.Print("  doorbells "); Efi.PrintDec((uint)(Rings.Doorbells - db0));
-        Efi.Print("  ring ops "); Efi.PrintDec((uint)(Rings.Ops - ops0));
-        Efi.Print("  user faults "); Efi.PrintDec(Faults(false)); Efi.Print("\n");
-        Efi.Print("  all processes gone : "); Efi.Print(drained ? "OK\n" : "FAIL\n");
-        Efi.Print("  heap               : "); Efi.Print(okHeap ? "OK" : "FAIL");
-        Efi.Print(" (used "); Efi.PrintDec((uint)Heap.Used); Efi.Print(", want "); Efi.PrintDec((uint)baseUsed); Efi.Print(")\n");
-        Efi.Print("  frames             : "); Efi.Print(okPmm ? "OK" : "FAIL (leak)");
-        Efi.Print(" (free+tables "); Efi.PrintDec((uint)(Pmm.FreeFrames + Paging.Tables));
-        Efi.Print(", want "); Efi.PrintDec((uint)basePmm); Efi.Print(")\n");
-        Efi.Print(bad == 0 && drained && okHeap && okPmm ? "  stress PASS\n" : "  stress FAIL\n");
+        KernelConsole.Write("  doorbells "); KernelConsole.WriteDecimal((uint)(RingDispatcher.TotalDoorbells - db0));
+        KernelConsole.Write("  ring ops "); KernelConsole.WriteDecimal((uint)(RingDispatcher.TotalOperations - ops0));
+        KernelConsole.Write("  user faults "); KernelConsole.WriteDecimal(GetUserFaultCount(apOnly: false)); KernelConsole.Write("\n");
+        KernelConsole.Write("  all processes gone : "); KernelConsole.Write(drained ? "OK\n" : "FAIL\n");
+        KernelConsole.Write("  heap               : "); KernelConsole.Write(okHeap ? "OK" : "FAIL");
+        KernelConsole.Write(" (used "); KernelConsole.WriteDecimal((uint)KernelHeap.UsedBytes);
+        KernelConsole.Write(", want "); KernelConsole.WriteDecimal((uint)baseUsed); KernelConsole.Write(")\n");
+        KernelConsole.Write("  frames             : "); KernelConsole.Write(okPmm ? "OK" : "FAIL (leak)");
+        KernelConsole.Write(" (free+tables "); KernelConsole.WriteDecimal((uint)(PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount));
+        KernelConsole.Write(", want "); KernelConsole.WriteDecimal((uint)basePmm); KernelConsole.Write(")\n");
+        KernelConsole.Write(failures == 0 && drained && okHeap && okPmm ? "  stress PASS\n" : "  stress FAIL\n");
     }
 
-    static void FaultTest()
+    private static void RunFaultTest()
     {
-        if (!Drain(2000)) { Efi.Print("  processes are still running: 'killall' first\n"); return; }
-        uint ncpu = Cpu.Count;
-        uint f0 = Faults(false), a0 = Faults(true);
+        if (!DrainProcesses(2000))
+        {
+            KernelConsole.Write("  processes are still running: 'killall' first\n");
+            return;
+        }
 
-        for (uint i = 0; i < ncpu; i++) Spawn(ProgBurn);
+        uint cpuCount = Processor.Count;
+        uint f0 = GetUserFaultCount(apOnly: false);
+        uint a0 = GetUserFaultCount(apOnly: true);
+
+        for (uint i = 0; i < cpuCount; i++) Spawn(ProgBurn);
+
         uint started = 0;
-        for (uint i = 0; i < 16; i++) if (Spawn(ProgFault) != 0) started++;
-        Sched.Sleep(1500);
-        Sched.Reap();
+        for (uint i = 0; i < 16; i++)
+        {
+            if (Spawn(ProgFault) != 0) started++;
+        }
 
-        uint faults = Faults(false) - f0, ap = Faults(true) - a0;
+        Scheduler.Sleep(1500);
+        Scheduler.Reap();
+
+        uint faults = GetUserFaultCount(apOnly: false) - f0;
+        uint apFaults = GetUserFaultCount(apOnly: true) - a0;
         bool okFaults = faults == started;
-        bool okAlive = Procs.Count == ncpu;
+        bool okAlive = Process.LiveCount == cpuCount;
 
-        Efi.Print("  faults "); Efi.PrintDec(faults); Efi.Print(" of "); Efi.PrintDec(started);
-        Efi.Print(okFaults ? "  OK\n" : "  FAIL\n");
-        Efi.Print("  faults taken on an AP: "); Efi.PrintDec(ap);
-        Efi.Print(ap != 0 || ncpu < 2 ? "\n" : "  (none: inconclusive, run again)\n");
-        Efi.Print("  burners still alive : "); Efi.PrintDec((uint)Procs.Count); Efi.Print(" of "); Efi.PrintDec(ncpu);
-        Efi.Print(okAlive ? "  OK\n" : "  FAIL\n");
+        KernelConsole.Write("  faults "); KernelConsole.WriteDecimal(faults);
+        KernelConsole.Write(" of "); KernelConsole.WriteDecimal(started);
+        KernelConsole.Write(okFaults ? "  OK\n" : "  FAIL\n");
 
-        Rings.KillAll();
-        bool drained = Drain(5000);
-        Efi.Print("  cleanup             : "); Efi.Print(drained ? "OK\n" : "FAIL\n");
-        Efi.Print(okFaults && okAlive && drained ? "  faulttest PASS\n" : "  faulttest FAIL\n");
+        KernelConsole.Write("  faults taken on an AP: "); KernelConsole.WriteDecimal(apFaults);
+        KernelConsole.Write(apFaults != 0 || cpuCount < 2 ? "\n" : "  (none: inconclusive, run again)\n");
+
+        KernelConsole.Write("  burners still alive : "); KernelConsole.WriteDecimal((uint)Process.LiveCount);
+        KernelConsole.Write(" of "); KernelConsole.WriteDecimal(cpuCount);
+        KernelConsole.Write(okAlive ? "  OK\n" : "  FAIL\n");
+
+        KillAllTracked();
+        bool drained = DrainProcesses(5000);
+        KernelConsole.Write("  cleanup             : "); KernelConsole.Write(drained ? "OK\n" : "FAIL\n");
+        KernelConsole.Write(okFaults && okAlive && drained ? "  faulttest PASS\n" : "  faulttest FAIL\n");
     }
 
-    static void PanicTest()
+    private static void RunPanicTest()
     {
-        Efi.Print("  panictest: load now, kernel panic in 1 s. Every CPU should halt. Reboot afterwards.\n");
-        uint ncpu = Cpu.Count;
-        for (uint i = 0; i < ncpu; i++) { Spawn(ProgBurn); Spawn(ProgStorm); }
-        Sched.Sleep(1000);
-        Sched.Panic("panictest (expected)");
+        KernelConsole.Write("  panictest: load now, kernel panic in 1 s. Every CPU should halt. Reboot afterwards.\n");
+        uint cpuCount = Processor.Count;
+        for (uint i = 0; i < cpuCount; i++)
+        {
+            Spawn(ProgBurn);
+            Spawn(ProgStorm);
+        }
+
+        Scheduler.Sleep(1000);
+        Scheduler.Panic("panictest (expected)");
     }
 }

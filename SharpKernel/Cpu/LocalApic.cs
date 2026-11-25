@@ -1,0 +1,349 @@
+// Local APIC + IOAPIC controller, tickless one-shot / TSC-deadline timer, and IPI delivery.
+
+using SharpKernel.Drivers;
+using SharpKernel.Memory;
+using SharpKernel.Synchronization;
+
+namespace SharpKernel.Cpu;
+
+public static unsafe class LocalApic
+{
+    private const byte KeyboardVector = 33;
+    private const byte TimerVector = 34;
+    private const byte SpuriousVector = 47;
+
+    private static byte* s_lapicBase;
+
+    public static bool IsActive { get; private set; }
+    public static ulong BaseAddress { get; private set; }
+    public static uint BootstrapApicId { get; private set; }
+    public static ulong TimerCountsPerMs { get; private set; }
+    public static ulong TscFrequencyKilohertz { get; private set; }
+    public static bool KeyboardIrqActive { get; private set; }
+    public static bool IsTickless { get; private set; }
+    public static bool UsesTscDeadline { get; private set; }
+
+    private static uint ReadLapic(uint register) => Mmio.Read32(s_lapicBase, register);
+    private static void WriteLapic(uint register, uint value) => Mmio.Write32(s_lapicBase, register, value);
+    public static void EndOfInterrupt() => Mmio.Write32(s_lapicBase, 0xB0, 0);
+
+    private static uint ReadIoApic(byte* ioapic, uint reg)
+    {
+        *(uint*)ioapic = reg;
+        Mmio.CompilerBarrier();
+        return *(uint*)(ioapic + 0x10);
+    }
+
+    private static void WriteIoApic(byte* ioapic, uint reg, uint value)
+    {
+        *(uint*)ioapic = reg;
+        Mmio.CompilerBarrier();
+        *(uint*)(ioapic + 0x10) = value;
+    }
+
+    public static bool Initialize()
+    {
+        if (!Acpi.Ready || Acpi.Madt == null || Acpi.IoApicCount == 0)
+        {
+            return false;
+        }
+
+        ulong apicBaseMsr = Processor.Rdmsr(0x1B);
+        if ((apicBaseMsr & 0x400) != 0)
+        {
+            Processor.Wrmsr(0x1B, apicBaseMsr & ~0xC00UL);
+            apicBaseMsr &= ~0x400UL;
+        }
+        Processor.Wrmsr(0x1B, apicBaseMsr | 0x800UL);
+
+        BaseAddress = apicBaseMsr & 0x000FFFFFFFFFF000UL;
+        s_lapicBase = (byte*)BaseAddress;
+
+        WriteLapic(0x80, 0);
+        WriteLapic(0xF0, 0x100u | SpuriousVector);
+        BootstrapApicId = ReadLapic(0x20) >> 24;
+        Processor.Bsp->ApicId = BootstrapApicId;
+
+        if (!CalibrateTimer())
+        {
+            return false;
+        }
+
+        Processor.Cli();
+
+        for (uint i = 0; i < Acpi.IoApicCount; i++)
+        {
+            byte* io = (byte*)Acpi.IoApicAddr(i);
+            uint maxPin = (ReadIoApic(io, 1) >> 16) & 0xFF;
+            for (uint pin = 0; pin <= maxPin; pin++)
+            {
+                WriteIoApic(io, 0x11 + pin * 2, 0);
+                WriteIoApic(io, 0x10 + pin * 2, 0x10000u | SpuriousVector);
+            }
+        }
+
+        bool kbdRouted = RouteIsaIrq(1, KeyboardVector);
+
+        Processor.Out(0xA1, 0xFF);
+        Processor.Out(0x21, 0xFF); // Disable legacy 8259 PIC
+        WriteLapic(0x350, 0x10000);
+        WriteLapic(0x360, 0x10000);
+
+        WriteLapic(0x3E0, 3);
+        WriteLapic(0x320, 0x20000u | TimerVector);
+        WriteLapic(0x380, (uint)(TimerCountsPerMs * 10));
+
+        IsActive = true;
+        if (kbdRouted)
+        {
+            KeyboardDriver.Poll();
+            KeyboardDriver.SetIrq(true);
+            KeyboardIrqActive = true;
+        }
+
+        Processor.Sti();
+        return true;
+    }
+
+    public static void InitializeAp()
+    {
+        ulong msr = Processor.Rdmsr(0x1B);
+        if ((msr & 0x400) != 0)
+        {
+            Processor.Wrmsr(0x1B, msr & ~0xC00UL);
+        }
+        Processor.Wrmsr(0x1B, (BaseAddress & 0x000FFFFFFFFFF000UL) | 0x800UL);
+
+        WriteLapic(0x80, 0);
+        WriteLapic(0xF0, 0x100u | SpuriousVector);
+        WriteLapic(0x350, 0x10000);
+        WriteLapic(0x360, 0x10000);
+
+        if (IsTickless)
+        {
+            SetTimerMode();
+            return;
+        }
+
+        WriteLapic(0x3E0, 3);
+        WriteLapic(0x320, 0x20000u | TimerVector);
+        WriteLapic(0x380, (uint)(TimerCountsPerMs * 10));
+    }
+
+    public static bool StartTickless()
+    {
+        if (!IsActive || TscFrequencyKilohertz == 0)
+        {
+            return false;
+        }
+
+        uint* cpuid = stackalloc uint[4];
+        Processor.Cpuid(1, cpuid);
+        UsesTscDeadline = (cpuid[2] & (1u << 24)) != 0;
+
+        ulong flags = Processor.SaveFlags();
+        Processor.Cli();
+        SetTimerMode();
+        IsTickless = true;
+        ArmAt(Processor.Rdtsc());
+        Processor.RestoreFlags(flags);
+        return true;
+    }
+
+    public static void ArmAt(ulong tsc)
+    {
+        if (!IsTickless) return;
+
+        if (UsesTscDeadline)
+        {
+            Processor.Wrmsr(0x6E0, tsc);
+            return;
+        }
+
+        ulong now = Processor.Rdtsc();
+        ulong khz = SystemClock.TscFrequencyKilohertz;
+        ulong delta = tsc > now ? tsc - now : 0;
+        if (delta > 100 * khz) delta = 100 * khz;
+
+        ulong counts = delta * TimerCountsPerMs / khz;
+        if (counts < 1) counts = 1;
+        if (counts > 0xFFFFFFFFu) counts = 0xFFFFFFFFu;
+        WriteLapic(0x380, (uint)counts);
+    }
+
+    public static void Disarm()
+    {
+        if (!IsTickless) return;
+        if (UsesTscDeadline) Processor.Wrmsr(0x6E0, 0);
+        else WriteLapic(0x380, 0);
+    }
+
+    public static void SendIpi(uint apicId, byte vector)
+    {
+        if (!IsActive) return;
+        using (Locks.Ipi.Enter())
+        {
+            WaitIcrIdle();
+            WriteLapic(0x310, apicId << 24);
+            WriteLapic(0x300, 0x4000u | vector);
+        }
+    }
+
+    public static void SendSelf(byte vector)
+    {
+        if (!IsActive) return;
+        using (Locks.Ipi.Enter())
+        {
+            WaitIcrIdle();
+            WriteLapic(0x300, 0x40000u | 0x4000u | vector);
+        }
+    }
+
+    public static void SendAllButSelf(byte vector)
+    {
+        if (!IsActive) return;
+        using (Locks.Ipi.Enter())
+        {
+            WaitIcrIdle();
+            WriteLapic(0x300, 0xC0000u | 0x4000u | vector);
+        }
+    }
+
+    public static void SendRaw(uint apicId, uint icrLow)
+    {
+        using (Locks.Ipi.Enter())
+        {
+            WaitIcrIdle();
+            WriteLapic(0x310, apicId << 24);
+            WriteLapic(0x300, icrLow);
+        }
+    }
+
+    public static void SendNmiToAllOthers()
+    {
+        WaitIcrIdle();
+        WriteLapic(0x300, 0xC0000u | 0x4000u | 0x400u);
+    }
+
+    public static void MicrosecondDelay(uint microseconds)
+    {
+        TscDeadline deadline = TscDeadline.AfterMicroseconds(microseconds);
+        while (!deadline.IsExpired)
+        {
+        }
+    }
+
+    private static void SetTimerMode()
+    {
+        WriteLapic(0x320, 0x10000u | TimerVector);
+        WriteLapic(0x380, 0);
+        WriteLapic(0x3E0, 3);
+        WriteLapic(0x320, (UsesTscDeadline ? 0x40000u : 0u) | TimerVector);
+        ReadLapic(0x320);
+        uint barrier = 0;
+        Processor.Xchg(&barrier, 0); // Serializes LVT write before first arm
+    }
+
+    private static void WaitIcrIdle()
+    {
+        TscDeadline timeout = TscDeadline.AfterMilliseconds(200);
+        while ((ReadLapic(0x300) & 0x1000) != 0)
+        {
+            if (timeout.IsExpired) break;
+        }
+    }
+
+    private static byte* FindIoApicForGsi(uint gsi, out uint pin)
+    {
+        for (uint i = 0; i < Acpi.IoApicCount; i++)
+        {
+            byte* io = (byte*)Acpi.IoApicAddr(i);
+            uint gsiBase = Acpi.IoApicGsiBase(i);
+            uint maxPin = (ReadIoApic(io, 1) >> 16) & 0xFF;
+            if (gsi >= gsiBase && gsi <= gsiBase + maxPin)
+            {
+                pin = gsi - gsiBase;
+                return io;
+            }
+        }
+        pin = 0;
+        return null;
+    }
+
+    private static bool RouteIsaIrq(byte irq, byte vector)
+    {
+        uint gsi = Acpi.IrqToGsi(irq, out ushort flags);
+        byte* io = FindIoApicForGsi(gsi, out uint pin);
+        if (io == null) return false;
+
+        uint low = vector;
+        if ((flags & 3) == 3) low |= 1u << 13;
+        if (((flags >> 2) & 3) == 3) low |= 1u << 15;
+
+        WriteIoApic(io, 0x11 + pin * 2, BootstrapApicId << 24);
+        WriteIoApic(io, 0x10 + pin * 2, low);
+        return true;
+    }
+
+    private static bool CalibrateTimer()
+    {
+        WriteLapic(0x3E0, 3);
+        WriteLapic(0x320, 0x10000u | TimerVector);
+        ulong countsPerMs = 0;
+
+        uint pmPort = Acpi.PmTimerPort;
+        if (pmPort != 0 && pmPort < 0x10000)
+        {
+            ushort port = (ushort)pmPort;
+            uint t0 = Processor.In32(port) & 0xFFFFFF;
+            ulong startTsc = Processor.Rdtsc();
+            WriteLapic(0x380, 0xFFFFFFFFu);
+
+            TscDeadline timeout = TscDeadline.AfterMilliseconds(2000);
+            bool completed = true;
+            while ((((Processor.In32(port) & 0xFFFFFF) - t0) & 0xFFFFFF) < 71590) // 20 ms at 3.579545 MHz
+            {
+                if (timeout.IsExpired) { completed = false; break; }
+            }
+
+            ulong endTsc = Processor.Rdtsc();
+            uint current = ReadLapic(0x390);
+            WriteLapic(0x380, 0);
+
+            if (completed)
+            {
+                countsPerMs = (0xFFFFFFFFu - current) / 20;
+                TscFrequencyKilohertz = (endTsc - startTsc) / 20;
+            }
+        }
+
+        if (countsPerMs == 0 && !Processor.TimerDead)
+        {
+            TscDeadline waitTick = TscDeadline.AfterMilliseconds(2000);
+            ulong t0 = Processor.Ticks;
+            while (Processor.Ticks == t0)
+            {
+                if (waitTick.IsExpired) return false;
+            }
+
+            ulong startTick = Processor.Ticks;
+            ulong startTsc = Processor.Rdtsc();
+            WriteLapic(0x380, 0xFFFFFFFFu);
+
+            TscDeadline measureLimit = TscDeadline.AfterMilliseconds(2000);
+            while (Processor.Ticks - startTick < 2)
+            {
+                if (measureLimit.IsExpired) { WriteLapic(0x380, 0); return false; }
+            }
+
+            ulong endTsc = Processor.Rdtsc();
+            uint current = ReadLapic(0x390);
+            WriteLapic(0x380, 0);
+            countsPerMs = (0xFFFFFFFFu - current) / 20;
+            TscFrequencyKilohertz = (endTsc - startTsc) / 20;
+        }
+
+        TimerCountsPerMs = countsPerMs;
+        return countsPerMs > 100;
+    }
+}

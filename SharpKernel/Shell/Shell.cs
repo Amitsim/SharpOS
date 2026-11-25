@@ -1,18 +1,23 @@
-static unsafe partial class Shell
-{
-    const int MaxLine = 128;
+using SharpKernel.Boot;
+using SharpKernel.Console;
+using SharpKernel.Cpu;
+using SharpKernel.Drivers;
+using SharpKernel.Execution;
+using SharpKernel.Memory;
 
-    // ------------------------------------------------------------ entry points
+public static unsafe partial class Shell
+{
+    private const int MaxLineLength = 128;
 
     public static void Run()
     {
-        char* line = stackalloc char[MaxLine];
-        Efi.Print("\nSharpKernel shell. Type 'help'.\n");
+        char* line = stackalloc char[MaxLineLength];
+        KernelConsole.Write("\nSharpKernel shell. Type 'help'.\n");
 
         while (true)
         {
-            Efi.Print("> ");
-            int n = ReadLine(line, MaxLine);
+            KernelConsole.Write("> ");
+            int n = ReadLine(line, MaxLineLength);
             Execute(line, n);
         }
     }
@@ -25,44 +30,44 @@ static unsafe partial class Shell
 
     public static void Execute(string command)
     {
-        int n = command.Length;
-        if (n > MaxLine - 1) n = MaxLine - 1;
-
-        char* line = stackalloc char[MaxLine];
+        int n = command.Length < MaxLineLength - 1 ? command.Length : MaxLineLength - 1;
+        char* line = stackalloc char[MaxLineLength];
         for (int i = 0; i < n; i++)
+        {
             line[i] = command[i];
+        }
         line[n] = '\0';
-
         Execute(line, n);
     }
 
-    // ------------------------------------------------------------ line editing
-
-    static void PutChar(char c)
+    private static void PutChar(char c)
     {
-        char* b = stackalloc char[2];
-        b[0] = c;
-        b[1] = '\0';
-        Efi.PrintRaw(b);
+        char* buffer = stackalloc char[2];
+        buffer[0] = c;
+        buffer[1] = '\0';
+        KernelConsole.WriteRaw(buffer);
     }
 
-    static int ReadLine(char* line, int max)
+    private static int ReadLine(char* line, int max)
     {
         int n = 0;
         while (true)
         {
-            char c = Efi.WaitKey().UnicodeChar;
-
+            char c = KernelConsole.ReadKeyBlocking().UnicodeChar;
             if (c == '\r' || c == '\n')
             {
-                Efi.Print("\n");
+                KernelConsole.Write("\n");
                 line[n] = '\0';
                 return n;
             }
 
-            if (c == (char)8) // backspace
+            if (c == '\b')
             {
-                if (n > 0) { n--; Efi.Print("\b \b"); }
+                if (n > 0)
+                {
+                    n--;
+                    KernelConsole.Write("\b \b");
+                }
                 continue;
             }
 
@@ -74,261 +79,275 @@ static unsafe partial class Shell
         }
     }
 
-    static bool Eq(char* buf, int len, string s)
+    private static bool Equals(char* buffer, int length, string expected)
     {
-        if (len != s.Length) return false;
-        for (int i = 0; i < len; i++)
-            if (buf[i] != s[i]) return false;
+        if (length != expected.Length) return false;
+        for (int i = 0; i < length; i++)
+        {
+            if (buffer[i] != expected[i]) return false;
+        }
         return true;
     }
 
-    // ------------------------------------------------------------ dispatch
-
-    static void Execute(char* line, int n)
+    private static void Execute(char* line, int n)
     {
-        // trim spaces on both ends
         while (n > 0 && line[n - 1] == ' ') n--;
         int start = 0;
         while (start < n && line[start] == ' ') start++;
+
         char* cmd = line + start;
         n -= start;
-
         if (n == 0) return;
 
-        if (Eq(cmd, n, "help"))
+        if (Equals(cmd, n, "help")) PrintHelp();
+        else if (Equals(cmd, n, "clear")) KernelConsole.Clear();
+        else if (Equals(cmd, n, "mem")) PrintMemorySummary();
+        else if (Equals(cmd, n, "memmap")) PrintMemoryMap();
+        else if (Equals(cmd, n, "pmm")) PrintPmmStats();
+        else if (Equals(cmd, n, "pmmtest")) RunPmmTest();
+        else if (Equals(cmd, n, "gop")) PrintGopInfo();
+        else if (Equals(cmd, n, "heap")) PrintHeapStats();
+        else if (Equals(cmd, n, "heaptest")) RunHeapTest();
+        else if (Equals(cmd, n, "acpi")) Acpi.Dump();
+        else if (Equals(cmd, n, "madt")) Acpi.DumpMadt();
+        else if (Equals(cmd, n, "apic")) PrintApicInfo();
+        else if (Equals(cmd, n, "pci")) PciBus.Dump();
+        else if (Equals(cmd, n, "pciusb")) PciBus.DumpUsb();
+        else if (Equals(cmd, n, "xhci")) RunXhciInit();
+        else if (Equals(cmd, n, "xhcirun")) RunXhciStart();
+        else if (Equals(cmd, n, "stack")) PrintStackInfo();
+        else if (Equals(cmd, n, "paging")) PrintPagingInfo();
+        else if (Equals(cmd, n, "pagetest")) RunPagingTest();
+        else if (Equals(cmd, n, "ps")) PrintThreadList();
+        else if (Equals(cmd, n, "ipitest")) RunIpiTest();
+        else if (Equals(cmd, n, "smp")) PrintSmpInfo();
+        else if (Equals(cmd, n, "tlbtest")) RunTlbTest();
+        else if (Equals(cmd, n, "freq")) SystemClock.MeasureEffectiveFrequency();
+        else if (Equals(cmd, n, "ticktest")) RunTickTest();
+        else if (Equals(cmd, n, "pcidtest")) RunPcidTest();
+        else if (Equals(cmd, n, "threadtest")) RunThreadTest();
+        else if (Equals(cmd, n, "reboot"))
         {
-            Efi.Print("  help      this list\n");
-            Efi.Print("  clear     clear the screen\n");
-            Efi.Print("  mem       memory map summary\n");
-            Efi.Print("  memmap    list every memory region\n");
-            Efi.Print("  pmm       page allocator stats\n");
-            Efi.Print("  pmmtest   allocator self-test\n");
-            Efi.Print("  gop       framebuffer info\n");
-            Efi.Print("  scan      raw scancodes (polling mode only)\n");
-            Efi.Print("  reboot    cold reset\n");
-            Efi.Print("  shutdown  power off\n");
-            Efi.Print("  heap      heap stats\n");
-            Efi.Print("  heaptest  heap self-test\n");
-            Efi.Print("  acpi      ACPI table summary\n");
-            Efi.Print("  madt      CPUs, IOAPICs, IRQ overrides\n");
-            Efi.Print("  apic      APIC / timer status\n");
-            Efi.Print("  pci       list PCI devices\n");
-            Efi.Print("  pciusb    USB controllers: BAR, caps, IRQ\n");
-            Efi.Print("  xhci      init + reset the xHCI controller\n");
-            Efi.Print("  xhcirun   start xHCI, No-Op command, scan ports\n");
-            Efi.Print("  stack     kernel stack info\n");
-            Efi.Print("  paging    page table stats\n");
-            Efi.Print("  pagetest  4 KiB map/unmap self-test\n");
-            Efi.Print("  ps        list threads\n");
-            Efi.Print("  ipitest   per-CPU data + self-IPI test\n");
-            Efi.Print("  smp       per-CPU status\n");
-            Efi.Print("  tlbtest   TLB shootdown test\n");
-            Efi.Print("  freq      measure effective CPU clock (APERF/MPERF)\n");
-            Efi.Print("  ticktest  tickless idle, ms sleep, work stealing\n");
-            Efi.Print("  pcidtest  PCID wrap-around + ring-3 PCID shootdown\n");
-            Efi.Print("  stress    SMP stress gate: stress [secs]\n");
-            Efi.Print("  burn      CPU burner processes: burn [n]\n");
-            Efi.Print("  storm     doorbell-storm processes: storm [n]\n");
-            Efi.Print("  killall   kill every process except init\n");
-            Efi.Print("  faulttest 16 faulting processes under load\n");
-            Efi.Print("  panictest kernel panic under load (halts all CPUs)\n");
-            Efi.Print("  threadtest  mutex + sleep self-test\n");
-            Efi.Print("  nvme [n]  init + info for NVMe controller\n");
-            Efi.Print("  nvmeread  hexdump LBA: nvmeread <lba>\n");
-            Efi.Print("  parts     list GPT partitions\n");
-            Efi.Print("  fatls     list FAT32 dir: fatls <part#> [path]\n");
-            Efi.Print("  fatcat    print FAT32 file: fatcat <part#> <path>\n");
-            Efi.Print("  writeon   arm writes: writeon <part#> yes\n");
-            Efi.Print("  writeoff  flush, mark clean, disarm writes\n");
-            Efi.Print("  sync      flush disk write cache\n");
-            Efi.Print("  fatwrite  write file: fatwrite <path> <text>\n");
-            Efi.Print("  fatmkdir  create dir: fatmkdir <path>\n");
-            Efi.Print("  fatrm     remove file: fatrm <path>\n");
-            Efi.Print("  fatrmdir  remove empty dir: fatrmdir <path>\n");
-            Efi.Print("  writetest FAT32 write self-test\n");
-            Efi.Print("  ring3test run a ring 3 thread\n");
-            Efi.Print("  ring3crash  run 6 faulting ring 3 threads\n");
-            Efi.Print("  ring3two    two isolated ring 3 processes\n");
-            Efi.Print("  ring3kill   two processes, one crashes\n");
-            Efi.Print("  ring3io     ring write + bad-pointer rejections\n");
-            Efi.Print("  ring3rings  50 ops: 1 doorbell vs 50 doorbells\n");
-            Efi.Print("  ring3info   info page: 0-syscall reads + write faults\n");
-            Efi.Print("  mount     set root volume: mount <part#>\n");
-            Efi.Print("  fatls2    list dir via handles: fatls2 [path]\n");
-            Efi.Print("  fatcat2   print file via handles: fatcat2 <path>\n");
-            Efi.Print("  fattest   sequential read + seek check: fattest <path>\n");
-            Efi.Print("  ring3file ring 3 reads a file: ring3file <path>\n");
-            Efi.Print("  ring3dir  ring 3 lists a dir: ring3dir [path]\n");
-            Efi.Print("  ring3filebad  hostile file ops, 17 rejections\n");
-            Efi.Print("  ring3filekill process dies holding handles\n");
-            Efi.Print("  handletest  handles, channels that carry handles, memory objects, quota\n");
-            Efi.Print("  run       run an ELF: run [-r] <path> [args]  (@name = handle, @:input = keys, -r = ambient open)\n");
-            Efi.Print("  link      link <A> @:link -- <B> @:link  (two programs joined by a channel)\n");
-            Efi.Print("  init      start user-space init.elf\n");
-            Efi.Print("  perf      micro-benchmarks: perf [fb|con|nvme|file <p>|run <p>|all]\n");
+            KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
         }
-        else if (Eq(cmd, n, "clear")) { Efi.Clear(); }
-        else if (Eq(cmd, n, "mem")) { Mem(); }
-        else if (Eq(cmd, n, "memmap")) { MemMap(); }
-        else if (Eq(cmd, n, "pmm")) { PmmStats(); }
-        else if (Eq(cmd, n, "pmmtest")) { PmmTest(); }
-        else if (Eq(cmd, n, "gop")) { Gop(); }
-        else if (Eq(cmd, n, "heap")) { HeapStats(); }
-        else if (Eq(cmd, n, "heaptest")) { HeapTest(); }
-        else if (Eq(cmd, n, "acpi")) { Acpi.Dump(); }
-        else if (Eq(cmd, n, "madt")) { Acpi.DumpMadt(); }
-        else if (Eq(cmd, n, "apic")) { ApicInfo(); }
-        else if (Eq(cmd, n, "pci")) { Pci.Dump(); }
-        else if (Eq(cmd, n, "pciusb")) { Pci.DumpUsb(); }
-        else if (Eq(cmd, n, "xhci")) { XhciCmd(); }
-        else if (Eq(cmd, n, "xhcirun")) { XhciRunCmd(); }
-        else if (Eq(cmd, n, "stack")) { StackInfo(); }
-        else if (Eq(cmd, n, "paging")) { PagingInfo(); }
-        else if (Eq(cmd, n, "pagetest")) { PagingTest(); }
-        else if (Eq(cmd, n, "ps")) { Ps(); }
-        else if (Eq(cmd, n, "ipitest")) { IpiTest(); }
-        else if (Eq(cmd, n, "smp")) { SmpInfo(); }
-        else if (Eq(cmd, n, "tlbtest")) { TlbTest(); }
-        else if (Eq(cmd, n, "freq")) { Clock.MeasureFreq(); }
-        else if (Eq(cmd, n, "ticktest")) { TickTest(); }
-        else if (Eq(cmd, n, "pcidtest")) { PcidTest(); }
-        else if (Eq(cmd, n, "threadtest")) { ThreadTest(); }
-        else if (Eq(cmd, n, "reboot"))
+        else if (Equals(cmd, n, "shutdown"))
         {
-            Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
+            KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
         }
-        else if (Eq(cmd, n, "shutdown"))
-        {
-            Efi.ST->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
-        }
-        else if (Eq(cmd, n, "scan")) { Scan(); }
-        else if (Eq(cmd, n, "init")) { InitLauncher.Run(); }
-        else if (Eq(cmd, n, "ring3test")) { Ring3Test(); }
-        else if (Eq(cmd, n, "ring3crash")) { Ring3Crash(); }
-        else if (Eq(cmd, n, "ring3two")) { Ring3Two(false); }
-        else if (Eq(cmd, n, "ring3kill")) { Ring3Two(true); }
-        else if (Eq(cmd, n, "ring3io")) { Ring3Io(); }
-        else if (Eq(cmd, n, "ring3rings")) { Ring3Rings(); }
+        else if (Equals(cmd, n, "scan")) ScanRawScancodes();
+        else if (Equals(cmd, n, "init")) InitLauncher.Run();
+        else if (Equals(cmd, n, "ring3test")) RunRing3Test();
+        else if (Equals(cmd, n, "ring3crash")) RunRing3Crash();
+        else if (Equals(cmd, n, "ring3two")) RunRing3Two(killSecond: false);
+        else if (Equals(cmd, n, "ring3kill")) RunRing3Two(killSecond: true);
+        else if (Equals(cmd, n, "ring3io")) RunRing3Io();
+        else if (Equals(cmd, n, "ring3rings")) RunRing3Rings();
         else if (Ring3Tests.Handle(cmd, n)) { }
         else if (HandleTests.Dispatch(cmd, n)) { }
         else if (Stress.Handle(cmd, n)) { }
         else if (Perf.Handle(cmd, n)) { }
         else
         {
-            Efi.Print("  unknown command (try 'help')\n");
+            KernelConsole.Write("  unknown command (try 'help')\n");
         }
     }
 
-    // ------------------------------------------------------------ hardware info & polling
-
-    static void Gop()
+    private static void PrintHelp()
     {
-        if (Efi.Exited) { Efi.Print("  (needs boot services)\n"); return; }
-
-        EfiGuid g = EfiGuids.GraphicsOutput();
-        EfiGraphicsOutput* gop = null;
-        ulong st = Efi.ST->BootServices->LocateProtocol(&g, null, (void**)&gop);
-        if (EfiStatus.IsError(st)) { Efi.PrintStatus("  GOP failed: ", st); return; }
-
-        EfiGopMode* m = gop->Mode;
-        Efi.Print("  res    : "); Efi.PrintDec(m->Info->HorizontalResolution);
-        Efi.Print("x"); Efi.PrintDec(m->Info->VerticalResolution); Efi.Print("\n");
-        Efi.Print("  stride : "); Efi.PrintDec(m->Info->PixelsPerScanLine); Efi.Print(" px\n");
-        Efi.Print("  format : "); Efi.PrintDec(m->Info->PixelFormat); Efi.Print("\n");
-        Efi.Print("  base   : "); Efi.PrintHex(m->FrameBufferBase); Efi.Print("\n");
-        Efi.Print("  size   : "); Efi.PrintHex(m->FrameBufferSize); Efi.Print("\n");
+        KernelConsole.Write("  help       clear     mem       memmap    pmm       pmmtest   gop\n");
+        KernelConsole.Write("  scan       reboot    shutdown  heap      heaptest  acpi      madt\n");
+        KernelConsole.Write("  apic       pci       pciusb    xhci      xhcirun   stack     paging\n");
+        KernelConsole.Write("  pagetest   ps        ipitest   smp       tlbtest   freq      ticktest\n");
+        KernelConsole.Write("  pcidtest   stress    burn      storm     killall   faulttest panictest\n");
+        KernelConsole.Write("  threadtest ring3test ring3crash ring3two ring3kill ring3io   ring3rings\n");
+        KernelConsole.Write("  init       perf [fb|con|all]\n");
     }
 
-    // Raw scancodes straight from the i8042, Esc (0x01) to quit. Polling mode only.
-    static void Scan()
+    private static void PrintGopInfo()
     {
-        if (!Efi.Exited || Keyboard.IrqMode) { Efi.Print("  (needs polling mode after exit)\n"); return; }
-        Efi.Print("  raw scancodes, Esc to quit\n");
-        while (true)
+        if (BootManager.IsBootServicesExited)
         {
-            byte st = Cpu.In(0x64);
-            if ((st & 1) == 0) { Cpu.Pause(); continue; }
-            byte b = Cpu.In(0x60);
-            Efi.Print("  "); Efi.PrintHex(b); Efi.Print((st & 0x20) != 0 ? "  (aux)\n" : "\n");
-            if (b == 0x01) return;
-        }
-    }
-
-    static void ApicInfo()
-    {
-        Efi.Print("  mode    : "); Efi.Print(Apic.Active ? "APIC (8259 masked)\n" : "legacy PIC\n");
-        if (!Apic.Active) return;
-        Efi.Print("  lapic   : "); Efi.PrintHex(Apic.Base); Efi.Print("  id "); Efi.PrintDec(Apic.Id); Efi.Print("\n");
-        Efi.Print("  timer   : "); Efi.PrintDec((uint)Apic.TimerPerMs); Efi.Print(" counts/ms (divide 16)\n");
-        Efi.Print("  tsc     : "); Efi.PrintDec((uint)(Apic.TscKhz / 1000)); Efi.Print(" MHz\n");
-        Efi.Print("  kbd irq : "); Efi.Print(Apic.KbdIrq ? "via IOAPIC, on\n" : "off (polling)\n");
-        Efi.Print("  ticks   : "); Efi.PrintDec((uint)Cpu.Ticks); Efi.Print("\n");
-    }
-
-    static void XhciCmd()
-    {
-        if (Xhci.KbdActive) { Efi.Print("  (xHCI is running the USB keyboard; reboot to rerun)\n"); return; }
-
-        if (!Efi.Exited) { Efi.Print("  (boot normally, not via Esc: needs our page tables)\n"); return; }
-
-        Pci.Scan();
-        if (!Pci.XhciFound) { Efi.Print("  no xHCI controller\n"); return; }
-
-        if (!Xhci.Ready && !Xhci.Init(Pci.XhciBus, Pci.XhciDev, Pci.XhciFn))
-        {
-            Efi.Print("  init failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n");
+            KernelConsole.Write("  (needs boot services)\n");
             return;
         }
 
-        Xhci.DumpCaps();
-
-        if (Xhci.Reset()) Efi.Print("  reset ok\n");
-        else { Efi.Print("  reset FAILED: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); }
-
-        Xhci.DumpOp();
-    }
-
-    static void XhciRunCmd()
-    {
-        if (Xhci.KbdActive) { Efi.Print("  (xHCI is running the USB keyboard; reboot to rerun)\n"); return; }
-
-        if (!Efi.Exited) { Efi.Print("  (boot normally, not via Esc)\n"); return; }
-
-        Pci.Scan();
-        if (!Pci.XhciFound) { Efi.Print("  no xHCI controller\n"); return; }
-
-        if (!Xhci.Ready && !Xhci.Init(Pci.XhciBus, Pci.XhciDev, Pci.XhciFn))
-        { Efi.Print("  init failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
-
-        if (!Xhci.ResetDone && !Xhci.Reset())
-        { Efi.Print("  reset failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
-
-        if (!Xhci.Start())
-        { Efi.Print("  start failed: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
-        Efi.Print("  controller running\n");
-        Xhci.DumpRings();
-
-        if (Xhci.NoOp())
+        EfiGuid guid = EfiGuids.GraphicsOutput();
+        EfiGraphicsOutput* gop = null;
+        ulong status = KernelConsole.SystemTable->BootServices->LocateProtocol(&guid, null, (void**)&gop);
+        if (EfiStatus.IsError(status))
         {
-            Efi.Print("  No-Op completed, code "); Efi.PrintDec(Xhci.LastCode);
-            Efi.Print(Xhci.LastCode == 1 ? " (success)\n" : " (unexpected)\n");
+            KernelConsole.WriteStatus("  GOP failed: ", status);
+            return;
         }
-        else { Efi.Print("  No-Op FAILED: "); Efi.Print(Xhci.ErrText()); Efi.Print("\n"); return; }
 
-        Xhci.ScanPorts();
-        Efi.Print("  events skipped/drained: "); Efi.PrintDec(Xhci.Skipped);
-        Efi.Print("/"); Efi.PrintDec(Xhci.Drain()); Efi.Print("\n");
+        EfiGopMode* mode = gop->Mode;
+        KernelConsole.Write("  res    : "); KernelConsole.WriteDecimal(mode->Info->HorizontalResolution);
+        KernelConsole.Write("x"); KernelConsole.WriteDecimal(mode->Info->VerticalResolution); KernelConsole.Write("\n");
+        KernelConsole.Write("  stride : "); KernelConsole.WriteDecimal(mode->Info->PixelsPerScanLine); KernelConsole.Write(" px\n");
+        KernelConsole.Write("  format : "); KernelConsole.WriteDecimal(mode->Info->PixelFormat); KernelConsole.Write("\n");
+        KernelConsole.Write("  base   : "); KernelConsole.WriteHex(mode->FrameBufferBase); KernelConsole.Write("\n");
+        KernelConsole.Write("  size   : "); KernelConsole.WriteHex(mode->FrameBufferSize); KernelConsole.Write("\n");
     }
 
-    static void StackInfo()
+    private static void ScanRawScancodes()
+    {
+        if (!BootManager.IsBootServicesExited || KeyboardDriver.IsIrqMode)
+        {
+            KernelConsole.Write("  (needs polling mode after exit)\n");
+            return;
+        }
+
+        KernelConsole.Write("  raw scancodes, Esc to quit\n");
+        while (true)
+        {
+            byte status = Processor.In(0x64);
+            if ((status & 1) == 0)
+            {
+                Processor.Pause();
+                continue;
+            }
+
+            byte code = Processor.In(0x60);
+            KernelConsole.Write("  ");
+            KernelConsole.WriteHex(code);
+            KernelConsole.Write((status & 0x20) != 0 ? "  (aux)\n" : "\n");
+            if (code == 0x01) return;
+        }
+    }
+
+    private static void PrintApicInfo()
+    {
+        KernelConsole.Write("  mode    : ");
+        KernelConsole.Write(LocalApic.IsActive ? "APIC (8259 masked)\n" : "legacy PIC\n");
+        if (!LocalApic.IsActive) return;
+
+        KernelConsole.Write("  lapic   : "); KernelConsole.WriteHex(LocalApic.BaseAddress);
+        KernelConsole.Write("  id "); KernelConsole.WriteDecimal(LocalApic.BootstrapApicId); KernelConsole.Write("\n");
+        KernelConsole.Write("  timer   : "); KernelConsole.WriteDecimal((uint)LocalApic.TimerCountsPerMs);
+        KernelConsole.Write(" counts/ms (divide 16)\n");
+        KernelConsole.Write("  tsc     : "); KernelConsole.WriteDecimal((uint)(LocalApic.TscFrequencyKilohertz / 1000)); KernelConsole.Write(" MHz\n");
+        KernelConsole.Write("  kbd irq : "); KernelConsole.Write(LocalApic.KeyboardIrqActive ? "via IOAPIC, on\n" : "off (polling)\n");
+        KernelConsole.Write("  ticks   : "); KernelConsole.WriteDecimal((uint)Processor.Ticks); KernelConsole.Write("\n");
+    }
+
+    private static void RunXhciInit()
+    {
+        if (XhciController.IsKeyboardActive)
+        {
+            KernelConsole.Write("  (xHCI is running the USB keyboard; reboot to rerun)\n");
+            return;
+        }
+
+        if (!BootManager.IsBootServicesExited)
+        {
+            KernelConsole.Write("  (boot normally, not via Esc: needs our page tables)\n");
+            return;
+        }
+
+        PciBus.Scan();
+        if (!PciBus.HasXhciController)
+        {
+            KernelConsole.Write("  no xHCI controller\n");
+            return;
+        }
+
+        if (!XhciController.IsReady && !XhciController.Initialize(PciBus.FirstXhciAddress))
+        {
+            KernelConsole.Write("  init failed: ");
+            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            return;
+        }
+
+        XhciController.DumpCaps();
+        if (XhciController.Reset())
+        {
+            KernelConsole.Write("  reset ok\n");
+        }
+        else
+        {
+            KernelConsole.Write("  reset FAILED: ");
+            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+        }
+        XhciController.DumpOp();
+    }
+
+    private static void RunXhciStart()
+    {
+        if (XhciController.IsKeyboardActive)
+        {
+            KernelConsole.Write("  (xHCI is running the USB keyboard; reboot to rerun)\n");
+            return;
+        }
+
+        if (!BootManager.IsBootServicesExited)
+        {
+            KernelConsole.Write("  (boot normally, not via Esc)\n");
+            return;
+        }
+
+        PciBus.Scan();
+        if (!PciBus.HasXhciController)
+        {
+            KernelConsole.Write("  no xHCI controller\n");
+            return;
+        }
+
+        if (!XhciController.IsReady && !XhciController.Initialize(PciBus.FirstXhciAddress))
+        {
+            KernelConsole.Write("  init failed: ");
+            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            return;
+        }
+
+        if (!XhciController.IsResetDone && !XhciController.Reset())
+        {
+            KernelConsole.Write("  reset failed: ");
+            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            return;
+        }
+
+        if (!XhciController.Start())
+        {
+            KernelConsole.Write("  start failed: ");
+            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            return;
+        }
+
+        KernelConsole.Write("  controller running\n");
+        XhciController.DumpRings();
+
+        if (XhciController.NoOp())
+        {
+            KernelConsole.Write("  No-Op completed, code ");
+            KernelConsole.WriteDecimal(XhciController.LastCompletionCode);
+            KernelConsole.Write(XhciController.LastCompletionCode == 1 ? " (success)\n" : " (unexpected)\n");
+        }
+        else
+        {
+            KernelConsole.Write("  No-Op FAILED: ");
+            KernelConsole.WriteLine(XhciController.GetErrorText(XhciController.LastError));
+            return;
+        }
+
+        XhciController.ScanPorts();
+        KernelConsole.Write("  events skipped/drained: ");
+        KernelConsole.WriteDecimal(XhciController.SkippedEventCount);
+        KernelConsole.Write("/");
+        KernelConsole.WriteDecimal(XhciController.DrainEvents());
+        KernelConsole.Write("\n");
+    }
+
+    private static void PrintStackInfo()
     {
         ulong here = 0;
         ulong sp = (ulong)&here;
-        Efi.Print("  guard : "); Efi.PrintHex(KStack.Guard); Efi.Print("\n");
-        Efi.Print("  guard is: "); Efi.Print(Paging.IsMapped(KStack.Guard) ? "MAPPED (bad!)\n" : "unmapped\n");
-        Efi.Print("  range : "); Efi.PrintHex(KStack.Base); Efi.Print(" - "); Efi.PrintHex(KStack.Top); Efi.Print("\n");
-        Efi.Print("  sp    : "); Efi.PrintHex(sp);
-        Efi.Print(sp >= KStack.Base && sp < KStack.Top ? "  (on kernel stack)\n" : "  (NOT on kernel stack!)\n");
-        Efi.Print("  used  : "); Efi.PrintDec((uint)(KStack.Top - sp)); Efi.Print(" bytes\n");
+        KernelConsole.Write("  guard   : "); KernelConsole.WriteHex(KernelStack.BootGuard.Value); KernelConsole.Write("\n");
+        KernelConsole.Write("  guard is: ");
+        KernelConsole.Write(PageTableManager.IsMapped(new VirtualAddress(KernelStack.BootGuard.Value)) ? "MAPPED (bad!)\n" : "unmapped\n");
+        KernelConsole.Write("  range   : "); KernelConsole.WriteHex(KernelStack.BootBase.Value);
+        KernelConsole.Write(" - "); KernelConsole.WriteHex(KernelStack.BootTop.Value); KernelConsole.Write("\n");
+        KernelConsole.Write("  sp      : "); KernelConsole.WriteHex(sp);
+        KernelConsole.Write(sp >= KernelStack.BootBase.Value && sp < KernelStack.BootTop.Value ? "  (on kernel stack)\n" : "  (NOT on kernel stack!)\n");
+        KernelConsole.Write("  used    : "); KernelConsole.WriteDecimal((uint)(KernelStack.BootTop.Value - sp)); KernelConsole.Write(" bytes\n");
     }
 }

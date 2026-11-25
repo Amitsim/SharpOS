@@ -1,76 +1,111 @@
-using System;
+// Phase 3b acceptance test: submits 16 asynchronous NVMe read commands concurrently and verifies results.
 
 namespace UserSpace.NvmeQd;
 
-// Phase 3b/3c acceptance. Spawned like devprobe: init claims the SECOND (non-kernel) NVMe controller and moves the
-// Dev handle into slot 0. Queues N reads at once, waits for all of them (interrupt driven if the device has MSI-X),
-// then reads the same blocks one at a time and compares.
-
-static unsafe class Program
+internal static unsafe class Program
 {
-    const uint N = 16;
+    private const uint BatchCount = 16;
 
-    static void Fail(string what, int rc)
+    private static void Fail(string operation, int statusCode)
     {
-        Sys.Print("nvmeqd: "); Sys.Print(what); Sys.Print(" failed, rc ");
-        Sys.PrintI(rc); Sys.Print("\n");
-        Sys.Exit(1);
+        Syscall.Print("nvmeqd: ");
+        Syscall.Print(operation);
+        Syscall.Print(" failed, rc ");
+        Syscall.PrintInt64(statusCode);
+        Syscall.Print("\n");
+        Syscall.Exit(1);
     }
 
-    static void Main()
+    private static void Main()
     {
-        NvmeCtl ctl = default;
-        NvmeCtl* c = &ctl;
+        int rc = NvmeController.Initialize(out NvmeController controller, deviceHandle: 0);
+        if (rc < 0) Fail("NvmeController.Initialize", rc);
 
-        Err e = NvmeDrv.Init(c, 0);
-        if (e != Err.Ok) Fail("NvmeDrv.Init", (int)e);
+        Syscall.Print("nvmeqd: ");
+        Syscall.Print(controller.Model);
+        Syscall.Print(", completion ");
+        Syscall.Print(controller.IrqHandle >= 0 ? "MSI-X" : "polled");
+        Syscall.Print(", queue depth ");
+        Syscall.PrintInt64(controller.Depth);
+        Syscall.Print("\n");
 
-        Sys.Print("nvmeqd: "); Sys.Print(c->Model);
-        Sys.Print(", completion "); Sys.Print(c->Irq >= 0 ? "MSI-X" : "polled");
-        Sys.Print(", depth "); Sys.PrintI(c->Depth); Sys.Print("\n");
-
-        uint bpp = 4096 / c->LbaSize;                       // blocks per page
-        if (c->NsLbas < (ulong)N * bpp) Fail("namespace too small", -1);
-
-        DmaBuf a = default, b = default;
-        e = Dma.Alloc(0, N, &a); if (e != Err.Ok) Fail("Dma.Alloc a", (int)e);
-        e = Dma.Alloc(0, N, &b); if (e != Err.Ok) Fail("Dma.Alloc b", (int)e);
-        for (ulong i = 0; i < N * 4096UL; i++) { a.Va[i] = 0xA5; b.Va[i] = 0x5A; }
-
-        // ---- N commands in flight at once ----
-        int* tags = stackalloc int[(int)N];
-        for (uint i = 0; i < N; i++)
+        uint blocksPerPage = 4096 / controller.BlockSize;
+        if (controller.BlockCount < (ulong)BatchCount * blocksPerPage)
         {
-            tags[i] = NvmeDrv.Start(c, 0x02, (ulong)i * bpp, bpp, &a, i * 4096);
-            if (tags[i] < 0) Fail("Start", tags[i]);
-        }
-        Sys.Print("  in flight after submit: "); Sys.PrintI(c->Inflight); Sys.Print("\n");
-        for (uint i = 0; i < N; i++)
-        {
-            e = NvmeDrv.Wait(c, tags[i]);
-            if (e != Err.Ok) Fail("Wait", (int)e);
+            Fail("namespace capacity too small", -1);
         }
 
-        // ---- the same blocks, one command at a time ----
-        for (uint i = 0; i < N; i++)
+        rc = DmaBuffer.Allocate(0, BatchCount, out DmaBuffer bufferAsync);
+        if (rc < 0) Fail("DmaBuffer.Allocate async", rc);
+
+        rc = DmaBuffer.Allocate(0, BatchCount, out DmaBuffer bufferSync);
+        if (rc < 0) Fail("DmaBuffer.Allocate sync", rc);
+
+        MemoryOperations.Fill(bufferAsync.VirtualAddress, 0xA5, BatchCount * 4096UL);
+        MemoryOperations.Fill(bufferSync.VirtualAddress, 0x5A, BatchCount * 4096UL);
+
+        // Submit BatchCount asynchronous read requests in flight simultaneously
+        int* tags = stackalloc int[(int)BatchCount];
+        for (uint i = 0; i < BatchCount; i++)
         {
-            e = NvmeDrv.Read(c, (ulong)i * bpp, bpp, &b, i * 4096);
-            if (e != Err.Ok) Fail("Read", (int)e);
+            tags[i] = NvmeController.Start(
+                ref controller,
+                op: 0x02,
+                lba: (ulong)i * blocksPerPage,
+                count: blocksPerPage,
+                in bufferAsync,
+                byteOffset: i * 4096);
+
+            if (tags[i] < 0) Fail("NvmeController.Start", tags[i]);
         }
 
-        bool same = true;
-        for (ulong i = 0; i < N * 4096UL; i++) if (a.Va[i] != b.Va[i]) { same = false; break; }
+        Syscall.Print("  inflight after submission: ");
+        Syscall.PrintInt64(controller.InflightCount);
+        Syscall.Print("\n");
 
-        Sys.Print("  peak in flight "); Sys.PrintI(c->Peak);
-        Sys.Print(", interrupts slept for "); Sys.PrintI((long)c->Wakeups); Sys.Print("\n");
+        for (uint i = 0; i < BatchCount; i++)
+        {
+            rc = NvmeController.Wait(ref controller, tags[i]);
+            if (rc < 0) Fail("NvmeController.Wait", rc);
+        }
 
-        NvmeDrv.Stop(c);
-        Dma.Free(0, &a);
-        Dma.Free(0, &b);
+        // Read the identical blocks synchronously to compare payload data
+        for (uint i = 0; i < BatchCount; i++)
+        {
+            rc = NvmeController.Read(
+                ref controller,
+                lba: (ulong)i * blocksPerPage,
+                count: blocksPerPage,
+                in bufferSync,
+                byteOffset: i * 4096);
 
-        if (!same) Fail("async data differs from sync data", -1);
-        if (c->Peak < 2) Fail("queue depth never exceeded 1", -1);
-        Sys.Print("nvmeqd PASS\n");
-        Sys.Exit(0);
+            if (rc < 0) Fail("NvmeController.Read", rc);
+        }
+
+        bool match = true;
+        for (ulong i = 0; i < BatchCount * 4096UL; i++)
+        {
+            if (bufferAsync.VirtualAddress[i] != bufferSync.VirtualAddress[i])
+            {
+                match = false;
+                break;
+            }
+        }
+
+        Syscall.Print("  peak inflight: ");
+        Syscall.PrintInt64(controller.PeakInflight);
+        Syscall.Print(", interrupt wakeups: ");
+        Syscall.PrintInt64((long)controller.InterruptWakeups);
+        Syscall.Print("\n");
+
+        NvmeController.Stop(ref controller);
+        DmaBuffer.Free(0, ref bufferAsync);
+        DmaBuffer.Free(0, ref bufferSync);
+
+        if (!match) Fail("async data does not match sync data", -1);
+        if (controller.PeakInflight < 2) Fail("queue depth never exceeded 1", -1);
+
+        Syscall.Print("nvmeqd PASS\n");
+        Syscall.Exit(0);
     }
 }

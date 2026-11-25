@@ -1,151 +1,136 @@
-// Ring3Tests.cs - info page reads and memory protection test.
-// Hooked into Shell.Execute:
-//     else if (Ring3Tests.Handle(cmd, n)) { }
+using SharpKernel.Abi;
+using SharpKernel.Console;
+using SharpKernel.Cpu;
+using SharpKernel.Memory;
+using SharpKernel.Processes;
 
-static unsafe class Ring3Tests
+public static unsafe class Ring3Tests
 {
-    public const ulong TCode = 0x0000008000000000UL, TStack = TCode + 0x10000;
+    public const ulong CodeVa = KernelMemoryLayout.UserLow;
+    public const ulong StackVa = CodeVa + 0x10000;
 
-    const string AsmInfo = "0030000000010000";     // Rings.InfoVa 0x10000003000
+    private const string AsmInfo = "0030000000010000"; // KernelMemoryLayout.InfoVa 0x10000003000
 
-    // ------------------------------------------------------------ 4b programs
-
-    // rbp = info page. Snapshot ticks (seqlock), then loop snapshotting ticks/width/height until ticks advanced 50.
-    // Only syscall: the final report (rax=4: rdx = ticks advanced, rsi = width, rdi = height), then exit.
-    const string ProgInfoRead =
+    private const string ProgInfoRead =
         "48BD" + AsmInfo + " " +
-        "8B4500 A801 75F9 488B5D08 3B4500 75F0 " +                             // 10: first snapshot -> rbx
-        "8B4500 A801 75F9 488B5508 488B7518 488B7D20 3B4500 75E8 " +           // 26: snapshot rdx, rsi, rdi
-        "4829DA 4883FA32 72DF " +                                              // 50: rdx -= rbx; < 50 ? repeat
+        "8B4500 A801 75F9 488B5D08 3B4500 75F0 " +
+        "8B4500 A801 75F9 488B5508 488B7518 488B7D20 3B4500 75E8 " +
+        "4829DA 4883FA32 72DF " +
         "B804000000 0F05 31C0 0F05 EBFE";
 
-    // Store to the read-only info page -> #PF (err 7) -> only this process dies
-    const string ProgInfoWrite = "48BD" + AsmInfo + " 48C7450800000000 EBFE";
-
-    // ------------------------------------------------------------ dispatch
-
-    static bool Is(char* c, int n, string s)
-    {
-        if (n != s.Length) return false;
-        for (int i = 0; i < n; i++)
-            if (c[i] != s[i]) return false;
-        return true;
-    }
+    private const string ProgInfoWrite = "48BD" + AsmInfo + " 48C7450800000000 EBFE";
 
     public static bool Handle(char* cmd, int n)
     {
-        if (Is(cmd, n, "ring3info"))
+        if (Stress.MatchArg(cmd, n, "ring3info") >= 0)
         {
             RunInfo();
             return true;
         }
-
         return false;
     }
 
-    // ------------------------------------------------------------ helpers (used by tests)
-
-    // Process with rings + info page, code at TCode, stack. The thread is NOT started.
-    public static Proc* Spawn(string prog, ulong* codePhys)
+    public static Process* Spawn(string progHex, out PhysicalAddress codePhys)
     {
-        Proc* p = Procs.Create();
+        codePhys = PhysicalAddress.Zero;
+        Process* p = Process.Create();
         if (p == null)
         {
-            Efi.Print("  out of memory\n");
+            KernelConsole.Write("  out of memory\n");
             return null;
         }
 
-        ulong code = Procs.MapNew(p, TCode, false);
-        ulong stack = Procs.MapNew(p, TStack, true);
-        if (code == 0 || stack == 0)
+        PhysicalAddress code = p->MapNewPage(new VirtualAddress(CodeVa), writable: false, executable: true);
+        PhysicalAddress stack = p->MapNewPage(new VirtualAddress(StackVa), writable: true, executable: false);
+        if (code.IsZero || stack.IsZero)
         {
-            Procs.Destroy(p);
-            Efi.Print("  out of pages\n");
+            p->Destroy();
+            KernelConsole.Write("  out of pages\n");
             return null;
         }
 
-        Cpu.Put((byte*)code, prog);
-        *codePhys = code;
+        Processor.PutBytes(code.ToPointer<byte>(), progHex);
+        codePhys = code;
         return p;
     }
 
-    public static bool Go(Proc* p)
+    public static bool Go(Process* p)
     {
-        Thread* t = Sched.CreateUserIn(p, TCode, TStack + 4096 - 8, 0);
+        Thread* t = Scheduler.CreateUserIn(p, CodeVa, StackVa + 4096 - 8, 0, 0);
         if (t == null)
         {
-            Procs.Destroy(p);
-            Efi.Print("  thread create failed\n");
+            p->Destroy();
+            KernelConsole.Write("  thread create failed\n");
             return false;
         }
 
-        Efi.Print("  process ");
-        Efi.PrintDec((uint)p->Id);
-        Efi.Print(" thread ");
-        Efi.PrintDec((uint)t->Id);
-        Efi.Print("\n");
+        KernelConsole.Write("  process ");
+        KernelConsole.WriteDecimal((uint)p->Id);
+        KernelConsole.Write(" thread ");
+        KernelConsole.WriteDecimal((uint)t->Id);
+        KernelConsole.Write("\n");
         return true;
     }
 
-    // Free frames + page-table pages stays constant when nothing leaks (a table allocation lowers
-    // FreeFrames by one and raises Tables by one).
-    public static ulong Frames() => Pmm.FreeFrames + Paging.Tables;
+    public static ulong GetTotalFramesAndTables() =>
+        PhysicalMemoryAllocator.FreeFrames + PageTableManager.TablePageCount;
 
-    public static void Settle(ulong procs0, ulong frames0, ulong heap0)
+    public static void Settle(ulong procsBefore, ulong framesBefore, ulong heapBefore)
     {
-        for (int i = 0; i < 100 && Procs.Count != procs0; i++)
+        for (int i = 0; i < 100 && Process.LiveCount != procsBefore; i++)
         {
-            Sched.Sleep(100);
-            Sched.Reap();
+            Scheduler.Sleep(100);
+            Scheduler.Reap();
         }
-        Sched.Sleep(50);
-        Sched.Reap();
+        Scheduler.Sleep(50);
+        Scheduler.Reap();
 
-        ulong f1 = Frames();
-        ulong h1 = Heap.Used;
+        ulong framesAfter = GetTotalFramesAndTables();
+        ulong heapAfter = KernelHeap.UsedBytes;
 
-        Efi.Print("  processes    : ");
-        Efi.PrintDec((uint)Procs.Count);
-        Efi.Print(Procs.Count == procs0 ? "  (all gone)\n" : "  (STILL ALIVE)\n");
+        KernelConsole.Write("  processes    : ");
+        KernelConsole.WriteDecimal((uint)Process.LiveCount);
+        KernelConsole.Write(Process.LiveCount == procsBefore ? "  (all gone)\n" : "  (STILL ALIVE)\n");
 
-        Efi.Print("  frames+tables: ");
-        Efi.PrintDec((uint)frames0);
-        Efi.Print(" -> ");
-        Efi.PrintDec((uint)f1);
-        Efi.Print(f1 == frames0 ? "  (no leak)\n" : "  (LEAK!)\n");
+        KernelConsole.Write("  frames+tables: ");
+        KernelConsole.WriteDecimal((uint)framesBefore);
+        KernelConsole.Write(" -> ");
+        KernelConsole.WriteDecimal((uint)framesAfter);
+        KernelConsole.Write(framesAfter == framesBefore ? "  (no leak)\n" : "  (LEAK!)\n");
 
-        Efi.Print("  heap used    : ");
-        Efi.PrintDec((uint)heap0);
-        Efi.Print(" -> ");
-        Efi.PrintDec((uint)h1);
-        Efi.Print(h1 == heap0 ? "  (no leak)\n" : "  (LEAK!)\n");
+        KernelConsole.Write("  heap used    : ");
+        KernelConsole.WriteDecimal((uint)heapBefore);
+        KernelConsole.Write(" -> ");
+        KernelConsole.WriteDecimal((uint)heapAfter);
+        KernelConsole.Write(heapAfter == heapBefore ? "  (no leak)\n" : "  (LEAK!)\n");
     }
 
-    // ------------------------------------------------------------ ring3info
-
-    static void RunInfo()
+    private static void RunInfo()
     {
-        ulong procs0 = Procs.Count;
-        ulong f0 = Frames();
-        ulong h0 = Heap.Used;
-        ulong c = 0;
+        ulong procsBefore = Process.LiveCount;
+        ulong framesBefore = GetTotalFramesAndTables();
+        ulong heapBefore = KernelHeap.UsedBytes;
 
-        Proc* r = Spawn(ProgInfoRead, &c);
-        if (r == null) return;
+        Process* reader = Spawn(ProgInfoRead, out _);
+        if (reader == null) return;
 
-        Proc* w = Spawn(ProgInfoWrite, &c);
-        if (w == null)
+        Process* writer = Spawn(ProgInfoWrite, out _);
+        if (writer == null)
         {
-            Procs.Destroy(r);
+            reader->Destroy();
             return;
         }
 
-        Efi.Print("  reader: waits 50 ticks and reads the screen size, zero syscalls until its report\n");
-        if (!Go(r)) return;
+        KernelConsole.Write("  reader: waits 50 ticks and reads the screen size, zero syscalls until its report\n");
+        if (!Go(reader))
+        {
+            writer->Destroy();
+            return;
+        }
 
-        Efi.Print("  writer: stores to the read-only info page, expect #PF err 0x7 and nothing else dying\n");
-        if (!Go(w)) return;
+        KernelConsole.Write("  writer: stores to the read-only info page, expect #PF err 0x7 and nothing else dying\n");
+        if (!Go(writer)) return;
 
-        Settle(procs0, f0, h0);
+        Settle(procsBefore, framesBefore, heapBefore);
     }
 }

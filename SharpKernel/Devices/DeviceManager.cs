@@ -1,0 +1,905 @@
+// PCI endpoint functions assigned to user-space drivers.
+//
+// Lifetime: RefCount = 1 (the Device handle) + 1 per mapped BAR MemoryObject.
+// Closing the Device handle quiesces the hardware (FLR, or NVMe CC.EN=0 fallback), disables MSI-X,
+// and releases DMA pins outside Locks.DeviceTable once the device can no longer access memory.
+// If the function cannot be safely reset, it is marked poisoned and remains claimed permanently.
+
+using System;
+using System.Runtime.InteropServices;
+using SharpKernel.Abi;
+using SharpKernel.Cpu;
+using SharpKernel.Drivers;
+using SharpKernel.Handles;
+using SharpKernel.Interrupts;
+using SharpKernel.Memory;
+using SharpKernel.Processes;
+using SharpKernel.Synchronization;
+
+namespace SharpKernel.Devices;
+
+internal enum PciCommandFlags : uint
+{
+    MemorySpace      = 1 << 1,
+    BusMaster        = 1 << 2,
+    DecodeMask       = (1 << 0) | MemorySpace | BusMaster,
+    InterruptDisable = 1 << 10,
+}
+
+internal enum PciCapabilityId : byte
+{
+    PciExpress = 0x10,
+    Msix       = 0x11,
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct MsixTableEntry
+{
+    public uint MessageAddressLow;
+    public uint MessageAddressHigh;
+    public uint MessageData;
+    public uint VectorControl;
+
+    public const uint MaskedBit = 1u;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct PciDevice
+{
+    public const int BarCount = 6;
+    public const int MaxPinnedBuffers = 32;
+    public const int MaxBoundIrqs = 16;
+
+    public PciAddress Address;
+    public uint ClassCode;
+    public uint VendorDeviceId;
+
+    public bool IsClaimed;
+    public bool IsSized;
+    public bool IsPoisoned;
+    public uint RefCount;
+
+    public VirtualAddress NvmeResetAlias;
+    public fixed ulong BarPhysicalAddresses[BarCount];
+    public fixed ulong BarSizes[BarCount];
+
+    public uint PinCount;
+    private fixed ulong _pinnedMemoryObjects[MaxPinnedBuffers];
+
+    public uint MsixCapabilityOffset;
+    public uint MsixVectorCount;
+    public uint MsixTableBar;
+    public uint MsixTableOffset;
+    public uint MsixPbaBar;
+    public uint MsixPbaOffset;
+    public bool IsMsixEnabled;
+    public VirtualAddress MsixTableAlias;
+
+    public uint BoundIrqCount;
+    public fixed uint BoundIrqEntries[MaxBoundIrqs];
+    public fixed uint BoundIrqVectors[MaxBoundIrqs];
+
+    public readonly bool IsPinned(MemoryObject* memoryObject)
+    {
+        ulong target = (ulong)memoryObject;
+        for (uint i = 0; i < PinCount; i++)
+        {
+            if (_pinnedMemoryObjects[i] == target)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public bool AddPin(MemoryObject* memoryObject)
+    {
+        if (PinCount >= MaxPinnedBuffers)
+        {
+            return false;
+        }
+
+        _pinnedMemoryObjects[PinCount++] = (ulong)memoryObject;
+        return true;
+    }
+
+    public bool RemovePin(MemoryObject* memoryObject)
+    {
+        ulong target = (ulong)memoryObject;
+        for (uint i = 0; i < PinCount; i++)
+        {
+            if (_pinnedMemoryObjects[i] != target)
+            {
+                continue;
+            }
+
+            _pinnedMemoryObjects[i] = _pinnedMemoryObjects[PinCount - 1];
+            _pinnedMemoryObjects[PinCount - 1] = 0;
+            PinCount--;
+            return true;
+        }
+        return false;
+    }
+
+    public uint DrainPins(MemoryObject** destination, uint capacity)
+    {
+        uint count = PinCount < capacity ? PinCount : capacity;
+        for (uint i = 0; i < count; i++)
+        {
+            destination[i] = (MemoryObject*)_pinnedMemoryObjects[i];
+            _pinnedMemoryObjects[i] = 0;
+        }
+        PinCount = 0;
+        return count;
+    }
+}
+
+/// <summary>
+/// Manages PCI endpoint discovery, exclusive driver claims, BAR mapping, DMA pinning, and MSI-X bindings.
+/// </summary>
+internal static unsafe class DeviceManager
+{
+    public const uint MaxDevices = 64;
+
+    private const uint PciClassBridge            = 0x06;
+    private const uint PciClassDisplay           = 0x03;
+    private const uint PciClassNvme              = 0x010802;
+    private const uint PciHeaderEndpointTypeMask = 0x7F;
+    private const uint PciConfigHeaderWords      = 16;
+    private const uint MaxMsixTableIndex         = 2047;
+
+    private const uint PcieDevCapFlrSupported    = 1u << 28;
+    private const uint PcieDevCtlInitiateFlr     = 1u << 15;
+    private const uint PcieDevStatusPending      = 1u << 21;
+
+    private const uint MsixControlEnable         = 1u << 15;
+    private const uint MsixControlFunctionMask   = 1u << 14;
+    private const uint MsixControlSizeMask       = 0x7FFu;
+    private const uint MsixMessageAddressBase    = 0xFEE00000u;
+
+    private const uint NvmeRegisterConfig        = 0x14;
+    private const uint NvmeRegisterStatus        = 0x1C;
+    private const uint NvmeStatusReadyBit        = 1u;
+
+    private static PciDevice* s_devices;
+    private static uint s_deviceCount;
+
+    public static uint Count => s_deviceCount;
+
+    public static bool Initialize()
+    {
+        s_devices = KernelHeap.AllocateZeroed<PciDevice>(MaxDevices);
+        if (s_devices == null)
+        {
+            return false;
+        }
+
+        s_deviceCount = 0;
+        foreach (PciAddress address in PciBus.EnumerateFunctions())
+        {
+            uint headerType = (address.ReadConfig32(PciConfigRegister.HeaderType) >> 16) & PciHeaderEndpointTypeMask;
+            if (headerType != 0)
+            {
+                continue;
+            }
+
+            uint classCode = address.ReadConfig32(PciConfigRegister.ClassRevision) >> 8;
+            if ((classCode >> 16) == PciClassBridge)
+            {
+                continue;
+            }
+
+            if (s_deviceCount >= MaxDevices)
+            {
+                break;
+            }
+
+            PciDevice* device = s_devices + s_deviceCount++;
+            device->Address = address;
+            device->ClassCode = classCode;
+            device->VendorDeviceId = address.ReadConfig32(PciConfigRegister.VendorDeviceId);
+        }
+
+        return true;
+    }
+
+    // ------------------------------------------------------------ Ownership & Probing
+
+    private static bool IsOwnedByKernel(PciDevice* device)
+    {
+        if ((device->ClassCode >> 16) == PciClassDisplay)
+        {
+            return true;
+        }
+
+        if (XhciController.IsKeyboardActive && device->Address.Equals(XhciController.Address))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static DeviceState GetStateLocked(PciDevice* device)
+    {
+        if (device->IsClaimed)
+        {
+            return device->IsPoisoned ? DeviceState.Poisoned : DeviceState.Claimed;
+        }
+
+        return IsOwnedByKernel(device) ? DeviceState.KernelOwned : DeviceState.Free;
+    }
+
+    private static void ProbeBarsAndMsixLocked(PciDevice* device)
+    {
+        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command & ~(uint)PciCommandFlags.DecodeMask);
+
+        for (uint barIndex = 0; barIndex < PciDevice.BarCount; barIndex++)
+        {
+            device->BarPhysicalAddresses[barIndex] = 0;
+            device->BarSizes[barIndex] = 0;
+
+            if (device->Address.TryProbeMemoryBar(barIndex, out PhysicalAddress phys, out ulong size, out bool is64Bit))
+            {
+                device->BarPhysicalAddresses[barIndex] = phys.Value;
+                device->BarSizes[barIndex] = size;
+            }
+
+            if (is64Bit)
+            {
+                barIndex++; // Upper 32 bits belong to the 64-bit BAR we just probed
+            }
+        }
+
+        device->Address.WriteConfig32(
+            PciConfigRegister.CommandStatus,
+            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
+
+        ParseMsixCapabilityLocked(device);
+        device->IsSized = true;
+    }
+
+    // ------------------------------------------------------------ Quiesce & Lifecycle
+
+    private static bool FunctionLevelResetLocked(PciDevice* device)
+    {
+        if (!device->Address.TryFindCapability((byte)PciCapabilityId.PciExpress, out uint pcieCap))
+        {
+            return false;
+        }
+
+        uint devCaps = device->Address.ReadConfig32(pcieCap + 0x04);
+        if ((devCaps & PcieDevCapFlrSupported) == 0)
+        {
+            return false;
+        }
+
+        uint* savedHeader = stackalloc uint[(int)PciConfigHeaderWords];
+        for (uint word = 0; word < PciConfigHeaderWords; word++)
+        {
+            savedHeader[word] = device->Address.ReadConfig32(word * 4);
+        }
+
+        uint deviceControl = device->Address.ReadConfig32(pcieCap + 0x08) & 0xFFFF;
+
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            if ((device->Address.ReadConfig32(pcieCap + 0x08) & PcieDevStatusPending) == 0)
+            {
+                break;
+            }
+            Scheduler.Sleep(10);
+        }
+
+        device->Address.WriteConfig32(pcieCap + 0x08, deviceControl | PcieDevCtlInitiateFlr);
+        Scheduler.Sleep(100);
+
+        bool cameBack = false;
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            if (device->Address.ReadConfig32(PciConfigRegister.VendorDeviceId) == savedHeader[0])
+            {
+                cameBack = true;
+                break;
+            }
+            Scheduler.Sleep(10);
+        }
+
+        if (!cameBack)
+        {
+            return false;
+        }
+
+        for (uint word = 4; word < 10; word++)
+        {
+            device->Address.WriteConfig32(word * 4, savedHeader[word]);
+        }
+
+        device->Address.WriteConfig32(0x30, savedHeader[12]); // Expansion ROM BAR
+        device->Address.WriteConfig32(0x3C, savedHeader[15]); // Interrupt line / pin
+        device->Address.WriteConfig32(pcieCap + 0x08, deviceControl);
+        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, (uint)PciCommandFlags.InterruptDisable);
+        return true;
+    }
+
+    private static bool ResetNvmeControllerLocked(PciDevice* device)
+    {
+        if (device->BarPhysicalAddresses[0] == 0 || device->BarSizes[0] < 0x2000)
+        {
+            return false;
+        }
+
+        if (device->NvmeResetAlias.IsZero)
+        {
+            device->NvmeResetAlias = PageTableManager.MapMmioAlias(
+                new PhysicalAddress(device->BarPhysicalAddresses[0]),
+                device->BarSizes[0]);
+        }
+
+        if (device->NvmeResetAlias.IsZero)
+        {
+            return false;
+        }
+
+        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
+
+        byte* registers = device->NvmeResetAlias.ToPointer<byte>();
+        uint capLow = Mmio.Read32(registers, 0);
+        bool resetCompleted = false;
+
+        if (capLow != 0xFFFFFFFFu)
+        {
+            ulong timeoutMs = (((capLow >> 24) & 0xFF) + 1) * 500UL;
+            TscDeadline deadline = TscDeadline.AfterMilliseconds(timeoutMs);
+
+            Mmio.Write32(registers, NvmeRegisterConfig, 0); // CC.EN = 0
+            resetCompleted = true;
+
+            while ((Mmio.Read32(registers, NvmeRegisterStatus) & NvmeStatusReadyBit) != 0)
+            {
+                if (deadline.IsExpired)
+                {
+                    resetCompleted = false;
+                    break;
+                }
+                Processor.Pause();
+            }
+        }
+
+        device->Address.WriteConfig32(
+            PciConfigRegister.CommandStatus,
+            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
+
+        return resetCompleted;
+    }
+
+    private static bool QuiesceLocked(PciDevice* device)
+    {
+        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfig32(
+            PciConfigRegister.CommandStatus,
+            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
+
+        if (FunctionLevelResetLocked(device))
+        {
+            return true;
+        }
+
+        return device->ClassCode == PciClassNvme && ResetNvmeControllerLocked(device);
+    }
+
+    private static void ReleaseRefCountLocked(PciDevice* device)
+    {
+        if (device->RefCount != 0)
+        {
+            device->RefCount--;
+        }
+
+        if (device->RefCount == 0 && !device->IsPoisoned)
+        {
+            device->IsClaimed = false;
+        }
+    }
+
+    public static void ReleaseBarReference(PciDevice* device)
+    {
+        using (Locks.DeviceTable.Enter())
+        {
+            ReleaseRefCountLocked(device);
+        }
+    }
+
+    public static void Close(PciDevice* device)
+    {
+        ulong* rawPins = stackalloc ulong[PciDevice.MaxPinnedBuffers];
+        var pinnedToRelease = (MemoryObject**)rawPins;
+        uint releaseCount = 0;
+
+        using (Locks.DeviceTable.Enter())
+        {
+            bool stopped = QuiesceLocked(device);
+            DisableMsixLocked(device);
+
+            if (stopped)
+            {
+                releaseCount = device->DrainPins(pinnedToRelease, PciDevice.MaxPinnedBuffers);
+            }
+            else
+            {
+                device->IsPoisoned = true;
+            }
+
+            ReleaseRefCountLocked(device);
+        }
+
+        for (uint i = 0; i < releaseCount; i++)
+        {
+            pinnedToRelease[i]->Release();
+        }
+    }
+
+    // ------------------------------------------------------------ MSI-X
+
+    private static bool PageOverlapsRange(ulong pageOffset, ulong regionOffset, ulong regionLength) =>
+        regionLength != 0 &&
+        regionOffset < pageOffset + PhysicalMemoryAllocator.PageSize &&
+        pageOffset < regionOffset + regionLength;
+
+    private static void ParseMsixCapabilityLocked(PciDevice* device)
+    {
+        device->MsixCapabilityOffset = 0;
+        device->MsixVectorCount = 0;
+
+        if (!device->Address.TryFindCapability((byte)PciCapabilityId.Msix, out uint capOffset))
+        {
+            return;
+        }
+
+        uint vectorCount = ((device->Address.ReadConfig32(capOffset) >> 16) & MsixControlSizeMask) + 1;
+        uint tableInfo = device->Address.ReadConfig32(capOffset + 0x04);
+        uint pbaInfo = device->Address.ReadConfig32(capOffset + 0x08);
+
+        uint tableBar = tableInfo & 7u;
+        uint pbaBar = pbaInfo & 7u;
+        uint tableOffset = tableInfo & ~7u;
+        uint pbaOffset = pbaInfo & ~7u;
+
+        ulong tableBytes = (ulong)vectorCount * (ulong)sizeof(MsixTableEntry);
+        ulong pbaBytes = (((ulong)vectorCount + 63) / 64) * 8;
+
+        if (tableBar >= PciDevice.BarCount || pbaBar >= PciDevice.BarCount) return;
+        if (device->BarSizes[tableBar] == 0 || (ulong)tableOffset + tableBytes > device->BarSizes[tableBar]) return;
+        if (device->BarSizes[pbaBar] == 0 || (ulong)pbaOffset + pbaBytes > device->BarSizes[pbaBar]) return;
+
+        device->MsixCapabilityOffset = capOffset;
+        device->MsixVectorCount = vectorCount;
+        device->MsixTableBar = tableBar;
+        device->MsixTableOffset = tableOffset;
+        device->MsixPbaBar = pbaBar;
+        device->MsixPbaOffset = pbaOffset;
+    }
+
+    private static void MaskAllMsixEntries(PciDevice* device)
+    {
+        MsixTableEntry* entries = device->MsixTableAlias.ToPointer<MsixTableEntry>();
+        for (uint i = 0; i < device->MsixVectorCount; i++)
+        {
+            Mmio.Write32(&entries[i].VectorControl, MsixTableEntry.MaskedBit);
+        }
+    }
+
+    private static bool ProgramMsixEntryLocked(PciDevice* device, uint entryIndex, uint vector)
+    {
+        uint capOffset = device->MsixCapabilityOffset;
+        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfig32(
+            PciConfigRegister.CommandStatus,
+            command | (uint)(PciCommandFlags.MemorySpace | PciCommandFlags.InterruptDisable));
+
+        if (device->MsixTableAlias.IsZero)
+        {
+            var tablePhys = new PhysicalAddress(device->BarPhysicalAddresses[device->MsixTableBar] + device->MsixTableOffset);
+            device->MsixTableAlias = PageTableManager.MapMmioAlias(
+                tablePhys,
+                (ulong)device->MsixVectorCount * (ulong)sizeof(MsixTableEntry));
+        }
+
+        bool succeeded = !device->MsixTableAlias.IsZero;
+        if (succeeded)
+        {
+            uint headerWord = device->Address.ReadConfig32(capOffset);
+            uint control = headerWord >> 16;
+
+            if (!device->IsMsixEnabled)
+            {
+                uint maskedEnable = control | MsixControlEnable | MsixControlFunctionMask;
+                device->Address.WriteConfig32(capOffset, (headerWord & 0xFFFF) | (maskedEnable << 16));
+                MaskAllMsixEntries(device);
+                device->IsMsixEnabled = true;
+            }
+
+            MsixTableEntry* entry = device->MsixTableAlias.ToPointer<MsixTableEntry>() + entryIndex;
+            Mmio.Write32(&entry->VectorControl, MsixTableEntry.MaskedBit);
+            Mmio.Write32(&entry->MessageAddressLow, MsixMessageAddressBase | (LocalApic.BootstrapApicId << 12));
+            Mmio.Write32(&entry->MessageAddressHigh, 0);
+            Mmio.Write32(&entry->MessageData, vector);
+            Mmio.Write32(&entry->VectorControl, 0);
+
+            headerWord = device->Address.ReadConfig32(capOffset);
+            control = (headerWord >> 16) | MsixControlEnable;
+            control &= ~MsixControlFunctionMask;
+            device->Address.WriteConfig32(capOffset, (headerWord & 0xFFFF) | (control << 16));
+        }
+
+        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command | (uint)PciCommandFlags.InterruptDisable);
+        return succeeded;
+    }
+
+    private static void DisableMsixLocked(PciDevice* device)
+    {
+        if (device->IsMsixEnabled && !device->MsixTableAlias.IsZero)
+        {
+            uint capOffset = device->MsixCapabilityOffset;
+            uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+
+            device->Address.WriteConfig32(
+                PciConfigRegister.CommandStatus,
+                command | (uint)(PciCommandFlags.MemorySpace | PciCommandFlags.InterruptDisable));
+
+            MaskAllMsixEntries(device);
+
+            uint headerWord = device->Address.ReadConfig32(capOffset);
+            uint control = (headerWord >> 16) & ~(MsixControlEnable | MsixControlFunctionMask);
+            device->Address.WriteConfig32(capOffset, (headerWord & 0xFFFF) | (control << 16));
+            device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command | (uint)PciCommandFlags.InterruptDisable);
+        }
+
+        device->IsMsixEnabled = false;
+        for (uint i = 0; i < device->BoundIrqCount; i++)
+        {
+            InterruptObject.FromVector(device->BoundIrqVectors[i])->Release();
+        }
+        device->BoundIrqCount = 0;
+    }
+
+    // ------------------------------------------------------------ Ring Operations
+
+    public static int List(Process* process, ulong index, VirtualAddress userRecordAddress)
+    {
+        if (!process->IsTrusted)
+        {
+            return (int)KernelStatus.NoCapability;
+        }
+
+        if (index >= s_deviceCount)
+        {
+            return 0;
+        }
+
+        if (!UserMemory.IsWritable(process->PageMapAddress, userRecordAddress, (ulong)sizeof(DeviceListRecord)))
+        {
+            return (int)KernelStatus.Fault;
+        }
+
+        PciDevice* device = s_devices + index;
+        DeviceListRecord record = default;
+        record.Location = device->Address.Packed;
+        record.ClassCode = device->ClassCode;
+        record.PciId = device->VendorDeviceId;
+
+        using (Locks.DeviceTable.Enter())
+        {
+            record.State = GetStateLocked(device);
+        }
+
+        return UserMemory.CopyToUser(process->PageMapAddress, userRecordAddress, &record, (ulong)sizeof(DeviceListRecord))
+            ? 1
+            : (int)KernelStatus.Fault;
+    }
+
+    public static int Open(Process* process, ulong classCodeFilter, ulong matchIndex, ulong flags)
+    {
+        if (!process->IsTrusted) return (int)KernelStatus.NoCapability;
+        if (!process->Handles.IsInitialized || flags != 0) return (int)KernelStatus.Invalid;
+
+        if (!process->Handles.TryAllocateSlot(out int slot))
+        {
+            return (int)KernelStatus.Busy;
+        }
+
+        using (Locks.DeviceTable.Enter())
+        {
+            ulong matchCount = 0;
+            for (uint i = 0; i < s_deviceCount; i++)
+            {
+                PciDevice* device = s_devices + i;
+                if (classCodeFilter != 0xFFFFFFFFu && device->ClassCode != (uint)classCodeFilter)
+                {
+                    continue;
+                }
+
+                if (matchCount++ != matchIndex)
+                {
+                    continue;
+                }
+
+                if (GetStateLocked(device) != DeviceState.Free)
+                {
+                    return (int)KernelStatus.Busy;
+                }
+
+                if (!device->IsSized)
+                {
+                    ProbeBarsAndMsixLocked(device);
+                }
+
+                device->IsClaimed = true;
+                device->RefCount = 1;
+                device->PinCount = 0;
+
+                process->Handles[slot] = Handle.CreateDevice(
+                    device,
+                    HandleRights.Map | HandleRights.Dma | HandleRights.Irq | HandleRights.Control | HandleRights.Transfer);
+                return slot;
+            }
+
+            return (int)KernelStatus.NotFound;
+        }
+    }
+
+    public static KernelStatus GetInfo(Process* process, ulong deviceSlot, VirtualAddress userInfoAddress)
+    {
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Map, out Handle* deviceHandle, out KernelStatus error))
+        {
+            return error;
+        }
+
+        if (!UserMemory.IsWritable(process->PageMapAddress, userInfoAddress, (ulong)sizeof(DeviceInfoRecord)))
+        {
+            return KernelStatus.Fault;
+        }
+
+        PciDevice* device = deviceHandle->AsDevice();
+        DeviceInfoRecord info = default;
+        info.Location = device->Address.Packed;
+        info.ClassCode = device->ClassCode;
+        info.PciId = device->VendorDeviceId;
+
+        for (int i = 0; i < PciDevice.BarCount; i++)
+        {
+            info.BarPhysical[i] = device->BarPhysicalAddresses[i];
+            info.BarSize[i] = device->BarSizes[i];
+        }
+
+        return UserMemory.CopyToUser(process->PageMapAddress, userInfoAddress, &info, (ulong)sizeof(DeviceInfoRecord))
+            ? KernelStatus.Ok
+            : KernelStatus.Fault;
+    }
+
+    public static int OpenBar(Process* process, ulong deviceSlot, ulong barIndex)
+    {
+        if (!process->Handles.IsInitialized) return (int)KernelStatus.Invalid;
+
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Map, out Handle* deviceHandle, out KernelStatus error))
+        {
+            return (int)error;
+        }
+
+        if (barIndex >= PciDevice.BarCount) return (int)KernelStatus.OutOfRange;
+
+        PciDevice* device = deviceHandle->AsDevice();
+        ulong physicalBase = device->BarPhysicalAddresses[barIndex];
+        ulong barSize = device->BarSizes[barIndex];
+
+        if (physicalBase == 0 || barSize == 0) return (int)KernelStatus.NotFound;
+        if (barSize < PhysicalMemoryAllocator.PageSize || (physicalBase & 0xFFF) != 0) return (int)KernelStatus.OutOfRange;
+
+        ulong pageCount = (barSize + 4095) >> 12;
+        if (pageCount > MemoryObject.MaxPagesPerObject) return (int)KernelStatus.TooBig;
+
+        if (!process->Handles.TryAllocateSlot(out int slot)) return (int)KernelStatus.Busy;
+        if (!KernelHeap.TryAllocateZeroed(out MemoryObject* barObject)) return (int)KernelStatus.OutOfMemory;
+        if (!KernelHeap.TryAllocate(pageCount, out barObject->Frames))
+        {
+            KernelHeap.Free(barObject);
+            return (int)KernelStatus.OutOfMemory;
+        }
+
+        ulong tableBytes = (ulong)device->MsixVectorCount * (ulong)sizeof(MsixTableEntry);
+        ulong pbaBytes = (((ulong)device->MsixVectorCount + 63) / 64) * 8;
+
+        for (ulong i = 0; i < pageCount; i++)
+        {
+            ulong pageOffset = i * PhysicalMemoryAllocator.PageSize;
+            bool overlapsMsix = device->MsixVectorCount != 0 &&
+                ((barIndex == device->MsixTableBar && PageOverlapsRange(pageOffset, device->MsixTableOffset, tableBytes)) ||
+                 (barIndex == device->MsixPbaBar && PageOverlapsRange(pageOffset, device->MsixPbaOffset, pbaBytes)));
+
+            barObject->Frames[i] = overlapsMsix ? 0UL : physicalBase + pageOffset;
+        }
+
+        barObject->PageCount = (uint)pageCount;
+        barObject->RefCount = 1;
+        barObject->IsMmio = true;
+        barObject->OwnerDevice = device;
+
+        using (Locks.DeviceTable.Enter())
+        {
+            device->RefCount++;
+        }
+
+        process->Handles[slot] = Handle.CreateMemory(
+            barObject,
+            HandleRights.Read | HandleRights.Write | HandleRights.Map); // No Transfer: BAR cannot outlive Device
+        return slot;
+    }
+
+    public static KernelStatus Control(Process* process, ulong deviceSlot, ulong rawFlags)
+    {
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Control, out Handle* deviceHandle, out KernelStatus error))
+        {
+            return error;
+        }
+
+        const ulong AllowedMask = (ulong)(DeviceControlFlags.MemoryDecode | DeviceControlFlags.BusMaster);
+        if ((rawFlags & ~AllowedMask) != 0) return KernelStatus.Invalid;
+
+        var flags = (DeviceControlFlags)rawFlags;
+        PciDevice* device = deviceHandle->AsDevice();
+
+        using (Locks.DeviceTable.Enter())
+        {
+            uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+            command &= ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster);
+            command |= (uint)PciCommandFlags.InterruptDisable;
+
+            if ((flags & DeviceControlFlags.MemoryDecode) != 0) command |= (uint)PciCommandFlags.MemorySpace;
+            if ((flags & DeviceControlFlags.BusMaster) != 0) command |= (uint)PciCommandFlags.BusMaster;
+
+            device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command);
+        }
+
+        return KernelStatus.Ok;
+    }
+
+    public static int BindIrq(Process* process, ulong deviceSlot, ulong entryIndex)
+    {
+        if (!process->Handles.IsInitialized) return (int)KernelStatus.Invalid;
+
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Irq, out Handle* deviceHandle, out KernelStatus error))
+        {
+            return (int)error;
+        }
+
+        if (entryIndex > MaxMsixTableIndex) return (int)KernelStatus.OutOfRange;
+        if (!process->Handles.TryAllocateSlot(out int slot)) return (int)KernelStatus.Busy;
+
+        PciDevice* device = deviceHandle->AsDevice();
+        using (Locks.DeviceTable.Enter())
+        {
+            if (!LocalApic.IsActive || !Scheduler.IsReady || device->MsixVectorCount == 0)
+            {
+                return (int)KernelStatus.NotFound;
+            }
+
+            if (entryIndex >= device->MsixVectorCount) return (int)KernelStatus.OutOfRange;
+            if (device->BoundIrqCount >= PciDevice.MaxBoundIrqs) return (int)KernelStatus.Full;
+
+            uint entry = (uint)entryIndex;
+            for (uint i = 0; i < device->BoundIrqCount; i++)
+            {
+                if (device->BoundIrqEntries[i] == entry) return (int)KernelStatus.Busy;
+            }
+
+            InterruptObject* binding = InterruptObject.Allocate(device, entry);
+            if (binding == null) return (int)KernelStatus.Full;
+
+            if (!ProgramMsixEntryLocked(device, entry, binding->Vector))
+            {
+                binding->Release();
+                return (int)KernelStatus.IOError;
+            }
+
+            device->BoundIrqEntries[device->BoundIrqCount] = entry;
+            device->BoundIrqVectors[device->BoundIrqCount] = binding->Vector;
+            device->BoundIrqCount++;
+
+            process->Handles[slot] = Handle.CreateIrq(binding, binding->Generation, HandleRights.Wait | HandleRights.Irq);
+            return slot;
+        }
+    }
+
+    public static int MapDma(
+        Process* process,
+        ulong deviceSlot,
+        ulong memorySlot,
+        VirtualAddress userFrameArrayAddress,
+        ulong arrayCapacity)
+    {
+        if (!process->Handles.IsInitialized) return (int)KernelStatus.Invalid;
+
+        if (!TryGetDmaArguments(process, deviceSlot, memorySlot, out PciDevice* device, out MemoryObject* memory, out KernelStatus error))
+        {
+            return (int)error;
+        }
+
+        ulong copyCount = arrayCapacity < memory->PageCount ? arrayCapacity : memory->PageCount;
+        if (copyCount != 0 && !UserMemory.IsWritable(process->PageMapAddress, userFrameArrayAddress, copyCount * sizeof(ulong)))
+        {
+            return (int)KernelStatus.Fault;
+        }
+
+        using (Locks.DeviceTable.Enter())
+        {
+            if (!device->IsPinned(memory))
+            {
+                if (!device->AddPin(memory)) return (int)KernelStatus.Full;
+                Processor.Xadd(&memory->RefCount, 1u);
+            }
+        }
+
+        if (copyCount != 0 &&
+            !UserMemory.CopyToUser(process->PageMapAddress, userFrameArrayAddress, memory->Frames, copyCount * sizeof(ulong)))
+        {
+            return (int)KernelStatus.Fault;
+        }
+
+        return (int)memory->PageCount;
+    }
+
+    public static KernelStatus UnmapDma(Process* process, ulong deviceSlot, ulong memorySlot)
+    {
+        if (!process->Handles.IsInitialized) return KernelStatus.Invalid;
+
+        if (!TryGetDmaArguments(process, deviceSlot, memorySlot, out PciDevice* device, out MemoryObject* memory, out KernelStatus error))
+        {
+            return error;
+        }
+
+        bool removed;
+        using (Locks.DeviceTable.Enter())
+        {
+            removed = device->RemovePin(memory);
+        }
+
+        if (!removed) return KernelStatus.NotFound;
+
+        memory->Release();
+        return KernelStatus.Ok;
+    }
+
+    private static bool TryGetDmaArguments(
+        Process* process,
+        ulong deviceSlot,
+        ulong memorySlot,
+        out PciDevice* device,
+        out MemoryObject* memory,
+        out KernelStatus error)
+    {
+        device = null;
+        memory = null;
+
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Dma, out Handle* deviceHandle, out error))
+        {
+            return false;
+        }
+
+        if (!process->Handles.TryGet(memorySlot, HandleKind.Memory, HandleRights.Read | HandleRights.Write, out Handle* memHandle, out error))
+        {
+            return false;
+        }
+
+        MemoryObject* candidate = memHandle->AsMemory();
+        if (candidate->IsMmio || candidate->IsSurface)
+        {
+            error = KernelStatus.Invalid;
+            return false;
+        }
+
+        device = deviceHandle->AsDevice();
+        memory = candidate;
+        return true;
+    }
+}

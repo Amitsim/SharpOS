@@ -1,701 +1,661 @@
-using System;
+// Initial user-space process: root shell, daemon supervisor, and PCI/Block/FS launchpad.
+
+using SharpKernel.Abi;
 
 namespace UserSpace.Init;
 
-static unsafe class Program
+internal static unsafe class Program
 {
-    const int ROOT = 0;
-    static int blkMaster = -1, fsMaster = -1, blkdPh = -1, fatdPh = -1;
-    static uint inSlot;
-    static bool haveIn;
-    static int fails;
+    private const int RootDirectorySlot = 0;
 
-    static bool StrEq(byte* a, string s)
-    {
-        unchecked
-        {
-            int i = 0;
-            for (; i < s.Length; i++)
-                if (a[i] != (byte)s[i]) return false;
-            return a[i] == 0;
-        }
-    }
+    private static int s_blockMaster = -1;
+    private static int s_fsMaster = -1;
+    private static int s_blkdPid = -1;
+    private static int s_fatdPid = -1;
 
-    static bool StartsWith(byte* a, string s)
-    {
-        unchecked
-        {
-            for (int i = 0; i < s.Length; i++)
-                if (a[i] != (byte)s[i]) return false;
-            return true;
-        }
-    }
+    private static uint s_inputSlot;
+    private static bool s_hasInput;
+    private static int s_testFailures;
 
-    static uint GetKey()
+    private static int s_stackDevIndex = -1;
+    private static ulong s_stackLba;
+    private static ulong s_stackCount;
+    private static bool s_stackWritable;
+    private static bool s_isSupervising;
+    private static int s_supervisionFailures;
+
+    private static uint ReadKey()
     {
-        unchecked
+        ChannelMessageRecord record = default;
+        while (true)
         {
-            uint* rec = stackalloc uint[16];
-            while (true)
+            if (!s_hasInput)
             {
-                if (!haveIn)
+                int slot = Syscall.InputOpen();
+                if (slot < 0)
                 {
-                    int s = Sys.InputOpen();
-                    if (s < 0) { Sys.Sleep(100); continue; }
-                    inSlot = (uint)s;
-                    haveIn = true;
+                    Syscall.Sleep(100);
+                    continue;
                 }
-                if (stWatch)
-                {
-                    ulong mask = 1UL << (int)inSlot;
-                    if (blkdPh >= 0) mask |= 1UL << blkdPh;
-                    if (fatdPh >= 0) mask |= 1UL << fatdPh;
-                    int w = Sys.WaitAny(mask);
-                    if (w == blkdPh || w == fatdPh) { Supervise(); continue; }
-                }
-                else Sys.ChanWait((int)inSlot);
-                int r = Sys.ChanRecv((int)inSlot, rec);
-                if (r == 1 && rec[0] == 1) return rec[4];  // EvKeyDown: payload word 0 = key
-                if (r == Abi.EClosed) { Sys.Close((int)inSlot); haveIn = false; }
+                s_inputSlot = (uint)slot;
+                s_hasInput = true;
             }
-        }
-    }
 
-    static void ReadLine(byte* line, int max)
-    {
-        unchecked
-        {
-            int n = 0;
-            byte c;
-            while (true)
+            if (s_isSupervising)
             {
-                uint k = GetKey();
-                if (k == '\n') { c = (byte)'\n'; Sys.Write(&c, 1); line[n] = 0; return; }
-                if (k == '\b') { if (n > 0) { n--; Sys.Print("\b \b"); } continue; }
-                if (k >= ' ' && k < 0x7F && n < max - 1)
+                ulong mask = 1UL << (int)s_inputSlot;
+                if (s_blkdPid >= 0) mask |= 1UL << s_blkdPid;
+                if (s_fatdPid >= 0) mask |= 1UL << s_fatdPid;
+
+                int readySlot = Syscall.WaitAny(mask);
+                if (readySlot == s_blkdPid || readySlot == s_fatdPid)
                 {
-                    line[n++] = (byte)k; c = (byte)k; Sys.Write(&c, 1);
+                    CheckSupervisor();
+                    continue;
                 }
             }
+            else
+            {
+                Syscall.ChannelWait((int)s_inputSlot);
+            }
+
+            int status = Syscall.ChannelReceive((int)s_inputSlot, &record);
+            if (status == 1 && record.Type == 1) // EventKeyDown
+            {
+                return *(uint*)record.Data;
+            }
+
+            if (status == (int)KernelStatus.Closed)
+            {
+                Syscall.Close((int)s_inputSlot);
+                s_hasInput = false;
+            }
         }
     }
 
-    static int Split(byte* s)
+    private static void ReadCommandLine(byte* lineBuffer, int maxCapacity)
     {
-        unchecked
+        int length = 0;
+        byte charByte;
+
+        while (true)
         {
-            byte* start = s, d = s;
-            bool inWord = false;
-            for (; *s != 0; s++)
+            uint key = ReadKey();
+            if (key == '\n')
             {
-                if (*s == (byte)' ')
+                charByte = (byte)'\n';
+                Syscall.Write(&charByte, 1);
+                lineBuffer[length] = 0;
+                return;
+            }
+
+            if (key == '\b')
+            {
+                if (length > 0)
                 {
-                    if (inWord) { *d++ = 0; inWord = false; }
+                    length--;
+                    Syscall.Print("\b \b");
                 }
-                else
+                continue;
+            }
+
+            if (key >= ' ' && key < 0x7F && length < maxCapacity - 1)
+            {
+                lineBuffer[length++] = (byte)key;
+                charByte = (byte)key;
+                Syscall.Write(&charByte, 1);
+            }
+        }
+    }
+
+    private static int TokenizeArguments(byte* buffer)
+    {
+        byte* start = buffer;
+        byte* dest = buffer;
+        bool inToken = false;
+
+        for (; *buffer != 0; buffer++)
+        {
+            if (*buffer == (byte)' ')
+            {
+                if (inToken)
                 {
-                    inWord = true;
-                    *d++ = *s;
-                }
-            }
-            if (inWord) *d++ = 0;
-            return (int)(d - start);
-        }
-    }
-
-    static int SpawnLine(byte* line, bool kb, ulong quota)
-    {
-        unchecked
-        {
-            byte* blk = stackalloc byte[256];
-            int n = 0;
-            while (line[n] != 0 && n < 250) n++;
-            if (line[n] != 0) return Abi.E2Big;
-            for (int i = 0; i <= n; i++) blk[i] = line[i];
-            n = Split(blk);
-            if (n == 0) return Abi.EInval;
-
-            int nameLen = 0;
-            while (blk[nameLen] != 0) nameLen++;
-            int f = Sys.OpenAt(ROOT, blk, nameLen);
-            if (f < 0) return f;
-
-            byte* hb = stackalloc byte[16];
-            SpawnH* hl = (SpawnH*)hb;
-            hl[0].Slot = ROOT;
-            hl[0].Mask = (uint)(Right.Read | Right.Lookup);
-            int hn = 1;
-
-            int ci = -1;
-            if (kb)
-            {
-                int s = Sys.InputOpen();
-                if (s >= 0)
-                {
-                    ci = s;
-                    hl[1].Slot = (uint)ci;
-                    hl[1].Mask = 0;
-                    hn = 2;
-                }
-            }
-
-            int ph = Sys.Spawn(f, blk, n, hl, hn, quota);
-            Sys.Close(f);
-            if (kb && ci >= 0)
-            {
-                if (haveIn) Sys.Close((int)inSlot);
-                if (ph < 0) { inSlot = (uint)ci; haveIn = true; }
-                else haveIn = false;
-            }
-            return ph;
-        }
-    }
-
-    static int SpawnLit(string s, bool kb, ulong quota)
-    {
-        unchecked
-        {
-            byte* b = stackalloc byte[128];
-            int n = 0;
-            while (n < s.Length && n < 127) { b[n] = (byte)s[n]; n++; }
-            b[n] = 0;
-            return SpawnLine(b, kb, quota);
-        }
-    }
-
-    static void CmdRun(byte* line)
-    {
-        unchecked
-        {
-            int ph = SpawnLine(line, true, 0);
-            if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); return; }
-            Sys.Wait(ph);
-            uint* info = stackalloc uint[4];
-            Sys.HandleInfo(ph, info);
-            Sys.Print(info[2] == 1 ? "exited, code " : "killed, code ");
-            Sys.PrintI((long)info[3]);
-            Sys.Print("\n");
-            Sys.Close(ph);
-        }
-    }
-
-    static void CmdLs(byte* path)
-    {
-        unchecked
-        {
-            int n = 0;
-            while (path[n] != 0) n++;
-            int d = Sys.OpenAt(ROOT, path, n);
-            if (d < 0) { Sys.Print("cannot open\n"); return; }
-            uint* rec = stackalloc uint[68]; // 272 bytes
-            while (Sys.ReadDir(d, rec) == 1)
-            {
-                Sys.Print((rec[1] & 0x10) != 0 ? "  <DIR>  " : "         ");
-                Sys.Print((byte*)rec + 12);
-                Sys.Print("\n");
-            }
-            Sys.Close(d);
-        }
-    }
-
-    static void CmdCat(byte* path)
-    {
-        unchecked
-        {
-            int n = 0;
-            while (path[n] != 0) n++;
-            int f = Sys.OpenAt(ROOT, path, n);
-            if (f < 0) { Sys.Print("cannot open\n"); return; }
-            byte* buf = stackalloc byte[512];
-            int got;
-            while ((got = Sys.Read(f, buf, 512)) > 0) Sys.Write(buf, got);
-            Sys.Print("\n");
-            Sys.Close(f);
-        }
-    }
-
-    static void CmdDevs()
-    {
-        unchecked
-        {
-            uint* rec = stackalloc uint[8];
-            for (uint i = 0; Sys.DevList(i, rec) == 1; i++)
-            {
-                Sys.PrintI(i); Sys.Print(": loc "); Sys.PrintHex(rec[0]);
-                Sys.Print(" class "); Sys.PrintHex(rec[1]);
-                Sys.Print(" id "); Sys.PrintHex(rec[2]);
-                Sys.Print(rec[3] == 0 ? " free\n" : rec[3] == 1 ? " claimed\n" : " kernel\n");
-            }
-        }
-    }
-
-    static void CmdDevRun(string prog, byte* arg)
-    {
-        unchecked
-        {
-            uint idx = ParseUint(arg);
-            int d = Sys.DevOpen(0xFFFFFFFF, idx);
-            if (d < 0) { Sys.Print("devopen failed: "); Sys.PrintI(d); Sys.Print("\n"); return; }
-
-            byte* name = stackalloc byte[32];
-            for (int i = 0; i < prog.Length; i++) name[i] = (byte)prog[i];
-            name[prog.Length] = 0;
-
-            int f = Sys.OpenAt(ROOT, name, prog.Length);
-            if (f < 0) { Sys.Print("cannot open "); Sys.Print(prog); Sys.Print("\n"); Sys.Close(d); return; }
-
-            byte* hb = stackalloc byte[16];
-            SpawnH* hl = (SpawnH*)hb;
-            hl[0].Slot = (uint)d;
-            hl[0].Mask = 0;
-            int ph = Sys.Spawn(f, name, prog.Length + 1, hl, 1, 0);
-            Sys.Close(f);
-            if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(d); return; }
-
-            Sys.Wait(ph);
-            uint* info = stackalloc uint[4];
-            Sys.HandleInfo(ph, info);
-            Sys.Print(info[2] == 1 ? "exited, code " : "killed, code ");
-            Sys.PrintI((long)info[3]);
-            Sys.Print("\n");
-            Sys.Close(ph);
-        }
-    }
-
-    static void Check(string name, bool ok)
-    {
-        unchecked
-        {
-            if (!ok) fails++;
-            Sys.Print(ok ? "  ok   " : "  FAIL ");
-            Sys.Print(name);
-            Sys.Print("\n");
-        }
-    }
-
-    static void CmdSelftest()
-    {
-        unchecked
-        {
-            uint* info = stackalloc uint[4];
-            int ph = SpawnLit("child.elf one two", false, 0);
-            Check("spawn child.elf", ph >= 0);
-            if (ph >= 0)
-            {
-                Sys.Wait(ph); Sys.HandleInfo(ph, info);
-                Check("exit code 42 through the handle", info[2] == 1 && info[3] == 42);
-                Sys.Close(ph);
-            }
-
-            ph = SpawnLit("spin.elf", false, 0);
-            if (ph >= 0)
-            {
-                Sys.Sleep(50); Sys.HandleInfo(ph, info);
-                Check("spin.elf running", info[2] == 0);
-                Check("kill", Sys.Kill(ph) == 0);
-                Sys.Wait(ph); Sys.HandleInfo(ph, info);
-                Check("state killed", info[2] == 2);
-                Sys.Close(ph);
-            }
-
-            Check("quota above the parent's budget refused", SpawnLit("child.elf", false, 1000000) == Abi.EQuota);
-            ph = SpawnLit("child.elf", false, 64);
-            Check("minimum quota still runs a child", ph >= 0);
-            if (ph >= 0) { Sys.Wait(ph); Sys.Close(ph); }
-
-            int* slots = stackalloc int[12];
-            int n = 0;
-            int err = 0;
-            while (n < 12)
-            {
-                int s = SpawnLit("spin.elf", false, 0);
-                if (s < 0) { err = s; break; }
-                slots[n] = s;
-                n++;
-            }
-            Check("parent budget runs out with EQuota", n >= 4 && n < 12 && err == Abi.EQuota);
-            for (int i = 0; i < n; i++) { Sys.Kill(slots[i]); Sys.Wait(slots[i]); Sys.Close(slots[i]); }
-            ph = SpawnLit("child.elf", false, 0);
-            if (ph < 0) { Sys.Print("spawn err "); Sys.PrintI(-ph); Sys.Print("\n"); }
-            Check("budget refunded after the children died", ph >= 0);
-            if (ph >= 0) { Sys.Wait(ph); Sys.Close(ph); }
-            Sys.Print("selftest done\n");
-        }
-    }
-
-    static uint ParseUint(byte* s)
-    {
-        unchecked
-        {
-            uint v = 0;
-            while (*s == (byte)' ') s++;
-            while (*s >= (byte)'0' && *s <= (byte)'9') { v = v * 10 + (uint)(*s - (byte)'0'); s++; }
-            return v;
-        }
-    }
-
-    static void CmdStress(byte* arg)
-    {
-        unchecked
-        {
-            uint rounds = ParseUint(arg);
-            if (rounds == 0) rounds = 10;
-
-            int* bg = stackalloc int[8];
-            int nbg = 0;
-            for (int i = 0; i < 4; i++)
-            {
-                int s = SpawnLit("spin.elf", false, 128);
-                if (s < 0) break;
-                bg[nbg] = s;
-                nbg++;
-            }
-            Sys.Print("stress: "); Sys.PrintI(nbg); Sys.Print(" background spinners\n");
-
-            uint bad = 0;
-            for (uint r = 1; r <= rounds; r++)
-            {
-                fails = 0;
-                CmdSelftest();
-                if (fails != 0)
-                {
-                    bad++;
-                    Sys.Print("round "); Sys.PrintI(r); Sys.Print(" FAILED, checks failed: ");
-                    Sys.PrintI(fails); Sys.Print("\n");
+                    *dest++ = 0;
+                    inToken = false;
                 }
             }
-
-            for (int i = 0; i < nbg; i++) { Sys.Kill(bg[i]); Sys.Wait(bg[i]); Sys.Close(bg[i]); }
-
-            Sys.Print("stress: "); Sys.PrintI(rounds); Sys.Print(" rounds, ");
-            Sys.PrintI(bad); Sys.Print(bad != 0 ? " failed\nstress FAIL\n" : " failed\nstress PASS\n");
+            else
+            {
+                inToken = true;
+                *dest++ = *buffer;
+            }
         }
+
+        if (inToken) *dest++ = 0;
+        return (int)(dest - start);
     }
 
-    // Like SpawnLine, but the child gets up to two of OUR handles (moved) instead of the root: slot 0 = h0, slot 1 = h1.
-    static int SpawnH2(byte* line, int h0, int h1)
+    private static int SpawnProcess(byte* commandLine, SpawnHandleEntry* handles, int handleCount, ulong quotaPages = 0)
     {
-        byte* blk = stackalloc byte[256];
-        int n = 0;
-        while (line[n] != 0 && n < 250) n++;
-        if (line[n] != 0) return Abi.E2Big;
-        for (int i = 0; i <= n; i++) blk[i] = line[i];
-        n = Split(blk);
-        if (n == 0) return Abi.EInval;
+        byte* argBlock = stackalloc byte[256];
+        int len = 0;
+        while (commandLine[len] != 0 && len < 250) len++;
+        if (commandLine[len] != 0) return (int)KernelStatus.TooBig;
+
+        for (int i = 0; i <= len; i++) argBlock[i] = commandLine[i];
+        int blockBytes = TokenizeArguments(argBlock);
+        if (blockBytes == 0) return (int)KernelStatus.Invalid;
+
         int nameLen = 0;
-        while (blk[nameLen] != 0) nameLen++;
-        int f = Sys.OpenAt(ROOT, blk, nameLen);
-        if (f < 0) return f;
+        while (argBlock[nameLen] != 0) nameLen++;
 
-        byte* hb = stackalloc byte[16];
-        SpawnH* hl = (SpawnH*)hb;
-        int hn = 0;
-        if (h0 >= 0) { hl[hn].Slot = (uint)h0; hl[hn].Mask = 0; hn++; }
-        if (h1 >= 0) { hl[hn].Slot = (uint)h1; hl[hn].Mask = 0; hn++; }
-        int ph = Sys.Spawn(f, blk, n, hl, hn, 0);
-        Sys.Close(f);
-        return ph;
+        int file = Syscall.OpenAt(RootDirectorySlot, argBlock, nameLen);
+        if (file < 0) return file;
+
+        int pid = Syscall.ProcessSpawn(file, argBlock, blockBytes, handles, handleCount, quotaPages);
+        Syscall.Close(file);
+        return pid;
     }
 
-    static void WaitPrint(int ph)
+    private static int SpawnWithHandles(byte* commandLine, int h0, int h1)
     {
-        Sys.Wait(ph);
-        uint* info = stackalloc uint[4];
-        Sys.HandleInfo(ph, info);
-        Sys.Print(info[2] == 1 ? "exited, code " : "killed, code ");
-        Sys.PrintI((long)info[3]);
-        Sys.Print("\n");
-        Sys.Close(ph);
+        byte* rawHandles = stackalloc byte[16];
+        var handles = (SpawnHandleEntry*)rawHandles;
+        int count = 0;
+        if (h0 >= 0) { handles[count].Slot = (uint)h0; handles[count].RightsMask = 0; count++; }
+        if (h1 >= 0) { handles[count].Slot = (uint)h1; handles[count].RightsMask = 0; count++; }
+
+        return SpawnProcess(commandLine, handles, count);
     }
 
-    static byte* SkipNum(byte* s) { while (*s == (byte)' ') s++; while (*s >= (byte)'0' && *s <= (byte)'9') s++; return s; }
-
-    static void CmdBlkd(byte* arg)          // blkd <device index from '\''devs'\''> [w]
+    private static int SpawnWithHandles(string command, int h0, int h1)
     {
-        uint idx = ParseUint(arg);
-        byte* rest = SkipNum(arg);
-        bool w = false;
-        while (*rest == (byte)' ') rest++;
-        if (*rest == (byte)'w') w = true;
-
-        int d = Sys.DevOpen(0xFFFFFFFF, idx);
-        if (d < 0) { Sys.Print("devopen failed: "); Sys.PrintI(d); Sys.Print("\n"); return; }
-        int cc = Sys.ChanCreate();
-        if (cc < 0) { Sys.Close(d); Sys.Print("chancreate failed\n"); return; }
-        int m0 = cc & 0xFFFF, m1 = cc >> 16;
-
-        byte* line = stackalloc byte[24];
-        string s = w ? "blkd.elf -w" : "blkd.elf";
-        for (int i = 0; i < s.Length; i++) line[i] = (byte)s[i];
-        line[s.Length] = 0;
-        int ph = SpawnH2(line, d, m1);
-        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(d); Sys.Close(m0); Sys.Close(m1); return; }
-        blkMaster = m0; blkdPh = ph;
-        Sys.Print("blkd started\n");
+        byte* line = stackalloc byte[128];
+        Ascii.Copy(command, line, 128);
+        return SpawnWithHandles(line, h0, h1);
     }
 
-    static int stDev = -1, stFails;
-    static ulong stLba, stCnt;
-    static bool stW, stWatch;
-
-    static void CopyLit(string s, byte* d) { for (int i = 0; i < s.Length; i++) d[i] = (byte)s[i]; d[s.Length] = 0; }
-
-    static int StartBlkd(uint idx, bool w)
+    private static void WaitAndReportExit(int processHandle)
     {
-        int d = Sys.DevOpen(0xFFFFFFFF, idx);
-        if (d < 0) return d;
-        int cc = Sys.ChanCreate();
-        if (cc < 0) { Sys.Close(d); return cc; }
-        int m0 = cc & 0xFFFF, m1 = cc >> 16;
-        byte* line = stackalloc byte[24];
-        CopyLit(w ? "blkd.elf -w" : "blkd.elf", line);
-        int ph = SpawnH2(line, d, m1);
-        if (ph < 0) { Sys.Close(d); Sys.Close(m0); Sys.Close(m1); return ph; }
-        blkMaster = m0; blkdPh = ph;
-        return 0;
+        Syscall.ProcessWait(processHandle);
+        HandleInfoRecord info = default;
+        Syscall.HandleInfo(processHandle, &info);
+
+        Syscall.Print(info.Data0 == 1 ? "exited, code " : "killed, code ");
+        Syscall.PrintInt64((long)info.Data1);
+        Syscall.Print("\n");
+        Syscall.Close(processHandle);
     }
 
-    static int StartFatd(ulong lba, ulong cnt, bool w)
+    private static byte* SkipToNextNumber(byte* s)
     {
-        int sl = -1;
-        int rc = BlkClient.Slice(blkMaster, lba, cnt, w, &sl);        // writable only if blkd -w, and only if we ask
-        if (rc < 0) return rc;
-        int cc = Sys.ChanCreate();
-        if (cc < 0) { Sys.Close(sl); return cc; }
-        int f0 = cc & 0xFFFF, f1 = cc >> 16;
-        byte* line = stackalloc byte[16];
-        CopyLit("fatd.elf", line);
-        int ph = SpawnH2(line, sl, f1);
-        if (ph < 0) { Sys.Close(sl); Sys.Close(f0); Sys.Close(f1); return ph; }
-        fsMaster = f0; fatdPh = ph;
-        return 0;
+        while (*s == (byte)' ') s++;
+        while (*s >= (byte)'0' && *s <= (byte)'9') s++;
+        return s;
     }
 
-    // part = GPT slot + 1 (what the kernel's 'parts' prints), 0 = the whole disk. cnt = 0 means "to the end".
-    static int ResolvePart(uint part, ulong* lba, ulong* cnt)
+    private static bool IsProcessDead(int processHandle)
     {
-        if (part == 0) { *lba = 0; *cnt = 0; return 0; }
-        int whole = -1;
-        int rc = BlkClient.Slice(blkMaster, 0, 0, false, &whole);
-        if (rc < 0) return rc;
-        ulong f = 0, l = 0;
-        rc = UserGpt.Entry(whole, part - 1, &f, &l);
-        Sys.Close(whole);
-        if (rc < 0) return rc;
-        *lba = f; *cnt = l - f + 1;
-        return 0;
+        if (processHandle < 0) return false;
+        HandleInfoRecord info = default;
+        Syscall.HandleInfo(processHandle, &info);
+        return info.Data0 != 0; // 1 = exited, 2 = killed
     }
 
-    static bool Dead(int ph)
+    private static void CheckSupervisor()
     {
-        if (ph < 0) return false;
-        uint* i = stackalloc uint[4];
-        Sys.HandleInfo(ph, i);
-        return i[2] != 0;                                             // 1 exited, 2 killed
-    }
+        bool blkdDead = IsProcessDead(s_blkdPid);
+        bool fatdDead = IsProcessDead(s_fatdPid);
+        if (!blkdDead && !fatdDead) return;
 
-    static void Supervise()
-    {
-        bool bd = Dead(blkdPh), fd = Dead(fatdPh);
-        if (!bd && !fd) return;
-        if (stFails >= 3)
+        if (s_supervisionFailures >= 3)
         {
-            Sys.Print("supervisor: giving up after 3 restarts\n");
-            if (fsMaster >= 0) { Sys.Close(fsMaster); fsMaster = -1; }
-            if (fatdPh >= 0) { if (!fd) { Sys.Kill(fatdPh); Sys.Wait(fatdPh); } Sys.Close(fatdPh); fatdPh = -1; }
-            if (blkMaster >= 0) { Sys.Close(blkMaster); blkMaster = -1; }
-            if (blkdPh >= 0) { if (!bd) { Sys.Kill(blkdPh); Sys.Wait(blkdPh); } Sys.Close(blkdPh); blkdPh = -1; }
-            stWatch = false;
+            Syscall.Print("supervisor: giving up after 3 restart failures\n");
+            TeardownStack();
             return;
         }
-        stFails++;
-        Sys.Print(bd ? "supervisor: blkd died, restarting the stack\n" : "supervisor: fatd died, restarting it\n");
 
-        if (fatdPh >= 0)                                              // fatd first: its slice dies with blkd
+        s_supervisionFailures++;
+        Syscall.Print(blkdDead ? "supervisor: blkd died, restarting stack\n" : "supervisor: fatd died, restarting fatd\n");
+
+        if (s_fatdPid >= 0)
         {
-            if (!fd) { Sys.Kill(fatdPh); Sys.Wait(fatdPh); }
-            Sys.Close(fatdPh); fatdPh = -1;
+            if (!fatdDead) { Syscall.ProcessKill(s_fatdPid); Syscall.ProcessWait(s_fatdPid); }
+            Syscall.Close(s_fatdPid);
+            s_fatdPid = -1;
         }
-        if (fsMaster >= 0) { Sys.Close(fsMaster); fsMaster = -1; }
-        if (bd)
+
+        if (s_fsMaster >= 0)
         {
-            Sys.Close(blkdPh); blkdPh = -1;
-            if (blkMaster >= 0) { Sys.Close(blkMaster); blkMaster = -1; }
-            Sys.Sleep(100);                                           // the kernel quiesces the controller when the Dev handle dies
-            int rc = StartBlkd((uint)stDev, stW);
-            if (rc < 0) { Sys.Print("supervisor: blkd restart failed: "); Sys.PrintI(rc); Sys.Print("\n"); stWatch = false; return; }
+            Syscall.Close(s_fsMaster);
+            s_fsMaster = -1;
         }
-        int r2 = StartFatd(stLba, stCnt, stW);
-        if (r2 < 0) { Sys.Print("supervisor: fatd restart failed: "); Sys.PrintI(r2); Sys.Print("\n"); stWatch = false; return; }
-        Sys.Print("supervisor: stack is back (open files are gone: reconnect)\n");
+
+        if (blkdDead)
+        {
+            Syscall.Close(s_blkdPid);
+            s_blkdPid = -1;
+            if (s_blockMaster >= 0) { Syscall.Close(s_blockMaster); s_blockMaster = -1; }
+            Syscall.Sleep(100);
+
+            int rc = LaunchBlkd((uint)s_stackDevIndex, s_stackWritable);
+            if (rc < 0) { Syscall.Print("supervisor: blkd restart failed\n"); s_isSupervising = false; return; }
+        }
+
+        int fatdRc = LaunchFatd(s_stackLba, s_stackCount, s_stackWritable);
+        if (fatdRc < 0) { Syscall.Print("supervisor: fatd restart failed\n"); s_isSupervising = false; return; }
+        Syscall.Print("supervisor: stack is operational (reconnect open handles)\n");
     }
 
-    static void CmdStack(byte* arg)            // stack <device index from 'devs'> <partition # or 0> [w]
+    private static int LaunchBlkd(uint deviceIndex, bool writable)
     {
-        if (blkdPh >= 0 || fatdPh >= 0) { Sys.Print("already up: stackdown first\n"); return; }
-        uint idx = ParseUint(arg);
-        byte* p = SkipNum(arg);
-        uint part = ParseUint(p);
-        p = SkipNum(p);
+        int dev = Syscall.DeviceOpen(0xFFFFFFFFu, deviceIndex);
+        if (dev < 0) return dev;
+
+        int pair = Syscall.ChannelCreate();
+        if (pair < 0) { Syscall.Close(dev); return pair; }
+
+        int m0 = pair & 0xFFFF;
+        int m1 = pair >> 16;
+        string cmd = writable ? "blkd.elf -w" : "blkd.elf";
+
+        int pid = SpawnWithHandles(cmd, dev, m1);
+        if (pid < 0)
+        {
+            Syscall.Close(dev);
+            Syscall.Close(m0);
+            Syscall.Close(m1);
+            return pid;
+        }
+
+        s_blockMaster = m0;
+        s_blkdPid = pid;
+        return 0;
+    }
+
+    private static int LaunchFatd(ulong lba, ulong count, bool writable)
+    {
+        int sliceChannel = -1;
+        int rc = BlockClient.Open(s_blockMaster, out BlockClient blockClient);
+        if (rc < 0) return rc;
+
+        rc = blockClient.CreateSlice(lba, count, writable, out sliceChannel);
+        if (rc < 0) return rc;
+
+        int pair = Syscall.ChannelCreate();
+        if (pair < 0) { Syscall.Close(sliceChannel); return pair; }
+
+        int f0 = pair & 0xFFFF;
+        int f1 = pair >> 16;
+
+        int pid = SpawnWithHandles("fatd.elf", sliceChannel, f1);
+        if (pid < 0)
+        {
+            Syscall.Close(sliceChannel);
+            Syscall.Close(f0);
+            Syscall.Close(f1);
+            return pid;
+        }
+
+        s_fsMaster = f0;
+        s_fatdPid = pid;
+        return 0;
+    }
+
+    private static void TeardownStack()
+    {
+        s_isSupervising = false;
+        if (s_fsMaster >= 0) { Syscall.Close(s_fsMaster); s_fsMaster = -1; }
+        if (s_fatdPid >= 0) { Syscall.ProcessWait(s_fatdPid); Syscall.Close(s_fatdPid); s_fatdPid = -1; }
+        if (s_blockMaster >= 0) { Syscall.Close(s_blockMaster); s_blockMaster = -1; }
+        if (s_blkdPid >= 0) { Syscall.ProcessWait(s_blkdPid); Syscall.Close(s_blkdPid); s_blkdPid = -1; }
+        Syscall.Print("stack down\n");
+    }
+
+    // ------------------------------------------------------------ Shell Commands
+
+    private static void CommandLs(byte* path)
+    {
+        int len = 0;
+        while (path[len] != 0) len++;
+
+        int dir = Syscall.OpenAt(RootDirectorySlot, path, len);
+        if (dir < 0)
+        {
+            Syscall.Print("cannot open directory\n");
+            return;
+        }
+
+        DirectoryEntryRecord record = default;
+        while (Syscall.ReadDirectory(dir, &record) == 1)
+        {
+            Syscall.Print((record.Attributes & 0x10) != 0 ? "  <DIR>  " : "         ");
+            Syscall.Print(record.Name);
+            Syscall.Print("\n");
+        }
+
+        Syscall.Close(dir);
+    }
+
+    private static void CommandCat(byte* path)
+    {
+        int len = 0;
+        while (path[len] != 0) len++;
+
+        int file = Syscall.OpenAt(RootDirectorySlot, path, len);
+        if (file < 0)
+        {
+            Syscall.Print("cannot open file\n");
+            return;
+        }
+
+        byte* buffer = stackalloc byte[512];
+        int read;
+        while ((read = Syscall.Read(file, buffer, 512)) > 0)
+        {
+            Syscall.Write(buffer, read);
+        }
+
+        Syscall.Print("\n");
+        Syscall.Close(file);
+    }
+
+    private static void CommandRun(byte* commandLine)
+    {
+        byte* rawHandles = stackalloc byte[16];
+        var handles = (SpawnHandleEntry*)rawHandles;
+        handles[0].Slot = RootDirectorySlot;
+        handles[0].RightsMask = (uint)(HandleRights.Read | HandleRights.Lookup);
+
+        int inputSlot = Syscall.InputOpen();
+        int handleCount = 1;
+        if (inputSlot >= 0)
+        {
+            handles[1].Slot = (uint)inputSlot;
+            handles[1].RightsMask = 0;
+            handleCount = 2;
+        }
+
+        int pid = SpawnProcess(commandLine, handles, handleCount);
+        if (pid < 0)
+        {
+            Syscall.Print("spawn failed: ");
+            Syscall.PrintInt64(pid);
+            Syscall.Print("\n");
+            if (inputSlot >= 0) Syscall.Close(inputSlot);
+            return;
+        }
+
+        if (inputSlot >= 0)
+        {
+            if (s_hasInput) Syscall.Close((int)s_inputSlot);
+            s_hasInput = false;
+        }
+
+        WaitAndReportExit(pid);
+    }
+
+    private static void CommandDevices()
+    {
+        DeviceListRecord record = default;
+        for (uint i = 0; Syscall.DeviceList(i, &record) == 1; i++)
+        {
+            Syscall.PrintInt64(i);
+            Syscall.Print(": loc "); Syscall.PrintHex(record.Location);
+            Syscall.Print(" class "); Syscall.PrintHex(record.ClassCode);
+            Syscall.Print(" id "); Syscall.PrintHex(record.PciId);
+            Syscall.Print(record.State switch
+            {
+                DeviceState.Free => " free\n",
+                DeviceState.Claimed => " claimed\n",
+                DeviceState.KernelOwned => " kernel\n",
+                _ => " poisoned\n",
+            });
+        }
+    }
+
+    private static void CommandDevRun(string executable, byte* argument)
+    {
+        uint devIndex = Ascii.ParseUInt32(argument);
+        int dev = Syscall.DeviceOpen(0xFFFFFFFFu, devIndex);
+        if (dev < 0)
+        {
+            Syscall.Print("DeviceOpen failed: ");
+            Syscall.PrintInt64(dev);
+            Syscall.Print("\n");
+            return;
+        }
+
+        int pid = SpawnWithHandles(executable, dev, -1);
+        if (pid < 0)
+        {
+            Syscall.Print("spawn failed: ");
+            Syscall.PrintInt64(pid);
+            Syscall.Print("\n");
+            Syscall.Close(dev);
+            return;
+        }
+
+        WaitAndReportExit(pid);
+    }
+
+    private static void CheckAssertion(string name, bool condition)
+    {
+        if (!condition) s_testFailures++;
+        Syscall.Print(condition ? "  ok   " : "  FAIL ");
+        Syscall.Print(name);
+        Syscall.Print("\n");
+    }
+
+    private static void CommandSelfTest()
+    {
+        byte* rawEmpty = stackalloc byte[8];
+        var empty = (SpawnHandleEntry*)rawEmpty;
+        byte* childCmd = stackalloc byte[32];
+        Ascii.Copy("child.elf one two", childCmd, 32);
+
+        int pid = SpawnProcess(childCmd, empty, 0);
+        CheckAssertion("spawn child.elf", pid >= 0);
+        if (pid >= 0)
+        {
+            Syscall.ProcessWait(pid);
+            HandleInfoRecord info = default;
+            Syscall.HandleInfo(pid, &info);
+            CheckAssertion("exit code 42 verified", info.Data0 == 1 && info.Data1 == 42);
+            Syscall.Close(pid);
+        }
+
+        byte* spinCmd = stackalloc byte[16];
+        Ascii.Copy("spin.elf", spinCmd, 16);
+        pid = SpawnProcess(spinCmd, empty, 0);
+
+        if (pid >= 0)
+        {
+            Syscall.Sleep(50);
+            HandleInfoRecord info = default;
+            Syscall.HandleInfo(pid, &info);
+            CheckAssertion("spin.elf active", info.Data0 == 0);
+            CheckAssertion("kill process", Syscall.ProcessKill(pid) == 0);
+            Syscall.ProcessWait(pid);
+            Syscall.HandleInfo(pid, &info);
+            CheckAssertion("process killed", info.Data0 == 2);
+            Syscall.Close(pid);
+        }
+
+        CheckAssertion("quota exceeded refused", SpawnProcess(childCmd, empty, 0, quotaPages: 1_000_000) == (int)KernelStatus.QuotaExceeded);
+
+        pid = SpawnProcess(childCmd, empty, 0, quotaPages: 64);
+        CheckAssertion("minimum quota executes child", pid >= 0);
+        if (pid >= 0)
+        {
+            Syscall.ProcessWait(pid);
+            Syscall.Close(pid);
+        }
+
+        Syscall.Print("selftest done\n");
+    }
+
+    private static void CommandStack(byte* args)
+    {
+        if (s_blkdPid >= 0 || s_fatdPid >= 0)
+        {
+            Syscall.Print("stack already active: run stackdown first\n");
+            return;
+        }
+
+        uint devIndex = Ascii.ParseUInt32(args);
+        byte* p = SkipToNextNumber(args);
+        uint partition = Ascii.ParseUInt32(p);
+        p = SkipToNextNumber(p);
         while (*p == (byte)' ') p++;
-        bool w = *p == (byte)'w';
+        bool writable = *p == (byte)'w';
 
-        int rc = StartBlkd(idx, w);
-        if (rc < 0) { Sys.Print("blkd failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
-        ulong lba = 0, cnt = 0;
-        rc = ResolvePart(part, &lba, &cnt);
-        if (rc < 0) { Sys.Print("partition lookup failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
-        if (w) { Sys.Print("WRITABLE: lba "); Sys.PrintI((long)lba); Sys.Print(" count "); Sys.PrintI((long)cnt); Sys.Print("\n"); }
-        rc = StartFatd(lba, cnt, w);
-        if (rc < 0) { Sys.Print("fatd failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
-        stDev = (int)idx; stLba = lba; stCnt = cnt; stW = w; stFails = 0; stWatch = true;
-        Sys.Print("stack up (supervised)\n");
+        int rc = LaunchBlkd(devIndex, writable);
+        if (rc < 0) { Syscall.Print("blkd failed\n"); return; }
+
+        ulong startLba = 0;
+        ulong blockCount = 0;
+
+        if (partition != 0)
+        {
+            int wholeDiskChannel = -1;
+            rc = BlockClient.Open(s_blockMaster, out BlockClient bc);
+            if (rc >= 0) rc = bc.CreateSlice(0, 0, writable: false, out wholeDiskChannel);
+            if (rc < 0) { Syscall.Print("create slice failed\n"); return; }
+
+            rc = UserGpt.LookupEntry(wholeDiskChannel, partition - 1, out ulong first, out ulong last);
+            Syscall.Close(wholeDiskChannel);
+            if (rc < 0) { Syscall.Print("partition not found\n"); return; }
+
+            startLba = first;
+            blockCount = last - first + 1;
+        }
+
+        rc = LaunchFatd(startLba, blockCount, writable);
+        if (rc < 0) { Syscall.Print("fatd launch failed\n"); return; }
+
+        s_stackDevIndex = (int)devIndex;
+        s_stackLba = startLba;
+        s_stackCount = blockCount;
+        s_stackWritable = writable;
+        s_supervisionFailures = 0;
+        s_isSupervising = true;
+        Syscall.Print("stack operational (supervised)\n");
     }
 
-    static void CmdStackDown()
+    private static void CommandPartitionList(byte* args)
     {
-        stWatch = false;
-        if (fsMaster >= 0) { Sys.Close(fsMaster); fsMaster = -1; }    // fatd sees "no clients", writes the clean bit, exits
-        if (fatdPh >= 0) { Sys.Wait(fatdPh); Sys.Close(fatdPh); fatdPh = -1; }
-        if (blkMaster >= 0) { Sys.Close(blkMaster); blkMaster = -1; } // blkd sees "no clients" and exits
-        if (blkdPh >= 0) { Sys.Wait(blkdPh); Sys.Close(blkdPh); blkdPh = -1; }
-        Sys.Print("stack down\n");
-    }
+        uint devIndex = Ascii.ParseUInt32(args);
+        int dev = Syscall.DeviceOpen(0xFFFFFFFFu, devIndex);
+        if (dev < 0) { Syscall.Print("DeviceOpen failed\n"); return; }
 
-    static void CmdKillSvc(byte* arg)          // killsvc blkd|fatd   (to test the supervisor)
-    {
-        int ph = StartsWith(arg, "blkd") ? blkdPh : fatdPh;
-        if (ph < 0) { Sys.Print("not running\n"); return; }
-        Sys.Kill(ph);
-    }
+        int pair = Syscall.ChannelCreate();
+        if (pair < 0) { Syscall.Close(dev); return; }
 
-    static void CmdSliceTool(byte* arg, string elf)   // blkcat|blkbench <lba> <count>: a READ-ONLY slice, one child
-    {
-        if (blkMaster < 0) { Sys.Print("start the stack first\n"); return; }
-        ulong lba = ParseUint(arg);
-        ulong cnt = ParseUint(SkipNum(arg));
-        int sl = -1;
-        int rc = BlkClient.Slice(blkMaster, lba, cnt, false, &sl);
-        if (rc < 0) { Sys.Print("slice failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
-        byte* line = stackalloc byte[24];
-        CopyLit(elf, line);
-        int ph = SpawnH2(line, sl, -1);
-        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(sl); return; }
-        WaitPrint(ph);
-    }
+        int m0 = pair & 0xFFFF;
+        int m1 = pair >> 16;
+        int pid = SpawnWithHandles("blkd.elf", dev, m1);
+        if (pid < 0) { Syscall.Close(dev); Syscall.Close(m0); Syscall.Close(m1); return; }
 
-    static void CmdFatd(byte* arg)          // fatd <lba> <count>   (count 0 = to the end of the disk)
-    {
-        if (blkMaster < 0) { Sys.Print("start blkd first\n"); return; }
-        ulong lba = ParseUint(arg);
-        ulong cnt = ParseUint(SkipNum(arg));
-        int sl = -1;
-        int rc = BlkClient.Slice(blkMaster, lba, cnt, false, &sl);
-        if (rc < 0) { Sys.Print("slice failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
-        int cc = Sys.ChanCreate();
-        int f0 = cc & 0xFFFF, f1 = cc >> 16;
-        byte* line = stackalloc byte[16];
-        string s = "fatd.elf";
-        for (int i = 0; i < s.Length; i++) line[i] = (byte)s[i];
-        line[s.Length] = 0;
-        int ph = SpawnH2(line, sl, f1);
-        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(sl); Sys.Close(f0); Sys.Close(f1); return; }
-        fsMaster = f0; fatdPh = ph;
-        Sys.Print("fatd started\n");
-    }
+        int wholeDisk = -1;
+        int rc = BlockClient.Open(m0, out BlockClient bc);
+        if (rc >= 0) rc = bc.CreateSlice(0, 0, writable: false, out wholeDisk);
 
-    static void CmdFs(byte* arg)            // fs ls <path> | fs cat <path>
-    {
-        if (fsMaster < 0) { Sys.Print("start fatd first\n"); return; }
-        int nc = -1;
-        int rc = FsClient.Connect(fsMaster, &nc);
-        if (rc < 0) { Sys.Print("connect failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
-        byte* line = stackalloc byte[160];
-        string s = "fstool.elf ";
-        int n = 0;
-        for (; n < s.Length; n++) line[n] = (byte)s[n];
-        for (int i = 0; arg[i] != 0 && n < 158; i++) line[n++] = arg[i];
-        line[n] = 0;
-        int ph = SpawnH2(line, nc, -1);
-        if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(nc); return; }
-        WaitPrint(ph);
-    }
-
-    static void CmdParts(byte* arg)            // parts <device index from 'devs'>
-    {
-        uint idx = ParseUint(arg);
-        int d = Sys.DevOpen(0xFFFFFFFF, idx);
-        if (d < 0) { Sys.Print("devopen failed: "); Sys.PrintI(d); Sys.Print("\n"); return; }
-        int cc = Sys.ChanCreate();
-        if (cc < 0) { Sys.Close(d); Sys.Print("chancreate failed\n"); return; }
-        int m0 = cc & 0xFFFF, m1 = cc >> 16;
-        byte* line = stackalloc byte[16];
-        CopyLit("blkd.elf", line);
-        int ph = SpawnH2(line, d, m1);
-        if (ph < 0) { Sys.Close(d); Sys.Close(m0); Sys.Close(m1); Sys.Print("spawn blkd failed\n"); return; }
-
-        int whole = -1;
-        int rc = BlkClient.Slice(m0, 0, 0, false, &whole);
         if (rc == 0)
         {
-            Sys.Print("  #   first lba   blocks      size (MiB)\n");
+            Syscall.Print("  #   first lba   blocks      size (MiB)\n");
             for (uint i = 0; i < 16; i++)
             {
-                ulong first = 0, last = 0;
-                if (UserGpt.Entry(whole, i, &first, &last) == 0)
+                if (UserGpt.LookupEntry(wholeDisk, i, out ulong first, out ulong last) == 0)
                 {
                     ulong blocks = last - first + 1;
                     ulong mib = (blocks * 512) >> 20;
-                    Sys.Print("  "); Sys.PrintI(i + 1);
-                    Sys.Print("   "); Sys.PrintI((long)first);
-                    Sys.Print("       "); Sys.PrintI((long)blocks);
-                    Sys.Print("       "); Sys.PrintI((long)mib);
-                    Sys.Print(" MiB\n");
+
+                    Syscall.Print("  "); Syscall.PrintInt64(i + 1);
+                    Syscall.Print("   "); Syscall.PrintInt64((long)first);
+                    Syscall.Print("       "); Syscall.PrintInt64((long)blocks);
+                    Syscall.Print("       "); Syscall.PrintInt64((long)mib);
+                    Syscall.Print(" MiB\n");
                 }
             }
-            Sys.Close(whole);
+            Syscall.Close(wholeDisk);
         }
-        else { Sys.Print("GPT slice failed\n"); }
 
-        Sys.Close(m0);
-        Sys.Wait(ph);
-        Sys.Close(ph);
+        Syscall.Close(m0);
+        Syscall.ProcessWait(pid);
+        Syscall.Close(pid);
     }
 
-    static void Main()
+    private static void CommandSliceTool(byte* args, string executable)
     {
-        unchecked
+        if (s_blockMaster < 0) { Syscall.Print("start block stack first\n"); return; }
+
+        ulong lba = Ascii.ParseUInt32(args);
+        ulong count = Ascii.ParseUInt32(SkipToNextNumber(args));
+
+        int sliceChannel = -1;
+        int rc = BlockClient.Open(s_blockMaster, out BlockClient bc);
+        if (rc >= 0) rc = bc.CreateSlice(lba, count, writable: false, out sliceChannel);
+        if (rc < 0) { Syscall.Print("slice failed\n"); return; }
+
+        int pid = SpawnWithHandles(executable, sliceChannel, -1);
+        if (pid < 0) { Syscall.Close(sliceChannel); return; }
+        WaitAndReportExit(pid);
+    }
+
+    private static void CommandFs(byte* args)
+    {
+        if (s_fsMaster < 0) { Syscall.Print("start fatd first\n"); return; }
+
+        int clientChannel = -1;
+        int rc = FileSystemClient.Connect(s_fsMaster, out clientChannel);
+        if (rc < 0) { Syscall.Print("connect failed\n"); return; }
+
+        byte* line = stackalloc byte[160];
+        int len = Ascii.Copy("fstool.elf ", line, 160);
+        for (int i = 0; args[i] != 0 && len < 158; i++) line[len++] = args[i];
+        line[len] = 0;
+
+        int pid = SpawnWithHandles(line, clientChannel, -1);
+        if (pid < 0) { Syscall.Close(clientChannel); return; }
+        WaitAndReportExit(pid);
+    }
+
+    private static void Main()
+    {
+        Syscall.Print("init: online, type help for available commands\n");
+        byte* lineBuffer = stackalloc byte[128];
+
+        while (true)
         {
-            Sys.Print("init: ready, type help\n");
-            byte* line = stackalloc byte[128];
-            while (true)
+            Syscall.Print("# ");
+            ReadCommandLine(lineBuffer, 128);
+            if (lineBuffer[0] == 0) continue;
+
+            if (Ascii.Equals(lineBuffer, "help"))
             {
-                Sys.Print("# ");
-                ReadLine(line, 128);
-                if (line[0] == 0) continue;
-                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  stack <n> <part> [w]  stackdown  killsvc <svc>  blkcat <lba> <cnt>  blkbench <lba> <cnt>  fs <cmd>  exit\n");
-                else if (StrEq(line, "ls")) CmdLs(line + 2);
-                else if (StartsWith(line, "ls ")) CmdLs(line + 3);
-                else if (StartsWith(line, "cat ")) CmdCat(line + 4);
-                else if (StartsWith(line, "run ")) CmdRun(line + 4);
-                else if (StrEq(line, "clear")) Sys.Clear();
-                else if (StrEq(line, "selftest")) CmdSelftest();
-                else if (StrEq(line, "devs") || StrEq(line, "lsdev")) CmdDevs();
-                else if (StartsWith(line, "devprobe ")) CmdDevRun("devprobe.elf", line + 9);
-                else if (StartsWith(line, "blkd ")) CmdBlkd(line + 5);
-                else if (StartsWith(line, "stack ")) CmdStack(line + 6);
-                else if (StrEq(line, "stackdown")) CmdStackDown();
-                else if (StartsWith(line, "killsvc ")) CmdKillSvc(line + 8);
-                else if (StartsWith(line, "blkcat ")) CmdSliceTool(line + 7, "blkcat.elf");
-                else if (StartsWith(line, "blkbench ")) CmdSliceTool(line + 9, "blkbench.elf");
-                else if (StartsWith(line, "fatd ")) CmdFatd(line + 5);
-                else if (StartsWith(line, "fs ")) CmdFs(line + 3);
-                else if (StartsWith(line, "nvmeqd ")) CmdDevRun("nvmeqd.elf", line + 7);
-                else if (StrEq(line, "exit")) Sys.Exit(0);
-                else if (StrEq(line, "stress")) CmdStress(line + 6);
-                else if (StartsWith(line, "stress ")) CmdStress(line + 7);
-                else if (StartsWith(line, "parts ")) CmdParts(line + 6);
-                else Sys.Print("unknown command\n");
+                Syscall.Print("  ls [path]  cat <path>  run <path>  clear  selftest  devs  devprobe <n>\n  stack <n> <part> [w]  stackdown  killsvc <blkd|fatd>  blkcat <lba> <cnt>\n  blkbench <lba> <cnt>  fs <cmd>  parts <dev>  exit\n");
+            }
+            else if (Ascii.Equals(lineBuffer, "ls")) CommandLs(lineBuffer + 2);
+            else if (Ascii.StartsWith(lineBuffer, "ls ")) CommandLs(lineBuffer + 3);
+            else if (Ascii.StartsWith(lineBuffer, "cat ")) CommandCat(lineBuffer + 4);
+            else if (Ascii.StartsWith(lineBuffer, "run ")) CommandRun(lineBuffer + 4);
+            else if (Ascii.Equals(lineBuffer, "clear")) Syscall.ConsoleClear();
+            else if (Ascii.Equals(lineBuffer, "selftest")) CommandSelfTest();
+            else if (Ascii.Equals(lineBuffer, "devs") || Ascii.Equals(lineBuffer, "lsdev")) CommandDevices();
+            else if (Ascii.StartsWith(lineBuffer, "devprobe ")) CommandDevRun("devprobe.elf", lineBuffer + 9);
+            else if (Ascii.StartsWith(lineBuffer, "stack ")) CommandStack(lineBuffer + 6);
+            else if (Ascii.Equals(lineBuffer, "stackdown")) TeardownStack();
+            else if (Ascii.StartsWith(lineBuffer, "blkcat ")) CommandSliceTool(lineBuffer + 7, "blkcat.elf");
+            else if (Ascii.StartsWith(lineBuffer, "blkbench ")) CommandSliceTool(lineBuffer + 9, "blkbench.elf");
+            else if (Ascii.StartsWith(lineBuffer, "fs ")) CommandFs(lineBuffer + 3);
+            else if (Ascii.StartsWith(lineBuffer, "parts ")) CommandPartitionList(lineBuffer + 6);
+            else if (Ascii.Equals(lineBuffer, "exit")) Syscall.Exit(0);
+            else
+            {
+                Syscall.Print("unknown command: ");
+                Syscall.Print(lineBuffer);
+                Syscall.Print("\n");
             }
         }
     }

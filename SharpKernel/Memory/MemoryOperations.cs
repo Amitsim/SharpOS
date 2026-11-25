@@ -1,0 +1,86 @@
+using System.Runtime.InteropServices;
+using SharpKernel.Cpu;
+
+namespace SharpKernel.Memory;
+
+/// <summary>
+/// Low-level unmanaged memory fill, zero, and copy helpers.
+/// </summary>
+public static unsafe class MemoryOperations
+{
+    public static void Zero(void* destination, ulong byteCount) => Fill(destination, 0, byteCount);
+
+    public static void Fill(void* destination, byte value, ulong byteCount)
+    {
+        if (byteCount == 0)
+        {
+            return;
+        }
+
+        if (Processor.Ready)
+        {
+            Processor.Memset(destination, value, byteCount);
+            return;
+        }
+
+        byte* d = (byte*)destination;
+        for (ulong i = 0; i < byteCount; i++)
+        {
+            d[i] = value;
+        }
+    }
+
+    public static void Copy(void* destination, void* source, ulong byteCount)
+    {
+        if (byteCount == 0)
+        {
+            return;
+        }
+
+        if (Processor.Ready)
+        {
+            Processor.Memcpy(destination, source, byteCount);
+            return;
+        }
+
+        byte* d = (byte*)destination;
+        byte* s = (byte*)source;
+        for (ulong i = 0; i < byteCount; i++)
+        {
+            d[i] = s[i];
+        }
+    }
+    [UnmanagedCallersOnly(EntryPoint = "memset")]
+    public static void* Memset(void* dst, int c, nuint n)
+    {
+        byte* d = (byte*)dst;
+        byte val = (byte)c;
+        while (n > 0) { *d++ = val; n--; }
+        return dst;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "memcpy")]
+    public static void* Memcpy(void* dst, void* src, nuint n)
+    {
+        byte* d = (byte*)dst;
+        byte* s = (byte*)src;
+        while (n > 0) { *d++ = *s++; n--; }
+        return dst;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "memmove")]
+    public static void* Memmove(void* dst, void* src, nuint n)
+    {
+        byte* d = (byte*)dst;
+        byte* s = (byte*)src;
+        if (d < s)
+        {
+            while (n > 0) { *d++ = *s++; n--; }
+        }
+        else
+        {
+            while (n > 0) { n--; d[n] = s[n]; }
+        }
+        return dst;
+    }
+}

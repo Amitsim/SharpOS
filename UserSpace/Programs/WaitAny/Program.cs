@@ -1,96 +1,111 @@
-using System;
+// Phase 3a acceptance test: validates multi-object waiting across Channels and Processes.
+
+using SharpKernel.Abi;
 
 namespace UserSpace.WaitAny;
 
-static unsafe class Program
+internal static unsafe class Program
 {
-    static int fails;
+    private static int s_failures;
 
-    static void Check(string name, bool ok)
+    private static void Check(string testName, bool condition)
     {
-        if (!ok) fails++;
-        Sys.Print(ok ? "  ok   " : "  FAIL ");
-        Sys.Print(name);
-        Sys.Print("\n");
+        if (!condition) s_failures++;
+        Syscall.Print(condition ? "  ok   " : "  FAIL ");
+        Syscall.Print(testName);
+        Syscall.Print("\n");
     }
 
-    static ulong Ticks() { Sys.Barrier(); return *(ulong*)(Abi.InfoVa + 8); }
-
-    static void Peer()
+    private static void RunPeer()
     {
-        Sys.Sleep(50);
-        uint* m = stackalloc uint[1];
-        m[0] = 1;
-        Sys.ChanSend(1, m, 4, 77);
-        Sys.Sleep(50);
-        Sys.Exit(0);
+        Syscall.Sleep(50);
+        uint* message = stackalloc uint[1];
+        message[0] = 1;
+        Syscall.ChannelSend(channelHandle: 1, message, sizeof(uint), messageType: 77);
+        Syscall.Sleep(50);
+        Syscall.Exit(0);
     }
 
-    static void Main()
+    private static void Main()
     {
-        Sys.InitArgs();
-        if (Sys.Argc >= 2) Peer();
-
-        uint* hi = stackalloc uint[4];
-        if (Sys.HandleInfo(0, hi) < 0 || hi[0] != 2)
+        Syscall.InitializeArguments();
+        if (Syscall.Argc >= 2)
         {
-            Sys.Print("waitany: run me from init (slot 0 must be the volume root)\n");
-            Sys.Exit(1);
+            RunPeer();
+            return;
         }
 
-        Sys.Print("waitany: 3a\n");
-        int ca = Sys.ChanCreate(), cb = Sys.ChanCreate();
-        Check("ChanCreate", ca >= 0 && cb >= 0);
-        int a0 = ca & 0xFFFF, a1 = ca >> 16, b0 = cb & 0xFFFF, b1 = cb >> 16;
+        HandleInfoRecord rootInfo = default;
+        if (Syscall.HandleInfo(0, &rootInfo) < 0 || rootInfo.Kind != HandleKind.Directory)
+        {
+            Syscall.Print("waitany: must be run from init (slot 0 must be volume root)\n");
+            Syscall.Exit(1);
+        }
 
-        Check("empty mask rejected", Sys.Call(Abi.OpWaitAny, 0) == Abi.EInval);
-        Check("empty slot rejected", Sys.Call(Abi.OpWaitAny, 1UL << 63) == Abi.EBadObj);
+        Syscall.Print("waitany: validation\n");
+        int chanA = Syscall.ChannelCreate();
+        int chanB = Syscall.ChannelCreate();
+        Check("ChannelCreate", chanA >= 0 && chanB >= 0);
 
-        uint* msg = stackalloc uint[1];
-        msg[0] = 5;
-        Sys.ChanSend(a0, msg, 4, 11);
-        ulong t0 = Ticks();
-        int r = Sys.WaitAny((1UL << a1) | (1UL << b1));
-        Check("ready now: returns the A end", r == a1 && Ticks() - t0 < 3);
-        uint* rec = stackalloc uint[16];
-        Check("recv the message", Sys.ChanRecv(a1, rec) == 1 && rec[0] == 11);
+        int a0 = chanA & 0xFFFF, a1 = chanA >> 16;
+        int b0 = chanB & 0xFFFF, b1 = chanB >> 16;
 
-        byte* name = stackalloc byte[16];
-        string nm = "waitany.elf";
-        for (int i = 0; i < nm.Length; i++) name[i] = (byte)nm[i];
-        name[nm.Length] = 0;
-        int f = Sys.OpenAt(0, name, nm.Length);
-        Check("open waitany.elf", f >= 0);
+        Check("empty mask rejected", Syscall.Call(RingOperation.WaitAny, 0) == (int)KernelStatus.Invalid);
+        Check("unallocated slot rejected", Syscall.Call(RingOperation.WaitAny, 1UL << 63) == (int)KernelStatus.BadObject);
 
-        byte* args = stackalloc byte[24];
-        for (int i = 0; i < nm.Length; i++) args[i] = (byte)nm[i];
-        args[nm.Length] = 0;
-        args[nm.Length + 1] = (byte)'p'; args[nm.Length + 2] = (byte)'e'; args[nm.Length + 3] = (byte)'e';
-        args[nm.Length + 4] = (byte)'r'; args[nm.Length + 5] = 0;
+        uint* sendMsg = stackalloc uint[1];
+        sendMsg[0] = 5;
+        Syscall.ChannelSend(a0, sendMsg, sizeof(uint), messageType: 11);
 
-        byte* hb = stackalloc byte[16];
-        SpawnH* hl = (SpawnH*)hb;
-        hl[0].Slot = (uint)a0; hl[0].Mask = 0;
-        hl[1].Slot = (uint)b0; hl[1].Mask = 0;
-        int ph = Sys.Spawn(f, args, nm.Length + 6, hl, 2, 256);
-        if (ph < 0) { Sys.Print("waitany: spawn failed\n"); Sys.Exit(1); }
-        Sys.Close(f);
-        Check("spawn peer", ph >= 0);
+        ulong startTicks = Deadline.CurrentTicks;
+        int readySlot = Syscall.WaitAny((1UL << a1) | (1UL << b1));
+        Check("immediate ready returns endpoint A", readySlot == a1 && Deadline.CurrentTicks - startTicks < 3);
 
-        t0 = Ticks();
-        r = Sys.WaitAny((1UL << a1) | (1UL << b1) | (1UL << ph));
-        ulong dt = Ticks() - t0;
-        Sys.Print("  woke after "); Sys.PrintI((long)dt * 10); Sys.Print(" ms\n");
-        Check("parked, then woken by B", r == b1 && dt >= 3);
-        Check("recv from B", Sys.ChanRecv(b1, rec) == 1 && rec[0] == 77);
+        ChannelMessageRecord record = default;
+        Check("receive delivered message", Syscall.ChannelReceive(a1, &record) == 1 && record.Type == 11);
 
-        r = Sys.WaitAny(1UL << ph);
-        Check("woken by the process exit", r == ph);
-        r = Sys.WaitAny(1UL << a1);
-        Check("peer gone makes the channel ready", r == a1 && Sys.ChanRecv(a1, rec) == Abi.EClosed);
+        byte* elfName = stackalloc byte[16];
+        string name = "waitany.elf";
+        Ascii.Copy(name, elfName, 16);
 
-        Sys.Close(ph);
-        Sys.Print(fails == 0 ? "waitany PASS\n" : "waitany FAIL\n");
-        Sys.Exit(fails == 0 ? 0UL : 1UL);
+        int execFile = Syscall.OpenAt(0, elfName, name.Length);
+        Check("open waitany.elf", execFile >= 0);
+
+        byte* args = stackalloc byte[32];
+        int argBytes = 0;
+        argBytes += Ascii.Copy(name, args + argBytes, 16);
+        args[argBytes++] = 0;
+        argBytes += Ascii.Copy("peer", args + argBytes, 8);
+        args[argBytes++] = 0;
+
+        byte* rawSpawnHandles = stackalloc byte[16];
+        var spawnHandles = (SpawnHandleEntry*)rawSpawnHandles;
+        spawnHandles[0].Slot = (uint)a0; spawnHandles[0].RightsMask = 0;
+        spawnHandles[1].Slot = (uint)b0; spawnHandles[1].RightsMask = 0;
+
+        int peerProcess = Syscall.ProcessSpawn(execFile, args, argBytes, spawnHandles, handleCount: 2, quotaPages: 256);
+        Syscall.Close(execFile);
+        Check("spawn peer process", peerProcess >= 0);
+
+        startTicks = Deadline.CurrentTicks;
+        readySlot = Syscall.WaitAny((1UL << a1) | (1UL << b1) | (1UL << peerProcess));
+        ulong elapsedMs = (Deadline.CurrentTicks - startTicks) * 10;
+
+        Syscall.Print("  woke after ");
+        Syscall.PrintInt64((long)elapsedMs);
+        Syscall.Print(" ms\n");
+
+        Check("parked and woken by peer on channel B", readySlot == b1 && elapsedMs >= 30);
+        Check("received payload from peer", Syscall.ChannelReceive(b1, &record) == 1 && record.Type == 77);
+
+        readySlot = Syscall.WaitAny(1UL << peerProcess);
+        Check("process termination wakes waiter", readySlot == peerProcess);
+
+        readySlot = Syscall.WaitAny(1UL << a1);
+        Check("closed peer channel reports ready", readySlot == a1 && Syscall.ChannelReceive(a1, &record) == (int)KernelStatus.Closed);
+
+        Syscall.Close(peerProcess);
+        Syscall.Print(s_failures == 0 ? "waitany PASS\n" : "waitany FAIL\n");
+        Syscall.Exit(s_failures == 0 ? 0UL : 1UL);
     }
 }

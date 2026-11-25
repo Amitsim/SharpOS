@@ -1,107 +1,123 @@
-﻿using System;
+// Validates compiler features and dialect limits under bflat --stdlib:zero.
+
+using System;
+using SharpKernel.Abi;
 
 namespace UserSpace.Spike;
 
-// Phase 0: which C# does bflat --stdlib:zero accept, and does the 64-slot handle table work?
-// If a feature does not COMPILE, comment out its block and the matching Check, and note it: the driver kit
-// must then avoid that feature. Runtime results are printed as "ok" / "FAIL".
-
-interface IOp { static abstract int Apply(int a); }
-struct Doubler : IOp { public static int Apply(int a) => a * 2; }
-
-enum Mode : uint { A = 1, B = 2, C = 4 }
-
-readonly struct Wrapped
+interface IMathOperation
 {
-    readonly uint v;
-    public Wrapped(uint v) { this.v = v; }
-    public bool Ready => (v & 1) != 0;
-    public uint Value => v;
+    static abstract int Apply(int value);
 }
 
-unsafe struct Tags
+struct Doubler : IMathOperation
 {
-    public fixed uint V[8];
-    public void Set(int i, uint x) { V[i] = x; }
-    public uint Get(int i) => V[i];
+    public static int Apply(int value) => value * 2;
 }
 
-unsafe ref struct Scope
+enum TestMode : uint
 {
-    readonly int* p;
-    public Scope(int* p) { this.p = p; }
-    public void Dispose() { *p = 1; }
+    OptionA = 1 << 0,
+    OptionB = 1 << 1,
+    OptionC = 1 << 2,
 }
 
-static unsafe class Program
+readonly struct WrappedValue
 {
-    static int fails;
+    private readonly uint _value;
+    public WrappedValue(uint value) => _value = value;
+    public bool IsReady => (_value & 1) != 0;
+    public uint Value => _value;
+}
 
-    static void Check(string name, bool ok)
+unsafe struct TagBuffer
+{
+    public fixed uint Values[8];
+    public void Set(int index, uint value) => Values[index] = value;
+    public uint Get(int index) => Values[index];
+}
+
+unsafe ref struct ScopeTracker
+{
+    private readonly int* _target;
+    public ScopeTracker(int* target) => _target = target;
+    public void Dispose() => *_target = 1;
+}
+
+internal static unsafe class Program
+{
+    private static int s_failures;
+
+    private static void Check(string testName, bool condition)
     {
-        if (!ok) fails++;
-        Sys.Print(ok ? "  ok   " : "  FAIL ");
-        Sys.Print(name);
-        Sys.Print("\n");
+        if (!condition) s_failures++;
+        Syscall.Print(condition ? "  ok   " : "  FAIL ");
+        Syscall.Print(testName);
+        Syscall.Print("\n");
     }
 
-    static int Twice(int x) => x * 2;
-    static int Run<T>(int x) where T : IOp => T.Apply(x);
-    static int Kind(int x) => x switch { 0 => 10, 1 => 20, _ => 30 };
-    static bool Give(out int v) { v = 5; return true; }
-    static int Read(in Wrapped w) => (int)w.Value;
+    private static int MultiplyByTwo(int x) => x * 2;
+    private static int Execute<TOperation>(int value) where TOperation : IMathOperation => TOperation.Apply(value);
+    private static int Categorize(int value) => value switch { 0 => 10, 1 => 20, _ => 30 };
+    private static bool TryProvideValue(out int value) { value = 5; return true; }
+    private static int ReadWrapped(in WrappedValue wrapped) => (int)wrapped.Value;
 
-    static void Main()
+    private static void Main()
     {
-        Sys.Print("spike: dialect\n");
+        Syscall.Print("spike: dialect verification\n");
 
-        Sys.Barrier();
-        Check("Sys.Barrier (pause; ret stub)", true);
+        Syscall.MemoryBarrier();
+        Check("Syscall.MemoryBarrier", true);
+        Check("static abstract interface method", Execute<Doubler>(21) == 42);
 
-        Check("static abstract interface member", Run<Doubler>(21) == 42);
+        var wrapped = new WrappedValue(3);
+        Check("readonly struct + in parameter", wrapped.IsReady && ReadWrapped(in wrapped) == 3);
 
-        Wrapped w = new Wrapped(3);
-        Check("readonly struct + properties + in param", w.Ready && Read(in w) == 3);
+        TagBuffer tagBuf = default;
+        tagBuf.Set(2, 7);
+        Check("fixed buffer in struct", tagBuf.Get(2) == 7 && tagBuf.Get(3) == 0);
 
-        Tags t = default;
-        t.Set(2, 7);
-        Check("fixed buffer in struct, instance methods", t.Get(2) == 7 && t.Get(3) == 0);
-
-        int* f = stackalloc int[1];
-        f[0] = 0;
-        using (var s = new Scope(f)) { }
-        Check("ref struct + using + pattern Dispose", f[0] == 1);
-
-        delegate*<int, int> fp = &Twice;
-        Check("delegate* to a static method", fp(4) == 8);
-
-        Check("switch expression", Kind(1) == 20 && Kind(9) == 30);
-
-        Mode m = Mode.A | Mode.C;
-        Check("enum | without [Flags]", m == (Mode)5 && (m & Mode.B) == 0);
-
-        Check("out parameter", Give(out int ov) && ov == 5);
-
-        Deadline d = Deadline.After(30);
-        Check("Deadline not expired at once", !d.Expired);
-        Sys.Sleep(60);
-        Check("Deadline expired after 60 ms", d.Expired);
-
-        // 64-slot handle table: the old limit was 16. This process already holds slot 0 (volume root)
-        // and slot 1 (keyboard channel) when started from init, so 62 more fit.
-        int* slots = stackalloc int[70];
-        int n = 0;
-        while (n < 70)
+        int* disposeFlag = stackalloc int[1];
+        disposeFlag[0] = 0;
+        using (var tracker = new ScopeTracker(disposeFlag))
         {
-            int s = Sys.MemCreate(1);
-            if (s < 0) break;
-            slots[n++] = s;
         }
-        Sys.Print("  handles created: "); Sys.PrintI(n); Sys.Print("\n");
-        Check("more than 16 handles (expect 62 from init)", n >= 40);
-        for (int i = 0; i < n; i++) Sys.Close(slots[i]);
+        Check("ref struct + using pattern Dispose", disposeFlag[0] == 1);
 
-        Sys.Print(fails == 0 ? "spike PASS\n" : "spike FAIL\n");
-        Sys.Exit(fails == 0 ? 0UL : 1UL);
+        delegate*<int, int> funcPtr = &MultiplyByTwo;
+        Check("unmanaged delegate* invocation", funcPtr(4) == 8);
+        Check("switch expression", Categorize(1) == 20 && Categorize(9) == 30);
+
+        TestMode flags = TestMode.OptionA | TestMode.OptionC;
+        Check("enum bitwise operations", flags == (TestMode)5 && (flags & TestMode.OptionB) == 0);
+        Check("out parameter pattern", TryProvideValue(out int outVal) && outVal == 5);
+
+        Deadline deadline = Deadline.AfterMilliseconds(30);
+        Check("Deadline not initially expired", !deadline.IsExpired);
+        Syscall.Sleep(60);
+        Check("Deadline expired after sleep", deadline.IsExpired);
+
+        // Verify the 64-slot handle table capacity
+        int* handles = stackalloc int[70];
+        int handleCount = 0;
+        while (handleCount < 70)
+        {
+            int h = Syscall.MemoryCreate(1);
+            if (h < 0) break;
+            handles[handleCount++] = h;
+        }
+
+        Syscall.Print("  handles created: ");
+        Syscall.PrintInt64(handleCount);
+        Syscall.Print("\n");
+        Check("handle table capacity exceeds 16 (expect >= 40)", handleCount >= 40);
+
+        for (int i = 0; i < handleCount; i++)
+        {
+            Syscall.Close(handles[i]);
+        }
+
+        Syscall.Print(s_failures == 0 ? "spike PASS\n" : "spike FAIL\n");
+        Syscall.Exit(s_failures == 0 ? 0UL : 1UL);
     }
 }

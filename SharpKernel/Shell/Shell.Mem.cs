@@ -1,41 +1,78 @@
-static unsafe partial class Shell
-{
-    // ------------------------------------------------------------ memory map
+using SharpKernel.Boot;
+using SharpKernel.Console;
+using SharpKernel.Cpu;
+using SharpKernel.Memory;
 
-    static string TypeName(uint t)
+public static unsafe partial class Shell
+{
+    private static string GetMemoryTypeName(uint type) => type switch
     {
-        if (t == 0) return "Reserved";
-        if (t == 1) return "LoaderCode";
-        if (t == 2) return "LoaderData";
-        if (t == 3) return "BootSvcCode";
-        if (t == 4) return "BootSvcData";
-        if (t == 5) return "RuntimeCode";
-        if (t == 6) return "RuntimeData";
-        if (t == 7) return "Conventional";
-        if (t == 8) return "Unusable";
-        if (t == 9) return "AcpiReclaim";
-        if (t == 10) return "AcpiNvs";
-        if (t == 11) return "MMIO";
-        if (t == 12) return "MMIOPort";
-        if (t == 13) return "PalCode";
-        if (t == 14) return "Persistent";
-        return "?";
+        0 => "Reserved",
+        1 => "LoaderCode",
+        2 => "LoaderData",
+        3 => "BootSvcCode",
+        4 => "BootSvcData",
+        5 => "RuntimeCode",
+        6 => "RuntimeData",
+        7 => "Conventional",
+        8 => "Unusable",
+        9 => "AcpiReclaim",
+        10 => "AcpiNvs",
+        11 => "MMIO",
+        12 => "MMIOPort",
+        13 => "PalCode",
+        14 => "Persistent",
+        _ => "?",
+    };
+
+    private static bool TryGetMemoryMap(out EfiMemoryMap map, out bool freePoolOnExit)
+    {
+        if (BootManager.IsBootServicesExited)
+        {
+            map = BootManager.MemoryMap;
+            freePoolOnExit = false;
+            return map.IsValid;
+        }
+
+        EfiBootServices* bs = KernelConsole.SystemTable->BootServices;
+        ulong size = 0, key = 0, descSize = 0;
+        uint version = 0;
+        bs->GetMemoryMap(&size, null, &key, &descSize, &version);
+        size += descSize * 16;
+
+        EfiMemoryDescriptor* buffer = null;
+        if (EfiStatus.IsError(bs->AllocatePool(EfiMemoryType.LoaderData, size, (void**)&buffer)))
+        {
+            map = default;
+            freePoolOnExit = false;
+            return false;
+        }
+
+        if (EfiStatus.IsError(bs->GetMemoryMap(&size, buffer, &key, &descSize, &version)))
+        {
+            bs->FreePool(buffer);
+            map = default;
+            freePoolOnExit = false;
+            return false;
+        }
+
+        map = new EfiMemoryMap(buffer, size / descSize, descSize);
+        freePoolOnExit = true;
+        return true;
     }
 
-    static void Mem()
+    private static void PrintMemorySummary()
     {
-        ulong count = 0, descSize = 0;
-        EfiMemoryDescriptor* map;
-        if (Efi.Exited) { map = Boot.Map; count = Boot.MapCount; descSize = Boot.MapDescSize; }
-        else map = Pmm.LoadMap(&count, &descSize);
+        if (!TryGetMemoryMap(out EfiMemoryMap map, out bool freePool))
+        {
+            KernelConsole.Write("  cannot read memory map\n");
+            return;
+        }
 
         ulong totalPages = 0, usablePages = 0, highest = 0;
-
-        for (ulong i = 0; i < count; i++)
+        for (ulong i = 0; i < map.Count; i++)
         {
-            // MUST step by descSize, not sizeof(EfiMemoryDescriptor)
-            EfiMemoryDescriptor* d = (EfiMemoryDescriptor*)((byte*)map + i * descSize);
-
+            EfiMemoryDescriptor* d = map.GetDescriptor(i);
             totalPages += d->NumberOfPages;
 
             uint t = d->Type;
@@ -44,285 +81,313 @@ static unsafe partial class Shell
                 t == EfiMemoryType.BootServicesData ||
                 t == EfiMemoryType.LoaderCode ||
                 t == EfiMemoryType.LoaderData)
+            {
                 usablePages += d->NumberOfPages;
+            }
 
-            ulong end = d->PhysicalStart + d->NumberOfPages * 4096;
+            ulong end = d->PhysicalStart + d->NumberOfPages * PhysicalMemoryAllocator.PageSize;
             if (end > highest) highest = end;
         }
 
-        Efi.Print("  regions     : "); Efi.PrintDec((uint)count); Efi.Print("\n");
-        Efi.Print("  descriptor  : "); Efi.PrintDec((uint)descSize); Efi.Print(" bytes\n");
-        Efi.Print("  mapped      : "); Efi.PrintDec((uint)(totalPages / 256)); Efi.Print(" MiB\n");
-        Efi.Print("  reusable    : "); Efi.PrintDec((uint)(usablePages / 256)); Efi.Print(" MiB (after ExitBootServices)\n");
-        Efi.Print("  highest addr: "); Efi.PrintHex(highest); Efi.Print("\n");
+        KernelConsole.Write("  regions     : "); KernelConsole.WriteDecimal((uint)map.Count); KernelConsole.Write("\n");
+        KernelConsole.Write("  descriptor  : "); KernelConsole.WriteDecimal((uint)map.DescriptorSize); KernelConsole.Write(" bytes\n");
+        KernelConsole.Write("  mapped      : "); KernelConsole.WriteDecimal((uint)(totalPages / 256)); KernelConsole.Write(" MiB\n");
+        KernelConsole.Write("  reusable    : "); KernelConsole.WriteDecimal((uint)(usablePages / 256)); KernelConsole.Write(" MiB (after ExitBootServices)\n");
+        KernelConsole.Write("  highest addr: "); KernelConsole.WriteHex(highest); KernelConsole.Write("\n");
 
-        if (!Efi.Exited)
-            Efi.ST->BootServices->FreePool(map);
+        if (freePool)
+        {
+            KernelConsole.SystemTable->BootServices->FreePool(map.Entries);
+        }
     }
 
-    static void MemMap()
+    private static void PrintMemoryMap()
     {
-        ulong count = 0, descSize = 0;
-        EfiMemoryDescriptor* map;
-        if (Efi.Exited) { map = Boot.Map; count = Boot.MapCount; descSize = Boot.MapDescSize; }
-        else map = Pmm.LoadMap(&count, &descSize);
-
-        for (ulong i = 0; i < count; i++)
+        if (!TryGetMemoryMap(out EfiMemoryMap map, out bool freePool))
         {
-            EfiMemoryDescriptor* d = (EfiMemoryDescriptor*)((byte*)map + i * descSize);
-            string name = TypeName(d->Type);
+            KernelConsole.Write("  cannot read memory map\n");
+            return;
+        }
 
-            Efi.Print("  "); Efi.Print(name);
-            for (int p = name.Length; p < 14; p++) Efi.Print(" ");
-            Efi.PrintHex(d->PhysicalStart);
-            Efi.Print("  "); Efi.PrintDec((uint)d->NumberOfPages); Efi.Print(" pages\n");
+        for (ulong i = 0; i < map.Count; i++)
+        {
+            EfiMemoryDescriptor* d = map.GetDescriptor(i);
+            string name = GetMemoryTypeName(d->Type);
 
-            if (i % 20 == 19)   // pause so it doesn't scroll away
+            KernelConsole.Write("  ");
+            KernelConsole.Write(name);
+            for (int pad = name.Length; pad < 14; pad++) KernelConsole.Write(" ");
+            KernelConsole.WriteHex(d->PhysicalStart);
+            KernelConsole.Write("  ");
+            KernelConsole.WriteDecimal((uint)d->NumberOfPages);
+            KernelConsole.Write(" pages\n");
+
+            if (i % 20 == 19)
             {
-                Efi.Print("  -- press a key --");
-                Efi.WaitKey();
-                Efi.Print("\r                  \r");
+                KernelConsole.Write("  -- press a key --");
+                KernelConsole.ReadKeyBlocking();
+                KernelConsole.Write("\r                  \r");
             }
         }
 
-        if (!Efi.Exited)
-            Efi.ST->BootServices->FreePool(map);
+        if (freePool)
+        {
+            KernelConsole.SystemTable->BootServices->FreePool(map.Entries);
+        }
     }
 
-    // ------------------------------------------------------------ page allocator
+    // ------------------------------------------------------------ Page Allocator
 
-    static void PmmStats()
+    private static void PrintPmmStats()
     {
-        Efi.Print("  tracked : "); Efi.PrintDec((uint)(Pmm.TotalFrames / 256)); Efi.Print(" MiB (bitmap ");
-        Efi.PrintDec((uint)Pmm.BitmapPages); Efi.Print(" pages at "); Efi.PrintHex(Pmm.BitmapBase); Efi.Print(")\n");
-        Efi.Print("  arena   : "); Efi.PrintHex(Pmm.ArenaBase); Efi.Print(", ");
-        Efi.PrintDec((uint)Pmm.ArenaFrames); Efi.Print(" pages\n");
-        Efi.Print("  free    : "); Efi.PrintDec((uint)Pmm.FreeFrames); Efi.Print(" pages (");
-        Efi.PrintDec((uint)(Pmm.FreeFrames / 256)); Efi.Print(" MiB)\n");
+        KernelConsole.Write("  tracked : "); KernelConsole.WriteDecimal((uint)(PhysicalMemoryAllocator.TotalFrames / 256));
+        KernelConsole.Write(" MiB (bitmap "); KernelConsole.WriteDecimal((uint)PhysicalMemoryAllocator.BitmapPageCount);
+        KernelConsole.Write(" pages at "); KernelConsole.WriteHex(PhysicalMemoryAllocator.BitmapBase.Value); KernelConsole.Write(")\n");
+        KernelConsole.Write("  arena   : "); KernelConsole.WriteHex(PhysicalMemoryAllocator.ArenaBase.Value);
+        KernelConsole.Write(", "); KernelConsole.WriteDecimal((uint)PhysicalMemoryAllocator.ArenaFrameCount); KernelConsole.Write(" pages\n");
+        KernelConsole.Write("  free    : "); KernelConsole.WriteDecimal((uint)PhysicalMemoryAllocator.FreeFrames);
+        KernelConsole.Write(" pages ("); KernelConsole.WriteDecimal((uint)(PhysicalMemoryAllocator.FreeFrames / 256)); KernelConsole.Write(" MiB)\n");
     }
 
-    static void PmmTest()
+    private static void RunPmmTest()
     {
-        ulong before = Pmm.FreeFrames;
-
-        // 1) allocate pages, chaining them through their own first 8 bytes (no array needed)
+        ulong before = PhysicalMemoryAllocator.FreeFrames;
         ulong head = 0, got = 0;
+
         for (ulong i = 0; i < 1000; i++)
         {
-            ulong p = Pmm.AllocPage();
-            if (p == 0) break;
-            ulong* q = (ulong*)p;
+            PhysicalAddress page = PhysicalMemoryAllocator.AllocatePage();
+            if (page.IsZero) break;
+
+            ulong* q = page.ToPointer<ulong>();
             q[0] = head;
             q[1] = i ^ 0xA5A5A5A5A5A5A5A5UL;
-            head = p;
+            head = page.Value;
             got++;
         }
 
-        // 2) walk the chain: wrong data or a loop means two allocations got the same page
         bool ok = true;
-        ulong cnt = 0, cur = head;
-        while (cur != 0 && cnt <= got)
+        ulong count = 0, cursor = head;
+        while (cursor != 0 && count <= got)
         {
-            ulong* q = (ulong*)cur;
-            if (q[1] != ((got - 1 - cnt) ^ 0xA5A5A5A5A5A5A5A5UL)) ok = false;
-            cur = q[0];
-            cnt++;
+            ulong* q = (ulong*)cursor;
+            if (q[1] != ((got - 1 - count) ^ 0xA5A5A5A5A5A5A5A5UL)) ok = false;
+            cursor = q[0];
+            count++;
         }
-        if (cnt != got) ok = false;
+        if (count != got) ok = false;
 
-        Efi.Print("  allocated "); Efi.PrintDec((uint)got); Efi.Print(" pages, chain ");
-        Efi.Print(ok ? "OK\n" : "CORRUPT\n");
+        KernelConsole.Write("  allocated "); KernelConsole.WriteDecimal((uint)got);
+        KernelConsole.Write(" pages, chain "); KernelConsole.Write(ok ? "OK\n" : "CORRUPT\n");
 
-        // 3) free them all
-        cur = head;
-        while (cur != 0)
+        cursor = head;
+        while (cursor != 0)
         {
-            ulong next = ((ulong*)cur)[0];
-            Pmm.Free(cur, 1);
-            cur = next;
+            ulong next = ((ulong*)cursor)[0];
+            PhysicalMemoryAllocator.Free(new PhysicalAddress(cursor), 1);
+            cursor = next;
         }
 
-        // 4) contiguous allocation: 256 pages = 1 MiB
-        ulong big = Pmm.AllocPages(256);
-        Efi.Print("  contiguous 1 MiB at "); Efi.PrintHex(big);
-        if (big != 0)
+        PhysicalAddress big = PhysicalMemoryAllocator.AllocateContiguousPages(256);
+        KernelConsole.Write("  contiguous 1 MiB at "); KernelConsole.WriteHex(big.Value);
+        if (!big.IsZero)
         {
-            Pmm.Zero(big, 256);
-            Pmm.Free(big, 256);
+            PhysicalMemoryAllocator.ZeroPages(big, 256);
+            PhysicalMemoryAllocator.Free(big, 256);
         }
-        Efi.Print("\n");
+        KernelConsole.Write("\n");
 
-        ulong after = Pmm.FreeFrames;
-        Efi.Print("  free before/after: "); Efi.PrintDec((uint)before); Efi.Print(" / ");
-        Efi.PrintDec((uint)after); Efi.Print(after == before ? "  (PASS)\n" : "  (LEAK!)\n");
+        ulong after = PhysicalMemoryAllocator.FreeFrames;
+        KernelConsole.Write("  free before/after: "); KernelConsole.WriteDecimal((uint)before);
+        KernelConsole.Write(" / "); KernelConsole.WriteDecimal((uint)after);
+        KernelConsole.Write(after == before ? "  (PASS)\n" : "  (LEAK!)\n");
     }
 
-    // ------------------------------------------------------------ heap
+    // ------------------------------------------------------------ Heap
 
-    static void HeapStats()
+    private static void PrintHeapStats()
     {
-        Efi.Print("  total   : "); Efi.PrintDec((uint)(Heap.Total / 1024)); Efi.Print(" KiB\n");
-        Efi.Print("  used    : "); Efi.PrintDec((uint)Heap.Used); Efi.Print(" bytes\n");
-        Efi.Print("  largest : "); Efi.PrintDec((uint)Heap.LargestFree()); Efi.Print(" bytes free\n");
-        Efi.Print("  allocs  : "); Efi.PrintDec((uint)Heap.Allocs);
-        Efi.Print("  frees: "); Efi.PrintDec((uint)Heap.Frees);
-        Efi.Print("  bad frees: "); Efi.PrintDec((uint)Heap.BadFrees); Efi.Print("\n");
-        Efi.Print("  walk    : "); Efi.Print(Heap.Check() ? "OK" : "CORRUPT");
-        Efi.Print(" ("); Efi.PrintDec((uint)Heap.Blocks); Efi.Print(" blocks)\n");
+        KernelConsole.Write("  total   : "); KernelConsole.WriteDecimal((uint)(KernelHeap.TotalBytes / 1024)); KernelConsole.Write(" KiB\n");
+        KernelConsole.Write("  used    : "); KernelConsole.WriteDecimal((uint)KernelHeap.UsedBytes); KernelConsole.Write(" bytes\n");
+        KernelConsole.Write("  largest : "); KernelConsole.WriteDecimal((uint)KernelHeap.LargestFreeBlock()); KernelConsole.Write(" bytes free\n");
+        KernelConsole.Write("  allocs  : "); KernelConsole.WriteDecimal((uint)KernelHeap.AllocationCount);
+        KernelConsole.Write("  frees: "); KernelConsole.WriteDecimal((uint)KernelHeap.FreeCount);
+        KernelConsole.Write("  bad frees: "); KernelConsole.WriteDecimal((uint)KernelHeap.InvalidFreeCount); KernelConsole.Write("\n");
+        KernelConsole.Write("  walk    : "); KernelConsole.Write(KernelHeap.VerifyIntegrity() ? "OK" : "CORRUPT");
+        KernelConsole.Write(" ("); KernelConsole.WriteDecimal((uint)KernelHeap.BlockCount); KernelConsole.Write(" blocks)\n");
     }
 
-    // Each test block: [0]=next, [1]=size, [2]=id, then a byte pattern. Lists are chained
-    // through the blocks themselves (no arrays).
-    static bool VerifyBlocks(void* head)
+    private static bool VerifyBlocks(void* head)
     {
-        bool ok = true;
         byte* p = (byte*)head;
         while (p != null)
         {
-            ulong sz = ((ulong*)p)[1];
+            ulong size = ((ulong*)p)[1];
             ulong id = ((ulong*)p)[2];
-            if (Heap.SizeOf(p) < sz) ok = false;
-            for (ulong j = 24; j < sz; j++)
-                if (p[j] != (byte)(id + j)) { ok = false; break; }
+            if (KernelHeap.GetPayloadSize(p) < size) return false;
+
+            for (ulong j = 24; j < size; j++)
+            {
+                if (p[j] != (byte)(id + j)) return false;
+            }
             p = (byte*)((void**)p)[0];
         }
-        return ok;
+        return true;
     }
 
-    static void HeapTest()
+    private static void RunHeapTest()
     {
-        // Baseline: other threads (boot, idle, input) own a few live blocks, so "everything
-        // freed" means "back to how the heap looked before the test", not "empty".
-        bool okBase = Heap.Check();                 // also sets Heap.Blocks
-        ulong baseUsed = Heap.Used;
-        ulong baseBlocks = Heap.Blocks;
-        ulong baseBad = Heap.BadFrees;
+        bool okBase = KernelHeap.VerifyIntegrity();
+        ulong baseUsed = KernelHeap.UsedBytes;
+        ulong baseBlocks = KernelHeap.BlockCount;
+        ulong baseBad = KernelHeap.InvalidFreeCount;
 
-        // 1) many allocations of varied sizes, each filled with a pattern
         void* head = null;
-        uint n = 0;
+        uint allocated = 0;
         for (uint i = 0; i < 2000; i++)
         {
-            ulong sz = 32 + (i * 37) % 600;
-            byte* p = (byte*)Heap.Alloc(sz);
+            ulong size = 32 + (i * 37) % 600;
+            byte* p = (byte*)KernelHeap.Allocate(size);
             if (p == null) break;
+
             ((void**)p)[0] = head;
-            ((ulong*)p)[1] = sz;
+            ((ulong*)p)[1] = size;
             ((ulong*)p)[2] = i;
-            for (ulong j = 24; j < sz; j++) p[j] = (byte)(i + j);
+            for (ulong j = 24; j < size; j++) p[j] = (byte)(i + j);
             head = p;
-            n++;
+            allocated++;
         }
+
         bool ok = VerifyBlocks(head);
-        Efi.Print("  allocated "); Efi.PrintDec(n); Efi.Print(" blocks, patterns ");
-        Efi.Print(ok ? "OK\n" : "CORRUPT\n");
+        KernelConsole.Write("  allocated "); KernelConsole.WriteDecimal(allocated);
+        KernelConsole.Write(" blocks, patterns "); KernelConsole.Write(ok ? "OK\n" : "CORRUPT\n");
 
-        // 2) free every other block (fragmentation), keep the rest
         void* keep = null;
-        byte* c = (byte*)head;
-        while (c != null)
+        byte* cursor = (byte*)head;
+        while (cursor != null)
         {
-            byte* next = (byte*)((void**)c)[0];
-            if ((((ulong*)c)[2] & 1) == 0) Heap.Free(c);
-            else { ((void**)c)[0] = keep; keep = c; }
-            c = next;
+            byte* next = (byte*)((void**)cursor)[0];
+            if ((((ulong*)cursor)[2] & 1) == 0) KernelHeap.Free(cursor);
+            else { ((void**)cursor)[0] = keep; keep = cursor; }
+            cursor = next;
         }
-        bool ok2 = VerifyBlocks(keep) && Heap.Check();
-        Efi.Print("  after freeing half: "); Efi.Print(ok2 ? "OK\n" : "CORRUPT\n");
 
-        // 3) allocate into the holes, realloc grows and preserves data
-        byte* r = (byte*)Heap.Alloc(100);
-        bool ok3 = r != null;
+        bool ok2 = VerifyBlocks(keep) && KernelHeap.VerifyIntegrity();
+        KernelConsole.Write("  after freeing half: "); KernelConsole.Write(ok2 ? "OK\n" : "CORRUPT\n");
+
+        byte* reallocBuf = (byte*)KernelHeap.Allocate(100);
+        bool ok3 = reallocBuf != null;
         if (ok3)
         {
-            for (int i = 0; i < 100; i++) r[i] = (byte)i;
-            r = (byte*)Heap.Realloc(r, 5000);
-            ok3 = r != null;
-            for (int i = 0; ok3 && i < 100; i++) if (r[i] != (byte)i) ok3 = false;
+            for (int i = 0; i < 100; i++) reallocBuf![i] = (byte)i;
+            reallocBuf = (byte*)KernelHeap.Reallocate(reallocBuf, 5000);
+            ok3 = reallocBuf != null;
+            for (int i = 0; ok3 && i < 100; i++)
+            {
+                if (reallocBuf![i] != (byte)i) ok3 = false;
+            }
         }
-        Efi.Print("  realloc 100 -> 5000: "); Efi.Print(ok3 ? "OK\n" : "FAIL\n");
-        Heap.Free(r);
+        KernelConsole.Write("  realloc 100 -> 5000: "); KernelConsole.Write(ok3 ? "OK\n" : "FAIL\n");
+        KernelHeap.Free(reallocBuf);
 
-        // 4) a 1 MiB block
-        void* big = Heap.Alloc(1 << 20);
+        void* big = KernelHeap.Allocate(1 << 20);
         bool ok4 = big != null;
-        Efi.Print("  1 MiB block: "); Efi.Print(ok4 ? "OK\n" : "FAIL\n");
-        Heap.Free(big);
+        KernelConsole.Write("  1 MiB block: "); KernelConsole.Write(ok4 ? "OK\n" : "FAIL\n");
+        KernelHeap.Free(big);
 
-        // free everything that is left
-        c = (byte*)keep;
-        while (c != null)
+        cursor = (byte*)keep;
+        while (cursor != null)
         {
-            byte* next = (byte*)((void**)c)[0];
-            Heap.Free(c);
-            c = next;
+            byte* next = (byte*)((void**)cursor)[0];
+            KernelHeap.Free(cursor);
+            cursor = next;
         }
 
-        // 5) back to the baseline: same used bytes, same block layout, no new bad frees
-        bool ok5 = okBase && Heap.Check() && Heap.Used == baseUsed
-                && Heap.Blocks == baseBlocks && Heap.BadFrees == baseBad;
-        Efi.Print("  all freed: ");
-        if (ok5) { Efi.Print("OK (back to baseline, "); Efi.PrintDec((uint)Heap.Used); Efi.Print(" bytes live)\n"); }
+        bool ok5 = okBase &&
+                   KernelHeap.VerifyIntegrity() &&
+                   KernelHeap.UsedBytes == baseUsed &&
+                   KernelHeap.BlockCount == baseBlocks &&
+                   KernelHeap.InvalidFreeCount == baseBad;
+
+        KernelConsole.Write("  all freed: ");
+        if (ok5)
+        {
+            KernelConsole.Write("OK (back to baseline, ");
+            KernelConsole.WriteDecimal((uint)KernelHeap.UsedBytes);
+            KernelConsole.Write(" bytes live)\n");
+        }
         else
         {
-            Efi.Print("LEAK/CORRUPT (used "); Efi.PrintDec((uint)Heap.Used);
-            Efi.Print(" want "); Efi.PrintDec((uint)baseUsed);
-            Efi.Print(", blocks "); Efi.PrintDec((uint)Heap.Blocks);
-            Efi.Print(" want "); Efi.PrintDec((uint)baseBlocks); Efi.Print(")\n");
+            KernelConsole.Write("LEAK/CORRUPT (used "); KernelConsole.WriteDecimal((uint)KernelHeap.UsedBytes);
+            KernelConsole.Write(" want "); KernelConsole.WriteDecimal((uint)baseUsed);
+            KernelConsole.Write(", blocks "); KernelConsole.WriteDecimal((uint)KernelHeap.BlockCount);
+            KernelConsole.Write(" want "); KernelConsole.WriteDecimal((uint)baseBlocks);
+            KernelConsole.Write(")\n");
         }
-        Efi.Print(ok && ok2 && ok3 && ok4 && ok5 ? "  heaptest PASS\n" : "  heaptest FAIL\n");
+
+        KernelConsole.Write(ok && ok2 && ok3 && ok4 && ok5 ? "  heaptest PASS\n" : "  heaptest FAIL\n");
     }
 
-    // ------------------------------------------------------------ paging
+    // ------------------------------------------------------------ Paging
 
-    static void PagingInfo()
+    private static void PrintPagingInfo()
     {
-        ulong large = 0, pts = 0, small = 0;
-        Paging.Stats(&large, &pts, &small);
-        Efi.Print("  cr3         : "); Efi.PrintHex(Cpu.Cr3()); Efi.Print("\n");
-        Efi.Print("  2 MiB pages : "); Efi.PrintDec((uint)large); Efi.Print("\n");
-        Efi.Print("  4 KiB tables: "); Efi.PrintDec((uint)pts);
-        Efi.Print("  ("); Efi.PrintDec((uint)small); Efi.Print(" pages present)\n");
-        Efi.Print("  splits      : "); Efi.PrintDec((uint)Paging.Splits); Efi.Print("\n");
-        Efi.Print("  table pages : "); Efi.PrintDec((uint)Paging.Tables); Efi.Print(" allocated\n");
+        PageTableManager.GetStats(out ulong large, out ulong pts, out ulong small);
+        KernelConsole.Write("  cr3         : "); KernelConsole.WriteHex(Processor.Cr3()); KernelConsole.Write("\n");
+        KernelConsole.Write("  2 MiB pages : "); KernelConsole.WriteDecimal((uint)large); KernelConsole.Write("\n");
+        KernelConsole.Write("  4 KiB tables: "); KernelConsole.WriteDecimal((uint)pts);
+        KernelConsole.Write("  ("); KernelConsole.WriteDecimal((uint)small); KernelConsole.Write(" pages present)\n");
+        KernelConsole.Write("  splits      : "); KernelConsole.WriteDecimal((uint)PageTableManager.SplitPageCount); KernelConsole.Write("\n");
+        KernelConsole.Write("  table pages : "); KernelConsole.WriteDecimal((uint)PageTableManager.TablePageCount); KernelConsole.Write(" allocated\n");
     }
 
-    static void PagingTest()
+    private static void RunPagingTest()
     {
-        const ulong A = 0x0000400000000000UL;          // far outside the identity map
-        const ulong B = A + 0x10000;
+        var vaA = new VirtualAddress(0x0000400000000000UL);
+        var vaB = vaA + 0x10000;
 
-        ulong p = Pmm.AllocPage();
-        if (p == 0) { Efi.Print("  out of pages\n"); return; }
-        Pmm.Zero(p, 1);
+        PhysicalAddress page = PhysicalMemoryAllocator.AllocatePage();
+        if (page.IsZero)
+        {
+            KernelConsole.Write("  out of pages\n");
+            return;
+        }
+        PhysicalMemoryAllocator.ZeroPages(page, 1);
 
-        // 1) one frame, two non-identity addresses
-        bool ok1 = Paging.Map(A, p, PageFlags.Ram) == PageResult.Ok && Paging.Map(B, p, PageFlags.Ram) == PageResult.Ok;
+        bool ok1 = PageTableManager.Map(PageTableManager.KernelPml4, vaA, page, PageTableFlags.Ram) == PageResult.Ok &&
+                   PageTableManager.Map(PageTableManager.KernelPml4, vaB, page, PageTableFlags.Ram) == PageResult.Ok;
         if (ok1)
         {
-            *(ulong*)A = 0x1122334455667788UL;
-            ok1 = *(ulong*)B == 0x1122334455667788UL;
+            *vaA.ToPointer<ulong>() = 0x1122334455667788UL;
+            ok1 = *vaB.ToPointer<ulong>() == 0x1122334455667788UL;
         }
-        ulong ph = 0, fl = 0;
-        bool ok2 = Paging.Translate(B + 0x123, &ph, &fl) && ph == p + 0x123;
-        Efi.Print("  alias map/read  : "); Efi.Print(ok1 ? "OK\n" : "FAIL\n");
-        Efi.Print("  translate       : "); Efi.Print(ok2 ? "OK\n" : "FAIL\n");
 
-        // 2) unmap one alias, the other must survive
-        bool ok3 = Paging.Unmap(A) == PageResult.Ok && !Paging.IsMapped(A) && *(ulong*)B == 0x1122334455667788UL;
-        bool ok4 = Paging.Unmap(B) == PageResult.Ok && !Paging.IsMapped(B);
-        Efi.Print("  unmap           : "); Efi.Print(ok3 && ok4 ? "OK\n" : "FAIL\n");
+        bool ok2 = PageTableManager.Translate(vaB + 0x123, out PhysicalAddress translated, out _) &&
+                   translated == page + 0x123;
 
-        // 3) punch a hole in the identity map (forces a 2 MiB split if there still is one), then restore it
-        ulong splits = Paging.Splits;
-        bool ok5 = Paging.Unmap(p) == PageResult.Ok && !Paging.IsMapped(p)
-          && Paging.IsMapped(p + 4096) && Paging.IsMapped(p - 4096);
-        bool ok6 = Paging.Map(p, p, PageFlags.Ram) == PageResult.Ok && Paging.IsMapped(p);
-        *(ulong*)p = 42;                                // must not fault
-        Efi.Print("  identity hole   : "); Efi.Print(ok5 && ok6 ? "OK" : "FAIL");
-        Efi.Print(Paging.Splits != splits ? " (split a 2 MiB page)\n" : " (already 4 KiB)\n");
+        KernelConsole.Write("  alias map/read  : "); KernelConsole.Write(ok1 ? "OK\n" : "FAIL\n");
+        KernelConsole.Write("  translate       : "); KernelConsole.Write(ok2 ? "OK\n" : "FAIL\n");
 
-        Pmm.Free(p, 1);
-        Efi.Print(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 ? "  pagetest PASS\n" : "  pagetest FAIL\n");
+        bool ok3 = PageTableManager.Unmap(PageTableManager.KernelPml4, vaA) == PageResult.Ok &&
+                   !PageTableManager.IsMapped(vaA) &&
+                   *vaB.ToPointer<ulong>() == 0x1122334455667788UL;
+        bool ok4 = PageTableManager.Unmap(PageTableManager.KernelPml4, vaB) == PageResult.Ok &&
+                   !PageTableManager.IsMapped(vaB);
+        KernelConsole.Write("  unmap           : "); KernelConsole.Write(ok3 && ok4 ? "OK\n" : "FAIL\n");
+
+        ulong splits = PageTableManager.SplitPageCount;
+        bool ok5 = PageTableManager.UnmapKernelPage(page) == PageResult.Ok &&
+                   !PageTableManager.IsMapped(new VirtualAddress(page.Value)) &&
+                   PageTableManager.IsMapped(new VirtualAddress(page.Value + 4096)) &&
+                   PageTableManager.IsMapped(new VirtualAddress(page.Value - 4096));
+        bool ok6 = PageTableManager.MapKernelPage(page, page, PageTableFlags.Ram) == PageResult.Ok &&
+                   PageTableManager.IsMapped(new VirtualAddress(page.Value));
+        *page.ToPointer<ulong>() = 42;
+
+        KernelConsole.Write("  identity hole   : "); KernelConsole.Write(ok5 && ok6 ? "OK" : "FAIL");
+        KernelConsole.Write(PageTableManager.SplitPageCount != splits ? " (split a 2 MiB page)\n" : " (already 4 KiB)\n");
+
+        PhysicalMemoryAllocator.Free(page, 1);
+        KernelConsole.Write(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 ? "  pagetest PASS\n" : "  pagetest FAIL\n");
     }
 }

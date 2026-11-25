@@ -1,0 +1,346 @@
+// PS/2 i8042 keyboard controller driver, scan-code translation, and input service thread.
+
+using SharpKernel.Cpu;
+using SharpKernel.Input;
+using SharpKernel.Memory;
+using SharpKernel.Synchronization;
+
+namespace SharpKernel.Drivers;
+
+public static unsafe class KeyboardDriver
+{
+    private const string LowerKeyMap = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+    private const string UpperKeyMap = "\0\0!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+
+    public const uint ModShift = 1, ModCtrl = 2, ModAlt = 4;
+    public const uint KeyEsc = 0x100, KeyUp = 0x101, KeyDown = 0x102, KeyLeft = 0x103, KeyRight = 0x104,
+                      KeyHome = 0x105, KeyEnd = 0x106, KeyPgUp = 0x107, KeyPgDn = 0x108,
+                      KeyIns = 0x109, KeyDel = 0x10A, KeyF1 = 0x110;
+
+    private const uint EventQueueCapacity = 128; // Power of two, 5 uints per event
+
+    private static byte* s_charBuffer;
+    private static uint s_charHead, s_charTail;
+    private static uint* s_eventBuffer;
+    private static uint s_eventWrite, s_eventRead;
+    private static bool s_isShift, s_isExtended, s_isCtrl, s_isAlt;
+
+    public static bool IsPresent { get; private set; }
+    public static bool IsResetOk { get; private set; }
+    public static bool IsTranslated { get; private set; }
+    public static bool IsIrqMode { get; private set; }
+    public static uint IrqByteCount { get; private set; }
+    public static uint PollByteCount { get; private set; }
+    public static byte LastScanCode { get; private set; }
+
+    public static bool Initialize()
+    {
+        PhysicalAddress p1 = PhysicalMemoryAllocator.AllocatePage();
+        PhysicalAddress p2 = PhysicalMemoryAllocator.AllocatePage();
+        if (p1.IsZero || p2.IsZero) return false;
+
+        s_charBuffer = p1.ToPointer<byte>();
+        s_eventBuffer = p2.ToPointer<uint>();
+        return true;
+    }
+
+    public static bool InitializeHardware()
+    {
+        if (Processor.In(0x64) == 0xFF) return false;
+        IsPresent = true;
+
+        SendCommand(0xAD);
+        SendCommand(0xA7);
+        DrainController();
+
+        int cfg = ReadConfig();
+        if (cfg < 0) return false;
+        cfg = (cfg & ~0x13) | 0x40;
+        WriteConfig(cfg);
+
+        SendCommand(0xAA);
+        ReadData();
+        WriteConfig(cfg);
+
+        SendCommand(0xAE);
+        DrainController();
+
+        if (SendData(0xFF)) IsResetOk = ReadData() == 0xAA;
+        DrainController();
+        if (SendData(0xF0)) SendData(0x02);
+        SendData(0xF4);
+        DrainController();
+
+        int c = ReadConfig();
+        IsTranslated = c >= 0 && (c & 0x40) != 0;
+        IsIrqMode = false;
+        return true;
+    }
+
+    public static void SetIrq(bool enabled)
+    {
+        int cfg = ReadConfig();
+        if (cfg < 0) return;
+        WriteConfig(enabled ? (cfg | 1) : (cfg & ~1));
+        IsIrqMode = enabled;
+    }
+
+    public static void LiveTest(uint ticks)
+    {
+        ulong t0 = Processor.Ticks;
+        while (Processor.Ticks - t0 < ticks)
+        {
+            Poll();
+            Processor.Pause();
+        }
+    }
+
+    public static void Event(bool isDown, uint key, uint mods)
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            EmitEventLocked(isDown, key, mods);
+        }
+    }
+
+    public static bool TryPopEvent(uint* destination)
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            if (s_eventRead == s_eventWrite) return false;
+
+            uint* src = s_eventBuffer + (s_eventRead & (EventQueueCapacity - 1)) * 5;
+            for (int i = 0; i < 5; i++) destination[i] = src[i];
+            s_eventRead++;
+            return true;
+        }
+    }
+
+    public static void FlushEvents()
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            s_eventRead = s_eventWrite;
+        }
+    }
+
+    public static void OnIrq()
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            IrqByteCount++;
+            ProcessScanCode(Processor.In(0x60));
+        }
+    }
+
+    public static void Poll()
+    {
+        if (!IsPresent) return;
+
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                byte status = Processor.In(0x64);
+                if ((status & 1) == 0) break;
+                byte scanCode = Processor.In(0x60);
+                if ((status & 0x20) != 0) continue;
+
+                PollByteCount++;
+                ProcessScanCode(scanCode);
+            }
+        }
+    }
+
+    public static int ReadBlocking()
+    {
+        while (true)
+        {
+            if (!Scheduler.IsReady)
+            {
+                XhciController.Poll();
+                Poll();
+
+                using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+                {
+                    if (s_charHead != s_charTail)
+                    {
+                        byte b = s_charBuffer[s_charTail & 4095];
+                        s_charTail++;
+                        return b;
+                    }
+                }
+
+                Processor.Pause();
+                continue;
+            }
+
+            WaitQueue* q = Locks.KeyboardQueue;
+            ulong flags = SpinLock.Acquire(&q->Guard);
+            if (s_charHead != s_charTail)
+            {
+                byte c = s_charBuffer[s_charTail & 4095];
+                s_charTail++;
+                SpinLock.Release(&q->Guard, flags);
+                return c;
+            }
+
+            Scheduler.Wait(q, flags);
+        }
+    }
+
+    public static void InputThread(ulong _)
+    {
+        while (true)
+        {
+            Scheduler.Reap();
+            bool poll = XhciController.IsKeyboardActive || (IsPresent && (!IsIrqMode || IrqByteCount == 0));
+            if (poll)
+            {
+                XhciController.Poll();
+                Poll();
+            }
+
+            InputManager.Pump();
+            ServiceWait(poll);
+        }
+    }
+
+    private static void ServiceWait(bool poll)
+    {
+        if (poll)
+        {
+            Scheduler.Sleep(10);
+            return;
+        }
+
+        WaitQueue* q = Locks.KeyboardQueue;
+        ulong flags = SpinLock.Acquire(&q->Guard);
+        if (s_eventRead == s_eventWrite && Scheduler.ServicePending == 0)
+        {
+            if ((flags & 0x200) != 0)
+            {
+                Scheduler.Wait(q, flags);
+            }
+            else
+            {
+                SpinLock.Release(&q->Guard, flags);
+            }
+            flags = SpinLock.Acquire(&q->Guard);
+        }
+
+        Scheduler.ServicePending = 0;
+        SpinLock.Release(&q->Guard, flags);
+    }
+
+    private static void EmitEventLocked(bool isDown, uint key, uint mods)
+    {
+        if (InputManager.IsActive)
+        {
+            if (s_eventWrite - s_eventRead < EventQueueCapacity)
+            {
+                uint* e = s_eventBuffer + (s_eventWrite & (EventQueueCapacity - 1)) * 5;
+                e[0] = isDown ? InputManager.EventKeyDown : InputManager.EventKeyUp;
+                e[1] = key;
+                e[2] = mods;
+                e[3] = 0;
+                e[4] = 0;
+                s_eventWrite++;
+                Scheduler.WakeAllLocked(Locks.KeyboardQueue);
+            }
+            return;
+        }
+
+        if (isDown && key < 0x80)
+        {
+            s_charBuffer[s_charHead & 4095] = (byte)key;
+            s_charHead++;
+            Scheduler.WakeAllLocked(Locks.KeyboardQueue);
+        }
+    }
+
+    private static void ProcessScanCode(byte sc)
+    {
+        LastScanCode = sc;
+        if (sc == 0xE0) { s_isExtended = true; return; }
+        if (sc == 0xE1) return;
+
+        bool ext = s_isExtended;
+        s_isExtended = false;
+        bool isBreak = (sc & 0x80) != 0;
+        uint code = (uint)(sc & 0x7F);
+
+        if (!ext && (code == 0x2A || code == 0x36)) { s_isShift = !isBreak; return; }
+        if (code == 0x1D) { s_isCtrl = !isBreak; return; }
+        if (code == 0x38) { s_isAlt = !isBreak; return; }
+        if (ext && code == 0x2A) return;
+
+        uint key = ext ? MapExtendedKey(code) : MapBaseKey(code);
+        if (key == 0) return;
+
+        uint mods = (s_isShift ? ModShift : 0u) | (s_isCtrl ? ModCtrl : 0u) | (s_isAlt ? ModAlt : 0u);
+        EmitEventLocked(!isBreak, key, mods);
+    }
+
+    private static uint MapBaseKey(uint code) => code switch
+    {
+        0x01 => KeyEsc,
+        >= 0x3B and <= 0x44 => KeyF1 + (code - 0x3B),
+        0x57 => KeyF1 + 10,
+        0x58 => KeyF1 + 11,
+        < 58 => s_isShift ? UpperKeyMap[(int)code] : LowerKeyMap[(int)code],
+        _ => 0,
+    };
+
+    private static uint MapExtendedKey(uint code) => code switch
+    {
+        0x48 => KeyUp,
+        0x50 => KeyDown,
+        0x4B => KeyLeft,
+        0x4D => KeyRight,
+        0x47 => KeyHome,
+        0x4F => KeyEnd,
+        0x49 => KeyPgUp,
+        0x51 => KeyPgDn,
+        0x52 => KeyIns,
+        0x53 => KeyDel,
+        0x35 => (uint)'/',
+        0x1C => (uint)'\n',
+        _ => 0,
+    };
+
+    private static bool CanWrite()
+    {
+        for (int i = 0; i < 200000; i++) if ((Processor.In(0x64) & 2) == 0) return true;
+        return false;
+    }
+
+    private static int ReadData()
+    {
+        for (int i = 0; i < 400000; i++) if ((Processor.In(0x64) & 1) != 0) return Processor.In(0x60);
+        return -1;
+    }
+
+    private static void SendCommand(byte cmd) { if (CanWrite()) Processor.Out(0x64, cmd); }
+    private static void PutByte(byte data) { if (CanWrite()) Processor.Out(0x60, data); }
+
+    private static void DrainController()
+    {
+        for (int i = 0; i < 256 && (Processor.In(0x64) & 1) != 0; i++) Processor.In(0x60);
+    }
+
+    private static bool SendData(byte b)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            PutByte(b);
+            int r = ReadData();
+            if (r == 0xFA) return true;
+            if (r != 0xFE) return false;
+        }
+        return false;
+    }
+
+    private static int ReadConfig() { SendCommand(0x20); return ReadData(); }
+    private static void WriteConfig(int cfg) { SendCommand(0x60); PutByte((byte)cfg); }
+}

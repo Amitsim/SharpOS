@@ -31,7 +31,9 @@ $obj = Join-Path $Out "obj"
 New-Item -ItemType Directory -Force $Out | Out-Null
 New-Item -ItemType Directory -Force $obj | Out-Null
 
+$abiDir = Join-Path (Split-Path $root -Parent) "Shared"
 $sharedFiles = @(
+    @(Get-ChildItem $abiDir                    -Filter *.cs | ForEach-Object { $_.FullName }) +
     @(Get-ChildItem (Join-Path $root "Shared") -Filter *.cs | ForEach-Object { $_.FullName }) +
     @(Get-ChildItem (Join-Path $root "Lib")    -Filter *.cs | ForEach-Object { $_.FullName })
 )

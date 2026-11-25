@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
 		<OutputType>Exe</OutputType>
@@ -20,8 +20,11 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-	  <Folder Include="FileSystem\Fat\" />
-	  <Folder Include="Properties\" />
+		<ProjectReference Include="..\Shared\Shared.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Folder Include="Properties\" />
 	</ItemGroup>
 
 	<Target Name="BuildWithBflat" AfterTargets="Build">
@@ -33,7 +36,8 @@
 		</PropertyGroup>
 
 		<ItemGroup>
-			<_BflatSources Include="**\*.cs" Exclude="$(BaseIntermediateOutputPath)**;$(BaseOutputPath)**;bin\**;obj\**" />
+			<_BflatSources Include="**\*.cs;..\Shared\**\*.cs"
+			               Exclude="$(BaseIntermediateOutputPath)**;$(BaseOutputPath)**;bin\**;obj\**;..\Shared\bin\**;..\Shared\obj\**" />
 			<_BflatRspLines Include="--os:uefi" />
 			<_BflatRspLines Include="--stdlib:zero" />
 			<_BflatRspLines Include="--arch:$(BflatArch)" />

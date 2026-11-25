@@ -1,56 +1,89 @@
-using System;
+// GUID Partition Table (GPT) parser running over a BlockClient disk slice.
+
+using SharpKernel.Abi;
 
 namespace UserSpace;
 
-// Phase 4c: GPT lookup in user space, so init can slice a partition by number instead of by hand-copied LBAs.
-// ch = any channel that covers the whole disk (a read-only slice from blkd is enough).
-// slot is the GPT entry index, 0-based. The kernel shell's 'parts' prints slot + 1.
-
 public static unsafe class UserGpt
 {
-    // 0 = found: *first / *last = first and last LBA of the partition.
-    // ENoEnt = the slot is empty or does not exist, EInval = no valid primary GPT header.
-    public static int Entry(int ch, uint slot, ulong* first, ulong* last)
+    public static int LookupEntry(int diskChannel, uint slotIndex, out ulong firstLba, out ulong lastLba)
     {
-        BlkConn c = default;
-        int rc = BlkClient.Info(&c, ch);
-        if (rc < 0) return rc;
-        rc = BlkClient.Register(&c, 8, BlkClient.BufVa);
+        firstLba = 0;
+        lastLba = 0;
+
+        int rc = BlockClient.Open(diskChannel, out BlockClient client);
         if (rc < 0) return rc;
 
-        int res = Lookup(&c, slot, first, last);
-        BlkClient.Unregister(&c);
-        return res;
+        rc = client.RegisterBuffer(8, BlockClient.DefaultBufferVa);
+        if (rc < 0) return rc;
+
+        int result = ParseHeader(&client, slotIndex, out firstLba, out lastLba);
+        client.UnregisterBuffer();
+        return result;
     }
 
-    static int Lookup(BlkConn* c, uint slot, ulong* first, ulong* last)
+    private static int ParseHeader(BlockClient* client, uint slotIndex, out ulong firstLba, out ulong lastLba)
     {
-        uint lbs = c->LbaSize;
-        int rc = BlkClient.Read(c, 1, 1, 0);                              // primary header at LBA 1
-        if (rc != 0) return rc;
-        byte* h = c->Va;
-        if (*(ulong*)h != 0x5452415020494645UL) return Abi.EInval;         // "EFI PART"
+        firstLba = 0;
+        lastLba = 0;
 
-        ulong entLba = *(ulong*)(h + 72);
-        uint num = *(uint*)(h + 80), esz = *(uint*)(h + 84);
-        if (num == 0 || num > 1024 || esz < 128 || esz > 512 || (esz & 7) != 0) return Abi.EInval;
-        if (slot >= num) return Abi.ENoEnt;
-
-        ulong byteOff = entLba * lbs + (ulong)slot * esz;
-        ulong blk = byteOff / lbs;
-        uint inOff = (uint)(byteOff % lbs);
-        uint count = (inOff + esz + lbs - 1) / lbs;
-        if (blk >= c->Lbas) return Abi.EInval;
-        rc = BlkClient.Read(c, blk, count, 0);
+        uint lbs = client->BlockSize;
+        int rc = client->Read(lba: 1, count: 1, byteOffset: 0);
         if (rc != 0) return rc;
 
-        byte* e = c->Va + inOff;
-        bool used = false;
-        for (int i = 0; i < 16; i++) if (e[i] != 0) { used = true; break; }   // type GUID all zero = unused
-        if (!used) return Abi.ENoEnt;
-        *first = *(ulong*)(e + 32);
-        *last = *(ulong*)(e + 40);
-        if (*last < *first || *last >= c->Lbas) return Abi.EInval;
+        byte* header = client->BufferVa;
+        if (*(ulong*)header != 0x5452415020494645UL) // "EFI PART"
+        {
+            return (int)KernelStatus.Invalid;
+        }
+
+        ulong entryLba = *(ulong*)(header + 72);
+        uint entryCount = *(uint*)(header + 80);
+        uint entrySize = *(uint*)(header + 84);
+
+        if (entryCount == 0 || entryCount > 1024 || entrySize < 128 || entrySize > 512 || (entrySize & 7) != 0)
+        {
+            return (int)KernelStatus.Invalid;
+        }
+
+        if (slotIndex >= entryCount)
+        {
+            return (int)KernelStatus.NotFound;
+        }
+
+        ulong byteOffset = entryLba * lbs + (ulong)slotIndex * entrySize;
+        ulong block = byteOffset / lbs;
+        uint intraBlockOffset = (uint)(byteOffset % lbs);
+        uint blocksToRead = (intraBlockOffset + entrySize + lbs - 1) / lbs;
+
+        if (block >= client->BlockCount)
+        {
+            return (int)KernelStatus.Invalid;
+        }
+
+        rc = client->Read(block, blocksToRead, byteOffset: 0);
+        if (rc != 0) return rc;
+
+        byte* entry = client->BufferVa + intraBlockOffset;
+        bool isUsed = false;
+        for (int i = 0; i < 16; i++)
+        {
+            if (entry[i] != 0) { isUsed = true; break; }
+        }
+
+        if (!isUsed)
+        {
+            return (int)KernelStatus.NotFound;
+        }
+
+        firstLba = *(ulong*)(entry + 32);
+        lastLba = *(ulong*)(entry + 40);
+
+        if (lastLba < firstLba || lastLba >= client->BlockCount)
+        {
+            return (int)KernelStatus.Invalid;
+        }
+
         return 0;
     }
 }

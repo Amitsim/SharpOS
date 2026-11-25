@@ -1,11 +1,11 @@
-using System;
-
 namespace UserSpace.Spin;
 
-static class Program
+internal static class Program
 {
-    static void Main()
+    private static void Main()
     {
-        while (true) { }
+        while (true)
+        {
+        }
     }
 }

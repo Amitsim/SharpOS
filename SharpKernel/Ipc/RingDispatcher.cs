@@ -1,0 +1,387 @@
+// Per-process submission and completion rings and doorbell dispatch.
+// Handlers run on the calling thread under Locks.Registry.
+
+using SharpKernel.Abi;
+using SharpKernel.Console;
+using SharpKernel.Cpu;
+using SharpKernel.Devices;
+using SharpKernel.FileSystem;
+using SharpKernel.Graphics;
+using SharpKernel.Handles;
+using SharpKernel.Input;
+using SharpKernel.Interrupts;
+using SharpKernel.Memory;
+using SharpKernel.Processes;
+using SharpKernel.Synchronization;
+
+namespace SharpKernel.Ipc;
+
+public static unsafe class RingDispatcher
+{
+    private const uint SubmissionQueueEntries = 64;
+    private const uint CompletionQueueEntries = 128;
+    private const ulong CompletionQueueOffset = 0x100;
+    private const ulong SubmissionQueueOffset = 0x1000;
+    private const ulong MaxConsoleWriteLength = 4096;
+
+    private const uint ActionNone = 0;
+    private const uint ActionSleep = 1;
+    private const uint ActionExit = 2;
+
+    private static ulong* s_stats; // [0] doorbells, [1] operations
+    private static PhysicalAddress s_sharedStubPage;
+    private static Process* s_registeredHead;
+
+    public static ulong TotalDoorbells => s_stats != null ? s_stats[0] : 0;
+    public static ulong TotalOperations => s_stats != null ? s_stats[1] : 0;
+
+    public static bool Initialize()
+    {
+        s_stats = KernelHeap.AllocateZeroed<ulong>(2);
+        if (s_stats == null) return false;
+
+        PhysicalAddress stub = PhysicalMemoryAllocator.AllocatePage();
+        if (stub.IsZero) return false;
+        PhysicalMemoryAllocator.ZeroPages(stub, 1);
+
+        byte* p = stub.ToPointer<byte>();
+        Processor.PutBytes(p, "0F05 C3");             // syscall ; ret
+        Processor.PutBytes(p + 0x10, "89F8 0F05 C3"); // mov eax,edi ; syscall ; ret
+        Processor.PutBytes(p + 0x20, "C3");           // ret (CompilerBarrier stub)
+
+        s_sharedStubPage = stub;
+        return SystemInfoPage.Initialize();
+    }
+
+    public static bool Attach(Process* process)
+    {
+        PhysicalAddress ringPages = PhysicalMemoryAllocator.AllocateContiguousPages(2);
+        if (ringPages.IsZero) return false;
+        PhysicalMemoryAllocator.ZeroPages(ringPages, 2);
+
+        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa), ringPages, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
+        {
+            PhysicalMemoryAllocator.Free(ringPages, 2);
+            return false;
+        }
+
+        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.RingVa + 0x1000), ringPages + 0x1000, UserMappingFlags.Write | UserMappingFlags.Owned) != PageResult.Ok)
+        {
+            PhysicalMemoryAllocator.Free(ringPages + 0x1000, 1);
+            return false;
+        }
+
+        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.StubVa), s_sharedStubPage, UserMappingFlags.Executable) != PageResult.Ok)
+        {
+            return false;
+        }
+
+        if (PageTableManager.MapUser(process->PageMapAddress, new VirtualAddress(KernelMemoryLayout.InfoVa), SystemInfoPage.PhysicalFrame, UserMappingFlags.None) != PageResult.Ok)
+        {
+            return false;
+        }
+
+        process->RingPhysical = ringPages;
+        ((uint*)ringPages.Value)[4] = 1; // Flags.NEEDS_WAKEUP
+
+        using (Locks.Registry.Enter())
+        {
+            process->NextRegistered = s_registeredHead;
+            s_registeredHead = process;
+        }
+
+        return true;
+    }
+
+    public static void Unregister(Process* process)
+    {
+        using (Locks.Registry.Enter())
+        {
+            if (s_registeredHead == process)
+            {
+                s_registeredHead = process->NextRegistered;
+            }
+            else
+            {
+                for (Process* q = s_registeredHead; q != null; q = q->NextRegistered)
+                {
+                    if (q->NextRegistered == process)
+                    {
+                        q->NextRegistered = process->NextRegistered;
+                        break;
+                    }
+                }
+            }
+            process->NextRegistered = null;
+        }
+
+        process->WaitSet = 0;
+        process->WaitMask = 0;
+        process->Handles.ReleaseAll(process);
+
+        if (process->ReservedQuotaForParent != 0)
+        {
+            using (Locks.Registry.Enter())
+            {
+                Process* parent = FindProcess(process->ParentProcessId);
+                if (parent != null)
+                {
+                    parent->RefundQuota(process->ReservedQuotaForParent);
+                }
+            }
+            process->ReservedQuotaForParent = 0;
+        }
+    }
+
+    public static Process* FindProcess(ulong processId)
+    {
+        for (Process* p = s_registeredHead; p != null; p = p->NextRegistered)
+        {
+            if (p->Id == processId) return p;
+        }
+        return null;
+    }
+
+    public static Process* HolderOf(Channel* channel)
+    {
+        for (Process* p = s_registeredHead; p != null; p = p->NextRegistered)
+        {
+            if (p->Handles.ContainsChannel(channel)) return p;
+        }
+        return null;
+    }
+
+    public static ulong Doorbell(bool wait)
+    {
+        Thread* currentThread = Scheduler.Current;
+        Process* process = currentThread->Process;
+        if (process == null || process->RingPhysical.IsZero) return 0xFFFFFFFFFFFFFFFFUL;
+
+        uint* ringHeader = process->RingPhysical.ToPointer<uint>();
+        if (process->SubmissionQueueHead == ringHeader[1]) return 0; // Nothing queued
+
+        if (!Scheduler.BeginKernelOp(currentThread))
+        {
+            while (true) Scheduler.Yield();
+        }
+
+        uint action = ActionNone;
+        ulong sleepTicks = 0;
+        bool selfKill = currentThread->KillPending != 0;
+        bool shouldPark = false;
+
+        if (!selfKill)
+        {
+            Processor.Xadd(s_stats, 1UL);
+            uint tail = ringHeader[1];
+            uint cqHead = ringHeader[2];
+
+            if (tail - process->SubmissionQueueHead > SubmissionQueueEntries)
+            {
+                KernelConsole.Write("  [ring] proc ");
+                KernelConsole.WriteDecimal((uint)process->Id);
+                KernelConsole.Write(": corrupt SqTail, killed\n");
+                selfKill = true;
+            }
+            else
+            {
+                RunBatch(process, tail, cqHead, &action, &sleepTicks);
+                ringHeader[0] = process->SubmissionQueueHead;
+                ringHeader[3] = process->CompletionQueueTail;
+            }
+        }
+
+        if (process->WaitSet != 0)
+        {
+            if (wait && action == ActionNone && !selfKill && currentThread->KillPending == 0 && process->WaitMask != 0)
+            {
+                shouldPark = Scheduler.ParkIf(&process->DoneQueue, &process->WaitMask);
+            }
+
+            if (shouldPark)
+            {
+                Scheduler.Yield();
+            }
+
+            process->UnparkAllWaiters();
+        }
+
+        if (action == ActionExit || selfKill)
+        {
+            Scheduler.Exit();
+        }
+
+        if (Scheduler.EndKernelOp(currentThread))
+        {
+            while (true) Scheduler.Yield();
+        }
+
+        if (action == ActionSleep)
+        {
+            Scheduler.Sleep((uint)sleepTicks);
+        }
+
+        return 0;
+    }
+
+    private static void RunBatch(Process* process, uint tail, uint cqHead, uint* action, ulong* sleepTicks)
+    {
+        SubmissionQueueEntry sqe = default;
+        CompletionQueueEntry cqe = default;
+
+        byte* ringBase = process->RingPhysical.ToPointer<byte>();
+
+        while (process->SubmissionQueueHead != tail)
+        {
+            if (process->CompletionQueueTail - cqHead >= CompletionQueueEntries) break;
+
+            ulong sqeOffset = SubmissionQueueOffset + (ulong)(process->SubmissionQueueHead & (SubmissionQueueEntries - 1)) * 64;
+            MemoryOperations.Copy(&sqe, ringBase + sqeOffset, (ulong)sizeof(SubmissionQueueEntry));
+            process->SubmissionQueueHead++;
+
+            int result = Execute(process, in sqe, action, sleepTicks);
+            Processor.Xadd(s_stats + 1, 1UL);
+
+            if (result < 0)
+            {
+                KernelConsole.Write("  [ring] proc ");
+                KernelConsole.WriteDecimal((uint)process->Id);
+                KernelConsole.Write(" ud ");
+                KernelConsole.WriteDecimal((uint)sqe.UserData);
+                KernelConsole.Write(" op ");
+                KernelConsole.WriteDecimal((uint)sqe.Op);
+                KernelConsole.Write(" rejected: ");
+                KernelConsole.WriteLine(((KernelStatus)result).GetDescription());
+            }
+
+            cqe.UserData = sqe.UserData;
+            cqe.Result = result;
+            cqe.Flags = 0;
+
+            ulong cqeOffset = CompletionQueueOffset + (ulong)(process->CompletionQueueTail & (CompletionQueueEntries - 1)) * 16;
+            MemoryOperations.Copy(ringBase + cqeOffset, &cqe, (ulong)sizeof(CompletionQueueEntry));
+            process->CompletionQueueTail++;
+
+            if (*action == ActionExit || process->WaitSet != 0) break;
+        }
+    }
+
+    private static int Execute(Process* process, in SubmissionQueueEntry sqe, uint* action, ulong* sleepTicks)
+    {
+        if (sqe.Flags != 0) return (int)KernelStatus.Invalid;
+
+        return sqe.Op switch
+        {
+            RingOperation.Nop => 0,
+            RingOperation.Write => WriteConsole(process, new VirtualAddress(sqe.Arg0), sqe.Arg1),
+            RingOperation.Yield => 0,
+            RingOperation.Exit => HandleExit(process, sqe.Arg0, action),
+            RingOperation.Sleep => HandleSleep(sqe.Arg0, action, sleepTicks),
+            RingOperation.ChannelWait => Channel.Wait(process, sqe.Arg0),
+            RingOperation.SurfaceCreate => SurfaceManager.Create(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.SurfaceDestroy => (int)SurfaceManager.Destroy(process, sqe.Arg0),
+            RingOperation.SurfacePresent => (int)SurfaceManager.Present(process, in sqe),
+            RingOperation.Read => InitrdFiles.Read(process, sqe.Arg0, new VirtualAddress(sqe.Arg1), sqe.Arg2),
+            RingOperation.Seek => InitrdFiles.Seek(process, sqe.Arg0, (long)sqe.Arg1, sqe.Arg2),
+            RingOperation.Close => (int)HandleTable.Close(process, sqe.Arg0),
+            RingOperation.ReadDirectory => InitrdFiles.ReadDirectory(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.OpenAt => InitrdFiles.OpenAt(process, sqe.Arg0, new VirtualAddress(sqe.Arg1), sqe.Arg2, sqe.Arg3),
+            RingOperation.ChannelSend => (int)Channel.Send(process, in sqe),
+            RingOperation.ChannelReceive => Channel.Receive(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.ChannelCreate => Channel.Create(process),
+            RingOperation.MemoryCreate => MemoryObject.Create(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.MemoryMap => (int)MemoryObject.Map(process, sqe.Arg0, new VirtualAddress(sqe.Arg1), sqe.Arg2),
+            RingOperation.MemoryUnmap => (int)MemoryObject.Unmap(process, sqe.Arg0),
+            RingOperation.HandleInfo => (int)HandleTable.GetInfo(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.SetTls => SetTls(process, new VirtualAddress(sqe.Arg0)),
+            RingOperation.ProcessSpawn => ProcessReference.Spawn(process, in sqe),
+            RingOperation.ProcessWait => ProcessReference.Wait(process, sqe.Arg0),
+            RingOperation.ProcessKill => (int)ProcessReference.Kill(process, sqe.Arg0),
+            RingOperation.InputOpen => InputManager.Open(process),
+            RingOperation.ConsoleClear => ClearConsole(),
+            RingOperation.DeviceOpen => DeviceManager.Open(process, sqe.Arg0, sqe.Arg1, sqe.Arg2),
+            RingOperation.DeviceInfo => (int)DeviceManager.GetInfo(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.DeviceOpenBar => DeviceManager.OpenBar(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.DeviceControl => (int)DeviceManager.Control(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.DeviceList => DeviceManager.List(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.DmaMap => DeviceManager.MapDma(process, sqe.Arg0, sqe.Arg1, new VirtualAddress(sqe.Arg2), sqe.Arg3),
+            RingOperation.DmaUnmap => (int)DeviceManager.UnmapDma(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.WaitAny => WaitAny.Wait(process, sqe.Arg0),
+            RingOperation.InterruptBind => DeviceManager.BindIrq(process, sqe.Arg0, sqe.Arg1),
+            RingOperation.InterruptAcknowledge => InterruptObject.Acknowledge(process, sqe.Arg0),
+            _ => (int)KernelStatus.Invalid,
+        };
+    }
+
+    private static int ClearConsole()
+    {
+        FramebufferConsole.Clear();
+        return 0;
+    }
+
+    private static int HandleExit(Process* process, ulong exitCode, uint* action)
+    {
+        process->ExitCode = exitCode;
+        process->ExitKind = ProcessExitKind.Exited;
+        KernelConsole.Write("  [ring] proc ");
+        KernelConsole.WriteDecimal((uint)process->Id);
+        KernelConsole.Write(" exit, code ");
+        KernelConsole.WriteDecimal((uint)exitCode);
+        KernelConsole.Write("\n");
+        *action = ActionExit;
+        return 0;
+    }
+
+    private static int HandleSleep(ulong ms, uint* action, ulong* sleepTicks)
+    {
+        ulong bounded = ms > 60000 ? 60000UL : ms;
+        if (*action != ActionExit)
+        {
+            *action = ActionSleep;
+            if (bounded > *sleepTicks) *sleepTicks = bounded;
+        }
+        return 0;
+    }
+
+    private static int SetTls(Process* process, VirtualAddress tlsAddress)
+    {
+        if (tlsAddress.Value >= KernelMemoryLayout.UserTop) return (int)KernelStatus.OutOfRange;
+        Thread* main = process->MainThread;
+        if (main == null) return (int)KernelStatus.Invalid;
+        main->FsBase = tlsAddress.Value;
+        return 0;
+    }
+
+    private static int WriteConsole(Process* process, VirtualAddress address, ulong length)
+    {
+        if (length > MaxConsoleWriteLength) return (int)KernelStatus.TooBig;
+        if (!UserMemory.IsReadable(process->PageMapAddress, address, length)) return (int)KernelStatus.Fault;
+
+        byte* rawBuffer = stackalloc byte[128];
+        char* charBuffer = stackalloc char[129];
+        ulong completed = 0;
+
+        while (completed < length)
+        {
+            ulong chunk = length - completed;
+            if (chunk > 128) chunk = 128;
+
+            if (!UserMemory.CopyFromUser(process->PageMapAddress, address + completed, rawBuffer, chunk))
+            {
+                return (int)KernelStatus.Fault;
+            }
+
+            for (ulong i = 0; i < chunk; i++)
+            {
+                byte b = rawBuffer[i];
+                charBuffer[i] = (b == (byte)'\n' || b == (byte)'\b') ? (char)b : (b >= 32 && b < 127 ? (char)b : '.');
+            }
+
+            charBuffer[chunk] = '\0';
+            KernelConsole.WriteRaw(charBuffer);
+            completed += chunk;
+        }
+
+        return (int)length;
+    }
+}

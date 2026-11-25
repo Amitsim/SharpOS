@@ -14,6 +14,10 @@
 		<DiskMount>Z:</DiskMount>
 	</PropertyGroup>
 
+	<ItemGroup>
+		<ProjectReference Include="..\Shared\Shared.csproj" />
+	</ItemGroup>
+
 	<!-- The real build is bflat (build-user.ps1). Compiling the same files with csc here only gives Visual Studio
          IntelliSense and early type errors with line numbers; the output DLL is not used. -->
 	<ItemGroup>

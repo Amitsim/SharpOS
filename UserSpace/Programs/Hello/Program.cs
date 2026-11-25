@@ -1,12 +1,10 @@
-using System;
-
 namespace UserSpace.Hello;
 
-static class Program
+internal static class Program
 {
-    static void Main()
+    private static void Main()
     {
-        Sys.Print("hello from pure C#!\n");
-        Sys.Exit(7);
+        Syscall.Print("hello from pure C#!\n");
+        Syscall.Exit(7);
     }
 }

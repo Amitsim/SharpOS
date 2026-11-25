@@ -1,11 +1,9 @@
-using System;
-
 namespace UserSpace.Child;
 
-static class Program
+internal static class Program
 {
-    static void Main()
+    private static void Main()
     {
-        Sys.Exit(42);
+        Syscall.Exit(42);
     }
 }

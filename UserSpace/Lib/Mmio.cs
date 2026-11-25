@@ -1,36 +1,48 @@
-﻿using System;
+// Volatile 32-bit MMIO register accessor and info-page deadline timer.
+
+using SharpKernel.Abi;
 
 namespace UserSpace;
 
-// Driver kit, layer 0. Only what plain C# needs under --stdlib:zero: no classes, no exceptions, no allocation.
-
-// One 32-bit MMIO register. Sys.Barrier() is an opaque call, so the compiler can neither hoist the load out
-// of a polling loop nor reorder the store. 64-bit registers are two Reg32 accesses (low first).
-public readonly unsafe struct Reg32
+public readonly unsafe struct MmioRegister32
 {
-    readonly uint* p;
+    private readonly uint* _register;
 
-    public Reg32(byte* bar, uint off) { p = (uint*)(bar + off); }
-
-    public uint Read() { Sys.Barrier(); return *p; }
-    public void Write(uint v) { *p = v; Sys.Barrier(); }
-}
-
-// A timeout measured on the kernel's info page (Ticks, 10 ms units), so it needs no syscall.
-// Resolution is 10 ms: After(2000) expires between 2000 and 2010 ms from now.
-public readonly unsafe struct Deadline
-{
-    readonly ulong end;
-
-    Deadline(ulong end) { this.end = end; }
-
-    static ulong Ticks()
+    public MmioRegister32(byte* baseAddress, uint offset)
     {
-        Sys.Barrier();
-        return *(ulong*)(Abi.InfoVa + 8);
+        _register = (uint*)(baseAddress + offset);
     }
 
-    public static Deadline After(ulong ms) => new Deadline(Ticks() + (ms + 9) / 10 + 1);
+    public uint Read()
+    {
+        Syscall.MemoryBarrier();
+        return *_register;
+    }
 
-    public bool Expired => Ticks() >= end;
+    public void Write(uint value)
+    {
+        *_register = value;
+        Syscall.MemoryBarrier();
+    }
+}
+
+public readonly unsafe struct Deadline
+{
+    private readonly ulong _endTicks;
+
+    private Deadline(ulong endTicks) => _endTicks = endTicks;
+
+    public static ulong CurrentTicks
+    {
+        get
+        {
+            Syscall.MemoryBarrier();
+            return *(ulong*)(KernelMemoryLayout.InfoVa + 8);
+        }
+    }
+
+    public static Deadline AfterMilliseconds(ulong milliseconds) =>
+        new(CurrentTicks + (milliseconds + 9) / 10 + 1);
+
+    public bool IsExpired => CurrentTicks >= _endTicks;
 }
