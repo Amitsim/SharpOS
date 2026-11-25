@@ -58,6 +58,7 @@ public static unsafe class Processor
 
     private static void* StubAt(int offset) => s_codePage + offset;
 
+    // Fast per-CPU accessors embedded in machine code stubs
     public static PerCpu* Current => ((delegate* unmanaged<PerCpu*>)StubAt(0x440))();
     public static Thread* CurrentThread => ((delegate* unmanaged<Thread*>)StubAt(0x450))();
     private static uint ReadIrqDepth() => ((delegate* unmanaged<uint>)StubAt(0x460))();
@@ -106,8 +107,11 @@ public static unsafe class Processor
     public static uint Xchg(uint* ptr, uint value) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x30))(ptr, value);
     public static void SoftYield() => ((delegate* unmanaged<void>)StubAt(0x38))();
     public static void Ltr(ushort selector) => ((delegate* unmanaged<uint, void>)StubAt(0x600))(selector);
+
+    // MS x64 ABI helpers: arguments in rcx, rdx, r8
     public static void Memcpy(void* destination, void* source, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(0x480))(destination, source, count);
     public static void Memset(void* destination, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(0x490))(destination, value, count);
+
     public static void Wbinvd() => ((delegate* unmanaged<void>)StubAt(0x4A0))();
     public static ulong Xadd(ulong* ptr, ulong delta) => ((delegate* unmanaged<ulong*, ulong, ulong>)StubAt(0x4B0))(ptr, delta);
     public static uint Xadd(uint* ptr, uint delta) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x4C0))(ptr, delta);
@@ -117,7 +121,7 @@ public static unsafe class Processor
     public static void FlushAll()
     {
         ulong cr4 = ReadCr4();
-        WriteCr4(cr4 ^ 0x80UL);
+        WriteCr4(cr4 ^ 0x80UL); // Toggling Page Global Enable (PGE) flushes all TLB entries
         WriteCr4(cr4);
     }
 
@@ -183,31 +187,34 @@ public static unsafe class Processor
         s_codePage = (byte*)codeAddr;
         byte* p = s_codePage;
 
+        // lgdt helper stub (offset 0x00)
         PutBytes(p + 0x00,
             "FA 0F0111 418ED8 418EC0 418ED0 0FB7D2 52 488D0503000000 50 48CB C3");
+        // lidt helper stub (offset 0x40)
         PutBytes(p + 0x40, "0F0119 C3");
-        PutBytes(p + 0x50, "FA C3");
-        PutBytes(p + 0x54, "FB C3");
-        PutBytes(p + 0x58, "F4 C3");
-        PutBytes(p + 0x5C, "CC C3");
-        PutBytes(p + 0x60, "89D0 89CA EE C3");
-        PutBytes(p + 0x70, "89CA 31C0 EC C3");
-        PutBytes(p + 0x80, "0F20D0 C3");
-        PutBytes(p + 0x88, "0F20D8 C3");
-        PutBytes(p + 0x90, "0F22D9 C3");
-        PutBytes(p + 0x98, "F390 C3");
-        PutBytes(p + 0xA0, "0F31 48C1E220 4809D0 C3");
-        PutBytes(p + 0xB0, "0F32 48C1E220 4809D0 C3");
-        PutBytes(p + 0xC0, "4889D0 48C1EA20 0F30 C3");
-        PutBytes(p + 0xD0, "89CA ED C3");
-        PutBytes(p + 0xE0, "89D0 89CA EF C3");
-        PutBytes(p + 0xF0, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD");
-        PutBytes(p + 0x48, "0F0139 C3");
-        PutBytes(p + 0x20, "9C 58 C3");
-        PutBytes(p + 0x28, "51 9D C3");
-        PutBytes(p + 0x30, "89D0 8701 C3");
-        PutBytes(p + 0x38, "CD30 C3");
+        PutBytes(p + 0x50, "FA C3"); // cli
+        PutBytes(p + 0x54, "FB C3"); // sti
+        PutBytes(p + 0x58, "F4 C3"); // hlt
+        PutBytes(p + 0x5C, "CC C3"); // int3
+        PutBytes(p + 0x60, "89D0 89CA EE C3"); // out
+        PutBytes(p + 0x70, "89CA 31C0 EC C3"); // in
+        PutBytes(p + 0x80, "0F20D0 C3"); // mov rax, cr2
+        PutBytes(p + 0x88, "0F20D8 C3"); // mov rax, cr3
+        PutBytes(p + 0x90, "0F22D9 C3"); // mov cr3, rcx
+        PutBytes(p + 0x98, "F390 C3"); // pause
+        PutBytes(p + 0xA0, "0F31 48C1E220 4809D0 C3"); // rdtsc
+        PutBytes(p + 0xB0, "0F32 48C1E220 4809D0 C3"); // rdmsr
+        PutBytes(p + 0xC0, "4889D0 48C1EA20 0F30 C3"); // wrmsr
+        PutBytes(p + 0xD0, "89CA ED C3"); // in32
+        PutBytes(p + 0xE0, "89D0 89CA EF C3"); // out32
+        PutBytes(p + 0xF0, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD"); // CallOnStack
+        PutBytes(p + 0x48, "0F0139 C3"); // invlpg
+        PutBytes(p + 0x20, "9C 58 C3"); // SaveFlags
+        PutBytes(p + 0x28, "51 9D C3"); // RestoreFlags
+        PutBytes(p + 0x30, "89D0 8701 C3"); // Xchg
+        PutBytes(p + 0x38, "CD30 C3"); // SoftYield
 
+        // 52 static ISR entry stubs, 16 bytes each
         byte* commonStub = p + 0x500;
         for (int v = 0; v < 52; v++)
         {
@@ -222,6 +229,7 @@ public static unsafe class Processor
             for (int i = 9; i < 16; i++) stub[i] = 0xCC;
         }
 
+        // Dynamic MSI-X ISR stubs (vectors 64..127)
         for (uint v = InterruptObject.FirstVector; v < InterruptObject.FirstVector + InterruptObject.VectorCount; v++)
         {
             byte* stub = p + InterruptObject.StubBaseOffset + (v - InterruptObject.FirstVector) * 16;
@@ -234,10 +242,11 @@ public static unsafe class Processor
             for (int i = 9; i < 16; i++) stub[i] = 0xCC;
         }
 
+        // Common ISR path: save GPRs + FPU/SSE state, call DispatchInterrupt(frame)
         void* dispatchHandler = (void*)(delegate*<InterruptFrame*, ulong>)&DispatchInterrupt;
         byte* q = PutBytes(commonStub,
-            "F644241803 7403 0F01F8 " +
-            "FC " +
+            "F644241803 7403 0F01F8 " + // test byte [rsp+24], 3; jz +3; swapgs (if came from ring 3)
+            "FC " + // cld
             "50 51 52 53 55 56 57 " +
             "4150 4151 4152 4153 4154 4155 4156 4157 " +
             "4889E1 4881EC00020000 4883E4F0 0FAE0424 4883EC20 48B8");
@@ -245,27 +254,29 @@ public static unsafe class Processor
         q += 8;
 
         PutBytes(q,
-            "FFD0 " +
+            "FFD0 " + // call DispatchInterrupt
             "488DA000FEFFFF 4883E4F0 0FAE0C24 4889C4 " +
             "65488B0C2558000000 4885C9 7413 " +
             "C70100000000 6548C7042558000000 00000000 " +
             "415F 415E 415D 415C 415B 415A 4159 4158 " +
             "5F 5E 5D 5B 5A 59 58 4883C410 " +
-            "F644240803 7403 0F01F8 48CF");
+            "F644240803 7403 0F01F8 48CF"); // swapgs if returning to ring 3, then iretq
 
-        PutBytes(p + 0x600, "0F00D9 C3");
-        PutBytes(p + 0x440, "65488B042510000000 C3");
-        PutBytes(p + 0x450, "65488B042518000000 C3");
-        PutBytes(p + 0x460, "658B042538000000 C3");
-        PutBytes(p + 0x470, "0F20C0 C3");
-        PutBytes(p + 0x478, "0F20E0 C3");
-        PutBytes(p + 0x480, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3");
-        PutBytes(p + 0x490, "57 88D0 4889CF 4C89C1 F3AA 5F C3");
-        PutBytes(p + 0x4A0, "0F09 C3");
-        PutBytes(p + 0x4B0, "F0 480FC1 11 4889D0 C3");
-        PutBytes(p + 0x4C0, "F0 0FC1 11 89D0 C3");
-        PutBytes(p + 0x4D0, "53 4989D0 89C8 31C9 0FA2 418900 41895804 41894808 4189500C 5B C3");
-        PutBytes(p + 0x4F0, "0F22E1 C3");
+        PutBytes(p + 0x600, "0F00D9 C3"); // ltr helper
+
+        // Per-CPU and utility accessor stubs
+        PutBytes(p + 0x440, "65488B042510000000 C3"); // Current (gs:[0x10])
+        PutBytes(p + 0x450, "65488B042518000000 C3"); // CurrentThread (gs:[0x18])
+        PutBytes(p + 0x460, "658B042538000000 C3"); // IrqDepth (gs:[0x38])
+        PutBytes(p + 0x470, "0F20C0 C3"); // ReadCr0
+        PutBytes(p + 0x478, "0F20E0 C3"); // ReadCr4
+        PutBytes(p + 0x480, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3"); // Memcpy
+        PutBytes(p + 0x490, "57 88D0 4889CF 4C89C1 F3AA 5F C3"); // Memset
+        PutBytes(p + 0x4A0, "0F09 C3"); // Wbinvd
+        PutBytes(p + 0x4B0, "F0 480FC1 11 4889D0 C3"); // Xadd 64-bit
+        PutBytes(p + 0x4C0, "F0 0FC1 11 89D0 C3"); // Xadd 32-bit
+        PutBytes(p + 0x4D0, "53 4989D0 89C8 31C9 0FA2 418900 41895804 41894808 4189500C 5B C3"); // Cpuid
+        PutBytes(p + 0x4F0, "0F22E1 C3"); // WriteCr4
 
         Syscall.Emit(s_codePage);
 
@@ -341,10 +352,10 @@ public static unsafe class Processor
 
         ulong* gdt = (ulong*)s_gdtPage;
         gdt[0] = 0;
-        gdt[1] = 0x00AF9A000000FFFFUL;
-        gdt[2] = 0x00CF92000000FFFFUL;
-        gdt[3] = 0x00CFF2000000FFFFUL;
-        gdt[4] = 0x00AFFA000000FFFFUL;
+        gdt[1] = 0x00AF9A000000FFFFUL; // Kernel 64-bit code segment
+        gdt[2] = 0x00CF92000000FFFFUL; // Kernel data segment
+        gdt[3] = 0x00CFF2000000FFFFUL; // User data segment
+        gdt[4] = 0x00AFFA000000FFFFUL; // User 64-bit code segment
         *(ushort*)(s_tssPage + 102) = 104;
 
         gdt[5] = 0x67UL | ((s_tssPage & 0xFFFFFF) << 16) | (0x89UL << 40) | (((s_tssPage >> 24) & 0xFF) << 56);
