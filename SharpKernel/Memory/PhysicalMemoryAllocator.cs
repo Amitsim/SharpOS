@@ -134,7 +134,7 @@ public static unsafe class PhysicalMemoryAllocator
     {
         using (Locks.PhysicalMemory.Enter())
         {
-            return AllocatePageCore();
+            return AllocatePageLocked();
         }
     }
 
@@ -152,7 +152,7 @@ public static unsafe class PhysicalMemoryAllocator
 
             if (pageCount == 1)
             {
-                return AllocatePageCore();
+                return AllocatePageLocked();
             }
 
             ulong runLength = 0;
@@ -211,7 +211,7 @@ public static unsafe class PhysicalMemoryAllocator
         MemoryOperations.Zero(address.ToPointer<byte>(), pageCount * PageSize);
     }
 
-    private static PhysicalAddress AllocatePageCore()
+    private static PhysicalAddress AllocatePageLocked()
     {
         if (FreeFrames == 0)
         {

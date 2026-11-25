@@ -346,7 +346,7 @@ public static unsafe class PageTables
     {
         using (Locks.PageTable.Enter())
         {
-            return MapCore(pml4, virtualAddress, physicalAddress, flags);
+            return MapLocked(pml4, virtualAddress, physicalAddress, flags);
         }
     }
 
@@ -417,7 +417,7 @@ public static unsafe class PageTables
                 var page = new PhysicalAddress(cursor);
                 if (!IsAlreadyUncachedIdentity(page))
                 {
-                    PageResult result = MapCore(KernelPml4, new VirtualAddress(cursor), page, PageTableFlags.Mmio);
+                    PageResult result = MapLocked(KernelPml4, new VirtualAddress(cursor), page, PageTableFlags.Mmio);
                     if (result != PageResult.Ok)
                     {
                         return result;
@@ -447,7 +447,7 @@ public static unsafe class PageTables
 
             for (ulong offset = 0; offset < span; offset += PhysicalMemoryAllocator.PageSize)
             {
-                PageResult rc = MapCore(
+                PageResult rc = MapLocked(
                     KernelPml4,
                     new VirtualAddress(baseVirt + offset),
                     new PhysicalAddress(alignedPhys + offset),
@@ -603,7 +603,7 @@ public static unsafe class PageTables
 
     // ------------------------------------------------------------ Private Helpers
 
-    private static PageResult MapCore(PhysicalAddress pml4, VirtualAddress virtualAddress, PhysicalAddress physicalAddress, PageTableFlags flags)
+    private static PageResult MapLocked(PhysicalAddress pml4, VirtualAddress virtualAddress, PhysicalAddress physicalAddress, PageTableFlags flags)
     {
         if (pml4.IsZero) return PageResult.NotReady;
         if (!virtualAddress.IsPageAligned || !physicalAddress.IsPageAligned) return PageResult.Misaligned;

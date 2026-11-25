@@ -108,11 +108,11 @@ internal static unsafe class ElfLoader
     {
         using (Locks.Loader.Enter())
         {
-            return BuildCore(in launch, out inputChannel, out processRef, out error);
+            return BuildLocked(in launch, out inputChannel, out processRef, out error);
         }
     }
 
-    private static ulong BuildCore(
+    private static ulong BuildLocked(
         in ElfLaunch launch,
         out Channel* inputChannel,
         out ProcessReference* processRef,

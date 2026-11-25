@@ -63,7 +63,7 @@ public static unsafe class KernelHeap
     {
         using (Locks.Heap.Enter())
         {
-            return AllocateCore(size);
+            return AllocateLocked(size);
         }
     }
 
@@ -275,7 +275,7 @@ public static unsafe class KernelHeap
         }
     }
 
-    private static void* AllocateCore(ulong size)
+    private static void* AllocateLocked(ulong size)
     {
         if (s_start == null || size > TotalBytes)
         {
