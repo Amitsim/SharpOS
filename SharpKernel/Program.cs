@@ -6,14 +6,9 @@ using SharpKernel.Boot;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Devices;
-using SharpKernel.Devices;
 using SharpKernel.Processes;
 using SharpKernel.FileSystem;
-using SharpKernel.Console;
-using SharpKernel.Cpu;
-using SharpKernel.Processes;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
 namespace System.Runtime.CompilerServices

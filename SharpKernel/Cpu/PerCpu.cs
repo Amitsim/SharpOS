@@ -33,7 +33,7 @@ public unsafe struct PerCpu
     public uint UserFaults;     // +0x80 ring-3 exceptions on this CPU
 
     // Per-CPU scheduler queues
-    public SpinLock RqLock;     // +0x84 guards run queue, timer list, and owned threads' State/Queued/InTimer
+    public Synchronization.SpinLock RqLock;     // +0x84 guards run queue, timer list, and owned threads' State/Queued/InTimer
     public Thread* RqHead;      // +0x88
     public Thread* RqTail;      // +0x90
     public Thread* TimerHead;   // +0x98

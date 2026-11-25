@@ -9,7 +9,7 @@ namespace SharpKernel.Console;
 
 /// <summary>
 /// Kernel text console: routes to UEFI <c>ConOut</c> before <c>ExitBootServices</c>,
-/// and to the GOP framebuffer console (<see cref="Gfx"/>) once initialized or after UEFI exits.
+/// and to the GOP framebuffer console once initialized or after UEFI exits.
 /// </summary>
 public static unsafe class KernelConsole
 {
