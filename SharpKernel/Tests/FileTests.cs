@@ -1,3 +1,4 @@
+#if !USERDISK
 // FileTests.cs - shell commands for the file stack. Hooked into Shell.Execute with one line:
 //     else if (FileTests.Handle(cmd, n)) { }
 //
@@ -375,3 +376,4 @@ static unsafe class FileTests
         Ring3Tests.Settle(procs0, f0, h0);
     }
 }
+#endif

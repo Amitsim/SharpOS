@@ -121,6 +121,20 @@ static unsafe class Devices
         return KernelOwns(d) ? 2u : 0u;
     }
 
+    // Thread context. True if a user-space driver has claimed the function.
+    public static bool ClaimedAt(uint bus, uint dev, uint fn)
+    {
+        Mutex* m = Locks.DevMutex();
+        Mutex.Acquire(m);
+        bool r = false;
+        for (uint i = 0; i < count; i++)
+        {
+            Device* d = table + i;
+            if (d->Bus == bus && d->Dev == dev && d->Fn == fn) { r = d->Claimed != 0; break; }
+        }
+        Mutex.Release(m);
+        return r;
+    }
     // DevMutex held, device not claimed. Decode off while the BARs are probed, INTx masked afterwards
     // (drivers use MSI-X). Leaves memory decode and bus master OFF: the driver asks for them via DevCtl.
     static void SizeBars(Device* d)

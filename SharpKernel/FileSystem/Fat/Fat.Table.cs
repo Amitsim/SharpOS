@@ -1,3 +1,4 @@
+#if !USERDISK
 // Fat.Table.cs - FAT table lookups/updates and single-cluster disk I/O (FatMutex held).
 
 static unsafe partial class Fat
@@ -164,3 +165,4 @@ static unsafe partial class Fat
         return true;
     }
 }
+#endif

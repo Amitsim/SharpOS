@@ -209,13 +209,17 @@ static unsafe partial class Shell
         else if (Eq(cmd, n, "ring3kill")) { Ring3Two(true); }
         else if (Eq(cmd, n, "ring3io")) { Ring3Io(); }
         else if (Eq(cmd, n, "ring3rings")) { Ring3Rings(); }
+#if !USERDISK
         else if (FileTests.Handle(cmd, n)) { }
+#endif
         else if (Elf.Handle(cmd, n)) { }
         else if (Ring3Tests.Handle(cmd, n)) { }
         else if (NvmeShell.Handle(cmd, n)) { }
         else if (HandleTests.Dispatch(cmd, n)) { }
         else if (Stress.Handle(cmd, n)) { }
+#if !USERDISK
         else if (FatShell.Handle(cmd, n)) { }
+#endif
         else if (Perf.Handle(cmd, n)) { }
         else
         {

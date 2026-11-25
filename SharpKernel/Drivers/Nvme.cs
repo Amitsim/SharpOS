@@ -1,3 +1,4 @@
+#if !USERDISK
 // Nvme.cs - NVMe driver with an ASYNCHRONOUS I/O queue.
 //
 // Admin queue: polled, one command at a time. Only used during Init().
@@ -114,6 +115,7 @@ static unsafe class Nvme
         if (e == 25) return "writes are not armed";
         if (e == 26) return "write outside the armed partition";
         if (e == 27) return "no cache line available (all in flight)";
+        if (e == 28) return "controller is owned by a user-space driver (blkd)";
         return "unknown error";
     }
 
@@ -329,6 +331,7 @@ static unsafe class Nvme
 
         uint b = 0, d = 0, f = 0;
         if (Walk(index, &b, &d, &f) <= index) return Fail(2);
+        if (Devices.ClaimedAt(b, d, f)) return Fail(28);
         Index = index; Bus = b; Dev = d; Fn = f;
         PciId = Pci.Read32(b, d, f, 0);
 
@@ -1035,3 +1038,4 @@ static unsafe class Nvme
         Efi.Print("  (whitelist active)\n");
     }
 }
+#endif

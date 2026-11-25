@@ -1,3 +1,4 @@
+#if !USERDISK
 // Fat.Write.cs - FAT32 write path: arming, file/dir creation, unlink, write, truncate, revalidation.
 
 static unsafe partial class Fat
@@ -545,3 +546,4 @@ static unsafe partial class Fat
         return true;
     }
 }
+#endif

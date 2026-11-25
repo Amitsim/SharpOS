@@ -45,7 +45,15 @@ static unsafe class Program
                     inSlot = (uint)s;
                     haveIn = true;
                 }
-                Sys.ChanWait((int)inSlot);
+                if (stWatch)
+                {
+                    ulong mask = 1UL << (int)inSlot;
+                    if (blkdPh >= 0) mask |= 1UL << blkdPh;
+                    if (fatdPh >= 0) mask |= 1UL << fatdPh;
+                    int w = Sys.WaitAny(mask);
+                    if (w == blkdPh || w == fatdPh) { Supervise(); continue; }
+                }
+                else Sys.ChanWait((int)inSlot);
                 int r = Sys.ChanRecv((int)inSlot, rec);
                 if (r == 1 && rec[0] == 1) return rec[4];  // EvKeyDown: payload word 0 = key
                 if (r == Abi.EClosed) { Sys.Close((int)inSlot); haveIn = false; }
@@ -426,18 +434,151 @@ static unsafe class Program
         Sys.Print("blkd started\n");
     }
 
-    static void CmdBlkcat(byte* arg)        // blkcat <lba> <count>   (a READ-ONLY slice)
+    static int stDev = -1, stFails;
+    static ulong stLba, stCnt;
+    static bool stW, stWatch;
+
+    static void CopyLit(string s, byte* d) { for (int i = 0; i < s.Length; i++) d[i] = (byte)s[i]; d[s.Length] = 0; }
+
+    static int StartBlkd(uint idx, bool w)
     {
-        if (blkMaster < 0) { Sys.Print("start blkd first\n"); return; }
+        int d = Sys.DevOpen(0xFFFFFFFF, idx);
+        if (d < 0) return d;
+        int cc = Sys.ChanCreate();
+        if (cc < 0) { Sys.Close(d); return cc; }
+        int m0 = cc & 0xFFFF, m1 = cc >> 16;
+        byte* line = stackalloc byte[24];
+        CopyLit(w ? "blkd.elf -w" : "blkd.elf", line);
+        int ph = SpawnH2(line, d, m1);
+        if (ph < 0) { Sys.Close(d); Sys.Close(m0); Sys.Close(m1); return ph; }
+        blkMaster = m0; blkdPh = ph;
+        return 0;
+    }
+
+    static int StartFatd(ulong lba, ulong cnt, bool w)
+    {
+        int sl = -1;
+        int rc = BlkClient.Slice(blkMaster, lba, cnt, w, &sl);        // writable only if blkd -w, and only if we ask
+        if (rc < 0) return rc;
+        int cc = Sys.ChanCreate();
+        if (cc < 0) { Sys.Close(sl); return cc; }
+        int f0 = cc & 0xFFFF, f1 = cc >> 16;
+        byte* line = stackalloc byte[16];
+        CopyLit("fatd.elf", line);
+        int ph = SpawnH2(line, sl, f1);
+        if (ph < 0) { Sys.Close(sl); Sys.Close(f0); Sys.Close(f1); return ph; }
+        fsMaster = f0; fatdPh = ph;
+        return 0;
+    }
+
+    // part = GPT slot + 1 (what the kernel's 'parts' prints), 0 = the whole disk. cnt = 0 means "to the end".
+    static int ResolvePart(uint part, ulong* lba, ulong* cnt)
+    {
+        if (part == 0) { *lba = 0; *cnt = 0; return 0; }
+        int whole = -1;
+        int rc = BlkClient.Slice(blkMaster, 0, 0, false, &whole);
+        if (rc < 0) return rc;
+        ulong f = 0, l = 0;
+        rc = UserGpt.Entry(whole, part - 1, &f, &l);
+        Sys.Close(whole);
+        if (rc < 0) return rc;
+        *lba = f; *cnt = l - f + 1;
+        return 0;
+    }
+
+    static bool Dead(int ph)
+    {
+        if (ph < 0) return false;
+        uint* i = stackalloc uint[4];
+        Sys.HandleInfo(ph, i);
+        return i[2] != 0;                                             // 1 exited, 2 killed
+    }
+
+    static void Supervise()
+    {
+        bool bd = Dead(blkdPh), fd = Dead(fatdPh);
+        if (!bd && !fd) return;
+        if (stFails >= 3)
+        {
+            Sys.Print("supervisor: giving up after 3 restarts\n");
+            if (fsMaster >= 0) { Sys.Close(fsMaster); fsMaster = -1; }
+            if (fatdPh >= 0) { if (!fd) { Sys.Kill(fatdPh); Sys.Wait(fatdPh); } Sys.Close(fatdPh); fatdPh = -1; }
+            if (blkMaster >= 0) { Sys.Close(blkMaster); blkMaster = -1; }
+            if (blkdPh >= 0) { if (!bd) { Sys.Kill(blkdPh); Sys.Wait(blkdPh); } Sys.Close(blkdPh); blkdPh = -1; }
+            stWatch = false;
+            return;
+        }
+        stFails++;
+        Sys.Print(bd ? "supervisor: blkd died, restarting the stack\n" : "supervisor: fatd died, restarting it\n");
+
+        if (fatdPh >= 0)                                              // fatd first: its slice dies with blkd
+        {
+            if (!fd) { Sys.Kill(fatdPh); Sys.Wait(fatdPh); }
+            Sys.Close(fatdPh); fatdPh = -1;
+        }
+        if (fsMaster >= 0) { Sys.Close(fsMaster); fsMaster = -1; }
+        if (bd)
+        {
+            Sys.Close(blkdPh); blkdPh = -1;
+            if (blkMaster >= 0) { Sys.Close(blkMaster); blkMaster = -1; }
+            Sys.Sleep(100);                                           // the kernel quiesces the controller when the Dev handle dies
+            int rc = StartBlkd((uint)stDev, stW);
+            if (rc < 0) { Sys.Print("supervisor: blkd restart failed: "); Sys.PrintI(rc); Sys.Print("\n"); stWatch = false; return; }
+        }
+        int r2 = StartFatd(stLba, stCnt, stW);
+        if (r2 < 0) { Sys.Print("supervisor: fatd restart failed: "); Sys.PrintI(r2); Sys.Print("\n"); stWatch = false; return; }
+        Sys.Print("supervisor: stack is back (open files are gone: reconnect)\n");
+    }
+
+    static void CmdStack(byte* arg)            // stack <device index from 'devs'> <partition # or 0> [w]
+    {
+        if (blkdPh >= 0 || fatdPh >= 0) { Sys.Print("already up: stackdown first\n"); return; }
+        uint idx = ParseUint(arg);
+        byte* p = SkipNum(arg);
+        uint part = ParseUint(p);
+        p = SkipNum(p);
+        while (*p == (byte)' ') p++;
+        bool w = *p == (byte)'w';
+
+        int rc = StartBlkd(idx, w);
+        if (rc < 0) { Sys.Print("blkd failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
+        ulong lba = 0, cnt = 0;
+        rc = ResolvePart(part, &lba, &cnt);
+        if (rc < 0) { Sys.Print("partition lookup failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
+        if (w) { Sys.Print("WRITABLE: lba "); Sys.PrintI((long)lba); Sys.Print(" count "); Sys.PrintI((long)cnt); Sys.Print("\n"); }
+        rc = StartFatd(lba, cnt, w);
+        if (rc < 0) { Sys.Print("fatd failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
+        stDev = (int)idx; stLba = lba; stCnt = cnt; stW = w; stFails = 0; stWatch = true;
+        Sys.Print("stack up (supervised)\n");
+    }
+
+    static void CmdStackDown()
+    {
+        stWatch = false;
+        if (fsMaster >= 0) { Sys.Close(fsMaster); fsMaster = -1; }    // fatd sees "no clients", writes the clean bit, exits
+        if (fatdPh >= 0) { Sys.Wait(fatdPh); Sys.Close(fatdPh); fatdPh = -1; }
+        if (blkMaster >= 0) { Sys.Close(blkMaster); blkMaster = -1; } // blkd sees "no clients" and exits
+        if (blkdPh >= 0) { Sys.Wait(blkdPh); Sys.Close(blkdPh); blkdPh = -1; }
+        Sys.Print("stack down\n");
+    }
+
+    static void CmdKillSvc(byte* arg)          // killsvc blkd|fatd   (to test the supervisor)
+    {
+        int ph = StartsWith(arg, "blkd") ? blkdPh : fatdPh;
+        if (ph < 0) { Sys.Print("not running\n"); return; }
+        Sys.Kill(ph);
+    }
+
+    static void CmdSliceTool(byte* arg, string elf)   // blkcat|blkbench <lba> <count>: a READ-ONLY slice, one child
+    {
+        if (blkMaster < 0) { Sys.Print("start the stack first\n"); return; }
         ulong lba = ParseUint(arg);
         ulong cnt = ParseUint(SkipNum(arg));
         int sl = -1;
         int rc = BlkClient.Slice(blkMaster, lba, cnt, false, &sl);
         if (rc < 0) { Sys.Print("slice failed: "); Sys.PrintI(rc); Sys.Print("\n"); return; }
-        byte* line = stackalloc byte[16];
-        string s = "blkcat.elf";
-        for (int i = 0; i < s.Length; i++) line[i] = (byte)s[i];
-        line[s.Length] = 0;
+        byte* line = stackalloc byte[24];
+        CopyLit(elf, line);
         int ph = SpawnH2(line, sl, -1);
         if (ph < 0) { Sys.Print("spawn failed: "); Sys.PrintI(ph); Sys.Print("\n"); Sys.Close(sl); return; }
         WaitPrint(ph);
@@ -480,6 +621,47 @@ static unsafe class Program
         WaitPrint(ph);
     }
 
+    static void CmdParts(byte* arg)            // parts <device index from 'devs'>
+    {
+        uint idx = ParseUint(arg);
+        int d = Sys.DevOpen(0xFFFFFFFF, idx);
+        if (d < 0) { Sys.Print("devopen failed: "); Sys.PrintI(d); Sys.Print("\n"); return; }
+        int cc = Sys.ChanCreate();
+        if (cc < 0) { Sys.Close(d); Sys.Print("chancreate failed\n"); return; }
+        int m0 = cc & 0xFFFF, m1 = cc >> 16;
+        byte* line = stackalloc byte[16];
+        CopyLit("blkd.elf", line);
+        int ph = SpawnH2(line, d, m1);
+        if (ph < 0) { Sys.Close(d); Sys.Close(m0); Sys.Close(m1); Sys.Print("spawn blkd failed\n"); return; }
+
+        int whole = -1;
+        int rc = BlkClient.Slice(m0, 0, 0, false, &whole);
+        if (rc == 0)
+        {
+            Sys.Print("  #   first lba   blocks      size (MiB)\n");
+            for (uint i = 0; i < 16; i++)
+            {
+                ulong first = 0, last = 0;
+                if (UserGpt.Entry(whole, i, &first, &last) == 0)
+                {
+                    ulong blocks = last - first + 1;
+                    ulong mib = (blocks * 512) >> 20;
+                    Sys.Print("  "); Sys.PrintI(i + 1);
+                    Sys.Print("   "); Sys.PrintI((long)first);
+                    Sys.Print("       "); Sys.PrintI((long)blocks);
+                    Sys.Print("       "); Sys.PrintI((long)mib);
+                    Sys.Print(" MiB\n");
+                }
+            }
+            Sys.Close(whole);
+        }
+        else { Sys.Print("GPT slice failed\n"); }
+
+        Sys.Close(m0);
+        Sys.Wait(ph);
+        Sys.Close(ph);
+    }
+
     static void Main()
     {
         unchecked
@@ -491,7 +673,7 @@ static unsafe class Program
                 Sys.Print("# ");
                 ReadLine(line, 128);
                 if (line[0] == 0) continue;
-                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  blkd <n> [w]  blkcat <lba> <cnt>  fatd <lba> <cnt>  fs ls|cat <path>  exit\n");
+                if (StrEq(line, "help")) Sys.Print("  ls [path]  cat <path>  run <path> [args]  clear  selftest  stress [rounds]  devs  devprobe <n>  stack <n> <part> [w]  stackdown  killsvc <svc>  blkcat <lba> <cnt>  blkbench <lba> <cnt>  fs <cmd>  exit\n");
                 else if (StrEq(line, "ls")) CmdLs(line + 2);
                 else if (StartsWith(line, "ls ")) CmdLs(line + 3);
                 else if (StartsWith(line, "cat ")) CmdCat(line + 4);
@@ -501,13 +683,18 @@ static unsafe class Program
                 else if (StrEq(line, "devs") || StrEq(line, "lsdev")) CmdDevs();
                 else if (StartsWith(line, "devprobe ")) CmdDevRun("devprobe.elf", line + 9);
                 else if (StartsWith(line, "blkd ")) CmdBlkd(line + 5);
-                else if (StartsWith(line, "blkcat ")) CmdBlkcat(line + 7);
+                else if (StartsWith(line, "stack ")) CmdStack(line + 6);
+                else if (StrEq(line, "stackdown")) CmdStackDown();
+                else if (StartsWith(line, "killsvc ")) CmdKillSvc(line + 8);
+                else if (StartsWith(line, "blkcat ")) CmdSliceTool(line + 7, "blkcat.elf");
+                else if (StartsWith(line, "blkbench ")) CmdSliceTool(line + 9, "blkbench.elf");
                 else if (StartsWith(line, "fatd ")) CmdFatd(line + 5);
                 else if (StartsWith(line, "fs ")) CmdFs(line + 3);
                 else if (StartsWith(line, "nvmeqd ")) CmdDevRun("nvmeqd.elf", line + 7);
                 else if (StrEq(line, "exit")) Sys.Exit(0);
                 else if (StrEq(line, "stress")) CmdStress(line + 6);
                 else if (StartsWith(line, "stress ")) CmdStress(line + 7);
+                else if (StartsWith(line, "parts ")) CmdParts(line + 6);
                 else Sys.Print("unknown command\n");
             }
         }

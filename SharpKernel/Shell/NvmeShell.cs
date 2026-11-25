@@ -64,7 +64,24 @@ static unsafe class NvmeShell
         return true;
     }
 
-    // ------------------------------------------------------------ dispatch
+#if USERDISK
+    public static bool Handle(char* cmd, int n)
+    {
+        if (Arg(cmd, n, "nvme") >= 0 || Arg(cmd, n, "nvmeread") >= 0 || Arg(cmd, n, "parts") >= 0 ||
+            Arg(cmd, n, "fatls") >= 0 || Arg(cmd, n, "fatcat") >= 0 || Arg(cmd, n, "mount") >= 0 ||
+            Arg(cmd, n, "writeon") >= 0 || Arg(cmd, n, "writeoff") >= 0 || Arg(cmd, n, "sync") >= 0 ||
+            Arg(cmd, n, "fatwrite") >= 0 || Arg(cmd, n, "fatmkdir") >= 0 || Arg(cmd, n, "fatrm") >= 0 ||
+            Arg(cmd, n, "fatrmdir") >= 0 || Arg(cmd, n, "writetest") >= 0 ||
+            Arg(cmd, n, "fatls2") >= 0 || Arg(cmd, n, "fatcat2") >= 0 || Arg(cmd, n, "fattest") >= 0 ||
+            Arg(cmd, n, "ring3file") >= 0 || Arg(cmd, n, "ring3dir") >= 0 ||
+            Arg(cmd, n, "ring3filebad") >= 0 || Arg(cmd, n, "ring3filekill") >= 0)
+        {
+            Efi.Print("  no disk driver in this kernel (USERDISK build)\n");
+            return true;
+        }
+        return false;
+    }
+#else    // ------------------------------------------------------------ dispatch
 
     public static bool Handle(char* cmd, int n)
     {
@@ -286,4 +303,5 @@ static unsafe class NvmeShell
         }
         Heap.Free(buf);
     }
+#endif
 }

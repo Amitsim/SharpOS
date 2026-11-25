@@ -119,3 +119,40 @@ if ($Img -ne "") {
         Write-Host "copied $($elfs.Count) files to $Img (offset $offset)"
     }
 }
+
+# Build SKRD initrd.bin into SharpKernel's esp\ directory (read by Initrd.Load() before ExitBootServices)
+$elfFiles = @(Get-ChildItem $Out -Filter *.elf | Sort-Object Name)
+if ($elfFiles.Count -gt 0 -and $elfFiles.Count -le 64) {
+    $espDir = if ($Img -ne "") {
+        Join-Path (Split-Path ([System.IO.Path]::GetFullPath($Img)) -Parent) "esp"
+    } else {
+        Join-Path $root "..\SharpKernel\bin\$Config\net10.0\esp"
+    }
+    New-Item -ItemType Directory -Force $espDir | Out-Null
+    $initrdOut = Join-Path $espDir "initrd.bin"
+
+    $count = $elfFiles.Count
+    $hdrBytes = 16 + $count * 64
+    $totalBytes = $hdrBytes
+    foreach ($ef in $elfFiles) { $totalBytes += [int]$ef.Length }
+
+    $buf = New-Object byte[] $totalBytes
+    [System.BitConverter]::GetBytes([uint32]0x44524B53).CopyTo($buf, 0)   # "SKRD"
+    [System.BitConverter]::GetBytes([uint32]$count).CopyTo($buf, 4)
+
+    $dataOff = $hdrBytes
+    for ($i = 0; $i -lt $count; $i++) {
+        $ef = $elfFiles[$i]
+        $entryOff = 16 + $i * 64
+        $nameBytes = [System.Text.Encoding]::ASCII.GetBytes($ef.Name)
+        if ($nameBytes.Length -gt 55) { throw "ELF name too long for initrd: $($ef.Name)" }
+        [Array]::Copy($nameBytes, 0, $buf, $entryOff, $nameBytes.Length)
+        [System.BitConverter]::GetBytes([uint32]$dataOff).CopyTo($buf, $entryOff + 56)
+        [System.BitConverter]::GetBytes([uint32]$ef.Length).CopyTo($buf, $entryOff + 60)
+        $raw = [System.IO.File]::ReadAllBytes($ef.FullName)
+        [Array]::Copy($raw, 0, $buf, $dataOff, $raw.Length)
+        $dataOff += $raw.Length
+    }
+    [System.IO.File]::WriteAllBytes($initrdOut, $buf)
+    Write-Host "packed $count files into $initrdOut ($totalBytes bytes)" -ForegroundColor Green
+}

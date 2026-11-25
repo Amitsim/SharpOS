@@ -2,59 +2,59 @@ using System;
 
 namespace UserSpace.Fatd;
 
-// Phase 4b: FAT32 file server on top of a block slice. READ-ONLY for now.
+// Phase 4b/4c: FAT32 file server on top of a block slice.
 //   fatd.elf    slot 0 = block channel (a slice that starts at the FAT boot sector, from blkd),
 //               slot 1 = the master file channel (moved). More connections come from OpConnect.
+// Protocol: see Fs.cs. Single threaded, synchronous block I/O: fatd waits for blkd, blkd never waits for fatd,
+// and the kernel is not involved, so there is no lock inversion (the reason this is not done in the kernel's Fat.cs).
+//
+// Buffer pages of the block connection: pages 0..15 = one cluster (<= 64 KiB), page 16 = one FAT sector,
+// page 17 = staging for small writes. The write path is in FatdWrite.cs (read-write only on a writable slice).
 
 unsafe struct FsCl
 {
     public int Slot, BufH;
     public uint State, Pages;
-    public byte* Buf;
+    public byte* Buf;                    // the client's shared buffer, mapped here
     public fixed uint NUsed[32];
     public fixed uint NClu[32];
     public fixed uint NSize[32];
     public fixed uint NAttr[32];
-    public fixed uint NCur[32];
+    public fixed uint NCur[32];          // cached position in the chain, for sequential reads
     public fixed uint NCurIdx[32];
-    public fixed uint NDirClu[32];
+    public fixed uint NDirClu[32];       // where the node's directory entry lives (cluster, slot in it)
     public fixed uint NDirIdx[32];
-    public fixed uint NEpoch[32];
+    public fixed uint NEpoch[32];        // value of `epoch` when the cached fields were read
 }
 
-static unsafe class Program
+static unsafe partial class Program
 {
     const int MaxClients = 8, MaxNodes = 32;
-    const ulong BlkVa = Abi.MapLow + (1UL << 36);
-    const ulong ClientBase = Abi.MapLow + (1UL << 38);
+    const ulong BlkVa = Abi.MapLow + (1UL << 36);                 // block buffer (BlkClient.BufVa)
+    const ulong ClientBase = Abi.MapLow + (1UL << 38);            // client buffers: one 16 MiB window each
 
     static BlkConn* b;
     static FsCl* cl;
-    static byte* nm;
+    static byte* nm;                                              // decoded entry name (NUL terminated)
     static byte* lfn;
 
-    // volume & navigation fields
+    // volume
     static uint lbs, bps, spc, cb, clusters, root;
-    static ulong fatOff, dataOff, fatSec;
+    static ulong fatOff, dataOff, fatSec;      // no static initializers under --stdlib:zero: Mount() sets fatSec
     static uint cbufClu, walkDir, walkIdx, walkClu;
     static byte* cbuf;
     static byte* fbuf;
-    static byte* stage;
     static bool lfnOk;
     static uint lfnCount;
     static byte lfnSum;
-
-    static bool rw, dirtyMarked, cleanAtStart, ioErr;
-    static uint nFats, fatSecs, fsiSec, allocHint, epoch, locN;
-    static uint* locClu;
-    static uint* locIdx;
-    static uint lastDirClu, lastDirIdx;
 
     static void Fail(string what, int rc)
     {
         Sys.Print("fatd: "); Sys.Print(what); Sys.Print(" failed, rc "); Sys.PrintI(rc); Sys.Print("\n");
         Sys.Exit(1);
     }
+
+    // ------------------------------------------------------------ FAT access through the block connection
 
     static bool ReadCluster(uint c)
     {
@@ -67,15 +67,7 @@ static unsafe class Program
         return true;
     }
 
-    static int LoadFat(ulong sec)
-    {
-        if (sec == fatSec) return 0;
-        int rc = BlkClient.Read(b, (fatOff + sec * bps) / lbs, bps / lbs, 16 * 4096);
-        if (rc != 0) { fatSec = ~0UL; return rc; }
-        fatSec = sec;
-        return 0;
-    }
-
+    // Next cluster in the chain, 0 at the end / on error (ioErr is set on error).
     static uint Next(uint c)
     {
         if (LoadFat((ulong)c * 4 / bps) != 0) return 0;
@@ -83,6 +75,8 @@ static unsafe class Program
         if (v < 2 || v >= clusters + 2) return 0;
         return v;
     }
+
+    // ------------------------------------------------------------ names (same rules as the kernel's Fat.Dir.cs)
 
     static byte Low(byte c) => (c >= (byte)'A' && c <= (byte)'Z') ? (byte)(c + 32) : c;
 
@@ -158,6 +152,10 @@ static unsafe class Program
         nm[p] = 0;
     }
 
+    // ------------------------------------------------------------ directories
+
+    // 1 = an entry (name in nm), 0 = end of the directory, -1 = I/O error. *idx = index of the next 32-byte slot.
+    // LFN parts are consumed in the same call, so a cookie always points after a short entry.
     static int NextEntry(uint dirClu, uint* idx, uint* attr, uint* clu, uint* size)
     {
         uint per = cb / 32;
@@ -213,6 +211,8 @@ static unsafe class Program
         }
     }
 
+    // ------------------------------------------------------------ requests
+
     static void Rep(FsCl* c, uint op, uint tag, int status, ulong a0, ulong a1, int hslot)
     {
         if (c->State != 1) return;
@@ -225,59 +225,18 @@ static unsafe class Program
     static uint DirClu(FsCl* c, uint n) { uint v = c->NClu[n]; return v < 2 ? root : v; }
     static bool InBuf(FsCl* c, uint off, uint len) => c->Buf != null && (ulong)off + len <= (ulong)c->Pages * 4096;
 
-    static bool EntryAt(uint dirClu, uint idx, uint* attr, uint* clu, uint* size)
-    {
-        if (idx >= cb / 32 || dirClu < 2 || dirClu >= clusters + 2) return false;
-        if (!ReadCluster(dirClu)) return false;
-        byte* e = cbuf + idx * 32;
-        if (e[0] == 0 || e[0] == 0xE5 || e[11] == 0x0F || (e[11] & 0x08) != 0) return false;
-        *attr = e[11];
-        *clu = ((uint)(*(ushort*)(e + 20)) << 16) | *(ushort*)(e + 26);
-        *size = *(uint*)(e + 28);
-        return true;
-    }
-
-    static bool Fresh(FsCl* c, uint node)
-    {
-        if (node == 0 || c->NEpoch[node] == epoch) return true;
-        uint a = 0, clu = 0, size = 0;
-        if (!EntryAt(c->NDirClu[node], c->NDirIdx[node], &a, &clu, &size)) return false;
-        bool isDir = (c->NAttr[node] & 0x10) != 0;
-        if (((a & 0x10) != 0) != isDir) return false;
-        if (c->NClu[node] >= 2 && clu != c->NClu[node]) return false;
-        c->NClu[node] = clu; c->NSize[node] = size;
-        c->NCur[node] = 0; c->NCurIdx[node] = 0;
-        c->NEpoch[node] = epoch;
-        return true;
-    }
-
-    static bool NodeFresh(FsCl* c, uint n) => NodeOk(c, n) && Fresh(c, n);
-
-    static int AllocNode(FsCl* c, uint clu, uint size, uint attr, uint dirClu, uint dirIdx)
-    {
-        for (int i = 1; i < MaxNodes; i++)
-        {
-            if (c->NUsed[i] != 0) continue;
-            c->NUsed[i] = 1; c->NClu[i] = clu; c->NSize[i] = size; c->NAttr[i] = attr;
-            c->NCur[i] = 0; c->NCurIdx[i] = 0;
-            c->NDirClu[i] = dirClu; c->NDirIdx[i] = dirIdx; c->NEpoch[i] = epoch;
-            return i;
-        }
-        return -1;
-    }
-
     static void OnAttach(FsCl* c, int ci, FsReq* q, int hs)
     {
         if (hs < 0) { Rep(c, Fs.OpAttach, q->Tag, Abi.EInval, 0, 0, -1); return; }
         if (c->Buf != null) { Sys.Close(hs); Rep(c, Fs.OpAttach, q->Tag, Abi.EBusy, 0, 0, -1); return; }
         uint* info = stackalloc uint[4];
-        if (Sys.HandleInfo(hs, info) < 0 || info[0] != 4 || info[2] == 0 || info[2] > 256)
+        if (Sys.HandleInfo(hs, info) < 0 || info[0] != 4 || info[2] == 0 || info[2] > 256)      // 4 = Mem, <= 1 MiB
         { Sys.Close(hs); Rep(c, Fs.OpAttach, q->Tag, Abi.EType, 0, 0, -1); return; }
         ulong va = ClientBase + (ulong)ci * (1UL << 24);
         int rc = Sys.MemMap(hs, va, true);
         if (rc < 0) { Sys.Close(hs); Rep(c, Fs.OpAttach, q->Tag, rc, 0, 0, -1); return; }
         c->BufH = hs; c->Buf = (byte*)va; c->Pages = info[2];
-        Rep(c, Fs.OpAttach, q->Tag, 0, 0, 0, -1);
+        Rep(c, Fs.OpAttach, q->Tag, 0, rw ? 1UL : 0UL, 0, -1);
     }
 
     static void OnLookup(FsCl* c, FsReq* q)
@@ -304,7 +263,7 @@ static unsafe class Program
 
         int id = AllocNode(c, clu, size, attr, lastDirClu, lastDirIdx);
         if (id < 0) { Rep(c, Fs.OpLookup, q->Tag, Abi.EFull, 0, 0, -1); return; }
-        Rep(c, Fs.OpLookup, q->Tag, id, size, (ulong)attr, -1);
+        Rep(c, Fs.OpLookup, q->Tag, id, size, attr, -1);
     }
 
     static void OnRead(FsCl* c, FsReq* q)
@@ -420,16 +379,23 @@ static unsafe class Program
         else if (op == Fs.OpReadDir) OnReadDir(c, q);
         else if (op == Fs.OpClose) OnClose(c, q);
         else if (op == Fs.OpConnect) OnConnect(c, q);
+        else if (op == Fs.OpCreate) OnCreate(c, q);
+        else if (op == Fs.OpWrite) OnWrite(c, q);
+        else if (op == Fs.OpTrunc) OnTrunc(c, q);
+        else if (op == Fs.OpUnlink) OnUnlink(c, q);
+        else if (op == Fs.OpSync) OnSync(c, q);
         else Rep(c, op, q->Tag, Abi.EInval, 0, 0, -1);
     }
 
     static void Drop(int ci)
     {
         FsCl* c = cl + ci;
-        if (c->BufH >= 0) Sys.Close(c->BufH);
+        if (c->BufH >= 0) Sys.Close(c->BufH);                   // unmaps it too
         Sys.Close(c->Slot);
         c->State = 0; c->Buf = null; c->BufH = -1;
     }
+
+    // ------------------------------------------------------------ mount
 
     static int Mount()
     {
@@ -446,8 +412,8 @@ static unsafe class Program
 
         if (bps != 512 && bps != 1024 && bps != 2048 && bps != 4096) return Abi.EInval;
         if (spc == 0 || (spc & (spc - 1)) != 0 || spc > 128) return Abi.EInval;
-        if (rsv == 0 || nf == 0 || nf > 4 || rootEnt != 0 || fsz16 != 0 || fsz32 == 0) return Abi.EInval;
-        if (bps % lbs != 0) return Abi.EInval;
+        if (rsv == 0 || nf == 0 || nf > 4 || rootEnt != 0 || fsz16 != 0 || fsz32 == 0) return Abi.EInval;   // not FAT32
+        if (bps % lbs != 0) return Abi.EInval;                                    // FAT sector must be a whole number of device blocks
 
         uint tot = tot16 != 0 ? tot16 : tot32;
         ulong meta = (ulong)rsv + (ulong)nf * fsz32;
@@ -455,15 +421,18 @@ static unsafe class Program
         clusters = (uint)((tot - meta) / spc);
         if (clusters < 65525 || root < 2) return Abi.EInval;
         cb = bps * spc;
-        if (cb > 16 * 4096) return Abi.EInval;
+        if (cb > 16 * 4096) return Abi.EInval;                                    // the cluster must fit pages 0..15
 
         fatOff = (ulong)rsv * bps;
         dataOff = meta * bps;
         fatSec = ~0UL; cbufClu = 0;
         nFats = nf; fatSecs = fsz32; fsiSec = *(ushort*)(s + 48); allocHint = 2; walkDir = 0; epoch = 1;
-        rw = false;
+        rw = b->Rw != 0;
+        if (rw) { int r = BeginWrites(); if (r != 0) return r; }
         return 0;
     }
+
+    // ------------------------------------------------------------ main
 
     static void Main()
     {
@@ -475,7 +444,7 @@ static unsafe class Program
         int rc = BlkClient.Info(b, 0);
         if (rc < 0) Fail("block Info", rc);
         lbs = bc.LbaSize;
-        rc = BlkClient.Register(b, 18, BlkClient.BufVa);
+        rc = BlkClient.Register(b, 18, BlkVa);
         if (rc < 0) Fail("block Register", rc);
         cbuf = b->Va;
         fbuf = b->Va + 16 * 4096;
@@ -487,7 +456,7 @@ static unsafe class Program
         if (mrc < 0) Fail("MemMap server memory", mrc);
         byte* p = (byte*)(Abi.MapLow + (1UL << 35));
         cl = (FsCl*)p;
-        nm = p + 10240;  // 8 * sizeof(FsCl) = 9408, fits well below 10240 (total used ~11 KiB < 16 KiB)
+        nm = p + 10240;
         lfn = nm + 272;
         locClu = (uint*)(lfn + 272);
         locIdx = locClu + 22;
@@ -495,7 +464,7 @@ static unsafe class Program
         rc = Mount();
         if (rc < 0) Fail("mount (is the slice a FAT32 volume?)", rc);
         Sys.Print("fatd: FAT32, "); Sys.PrintI(bps); Sys.Print(" B/sector, "); Sys.PrintI(spc);
-        Sys.Print(" sectors/cluster, "); Sys.PrintI(clusters); Sys.Print(" clusters, read-only\n");
+        Sys.Print(" sectors/cluster, "); Sys.PrintI(clusters); Sys.Print(rw ? " clusters, READ-WRITE\n" : " clusters, read-only\n");
 
         NewClient(cl, 1);
 
@@ -522,6 +491,7 @@ static unsafe class Program
                 if (cl[ci].State == 2) Drop(ci);
             }
         }
+        if (rw) EndWrites();
         BlkClient.Unregister(b);
         Sys.Print("fatd: no clients left, exit\n");
         Sys.Exit(0);

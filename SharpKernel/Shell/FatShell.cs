@@ -1,3 +1,4 @@
+#if !USERDISK
 // FatShell.cs - shell commands for the write path.
 
 static unsafe class FatShell
@@ -269,3 +270,4 @@ static unsafe class FatShell
         Efi.Print("  now 'writeoff', shut QEMU down and run fsck.fat -n on the image\n");
     }
 }
+#endif

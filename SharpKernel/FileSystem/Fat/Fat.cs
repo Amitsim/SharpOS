@@ -1,3 +1,4 @@
+#if !USERDISK
 // Fat.cs - FAT32 volume state, geometry, mounting, and diagnostics.
 //
 // Every public entry point across Fat.*.cs takes Locks.FatMutex() itself (not recursive:
@@ -193,3 +194,4 @@ static unsafe partial class Fat
         Efi.PrintDec(RootCluster); Efi.Print("\n");
     }
 }
+#endif

@@ -174,6 +174,12 @@ unsafe class Program
         Efi.Print(", "); Efi.PrintDec(Pci.Scan()); Efi.Print(" functions, ");
         Efi.PrintDec(Pci.XhciCount); Efi.Print(" xHCI\n");
 
+        if (Initrd.Load())
+        {
+            Efi.Print("initrd: "); Efi.PrintDec(Initrd.Count); Efi.Print(" files (");
+            Efi.PrintDec((uint)(Initrd.Size / 1024)); Efi.Print(" KiB)\n");
+        }
+        else Efi.Print("initrd: none\n");
         // ---- last chance to use the shell / keyboard ----
         Efi.Print("\nPress any key to ExitBootServices (Esc = shell instead)...\n");
         EfiInputKey k = Efi.WaitKey();

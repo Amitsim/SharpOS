@@ -1,3 +1,4 @@
+#if !USERDISK
 // Fat.Dir.cs - directory traversal, LFN/8.3 naming, path lookup, and directory slot management.
 
 static unsafe partial class Fat
@@ -607,3 +608,4 @@ static unsafe partial class Fat
         }
     }
 }
+#endif

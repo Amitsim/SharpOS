@@ -1,3 +1,4 @@
+#if !USERDISK
 // Fat.Read.cs - file payload reads.
 
 static unsafe partial class Fat
@@ -96,3 +97,4 @@ static unsafe partial class Fat
         }
     }
 }
+#endif

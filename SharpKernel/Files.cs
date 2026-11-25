@@ -74,6 +74,7 @@ static unsafe class Files
     // values are passed by value so the caller may write *h into the same table.
     public static int OpenPathAt(uint dirGen, uint dirStart, Right dirRights, char* path, int len, Handle* h)
     {
+        if (dirGen == Initrd.RamGen) return Initrd.OpenAt(path, len, h, dirRights);
         FatEnt ent = default;
         uint gen = 0;
         int r = Fat.OpenAt(dirGen, dirStart, path, len, &ent, &gen);
@@ -85,7 +86,9 @@ static unsafe class Files
     // Reads up to n bytes at the handle's position into kernel memory. 0 = EOF.
     public static int ReadKernel(Handle* h, byte* dst, uint n)
     {
-        int r = Fat.ReadAt(h->Gen, h->Start, h->Size, &h->Cur, &h->CurIdx, h->Pos, dst, n);
+        int r = h->Gen == Initrd.RamGen
+            ? Initrd.ReadAt(h->Start, h->Size, h->Pos, dst, n)
+            : Fat.ReadAt(h->Gen, h->Start, h->Size, &h->Cur, &h->CurIdx, h->Pos, dst, n);
         if (r > 0) h->Pos += (uint)r;
         return r;
     }
@@ -113,6 +116,7 @@ static unsafe class Files
     public static int NextEntry(Handle* h, byte* rec)
     {
         Heap.Fill(rec, 0, DirRec);
+        if (h->Gen == Initrd.RamGen) return Initrd.DirNext(h, rec);
         return Fat.DirNext(h->Gen, h->Start, &h->Cur, &h->CurIdx, &h->Pos, rec);
     }
 
@@ -264,6 +268,7 @@ static unsafe class Files
 
     static bool Fresh(Handle* h)
     {
+        if (h->Gen == Initrd.RamGen) return true;
         uint ep = Fat.Epoch & 0xFFFF;
         if ((h->Pad >> 16) == ep) return true;
 
