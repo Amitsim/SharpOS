@@ -31,7 +31,7 @@ internal static unsafe class Program
         {
             if (!s_hasInput)
             {
-                int slot = Syscall.InputOpen();
+                int slot = Syscall.OpenInput();
                 if (slot < 0)
                 {
                     Syscall.Sleep(100);
@@ -56,10 +56,10 @@ internal static unsafe class Program
             }
             else
             {
-                Syscall.ChannelWait((int)s_inputSlot);
+                Syscall.WaitForChannel((int)s_inputSlot);
             }
 
-            int status = Syscall.ChannelReceive((int)s_inputSlot, &record);
+            int status = Syscall.ReceiveChannel((int)s_inputSlot, &record);
             if (status == 1 && record.Type == 1) // EventKeyDown
             {
                 return *(uint*)record.Data;
@@ -152,7 +152,7 @@ internal static unsafe class Program
         int file = Syscall.OpenAt(RootDirectorySlot, argBlock, nameLen);
         if (file < 0) return file;
 
-        int pid = Syscall.ProcessSpawn(file, argBlock, blockBytes, handles, handleCount, quotaPages);
+        int pid = Syscall.SpawnProcess(file, argBlock, blockBytes, handles, handleCount, quotaPages);
         Syscall.Close(file);
         return pid;
     }
@@ -177,7 +177,7 @@ internal static unsafe class Program
 
     private static void WaitAndReportExit(int processHandle)
     {
-        Syscall.ProcessWait(processHandle);
+        Syscall.WaitForProcess(processHandle);
         HandleInfoRecord info = default;
         Syscall.HandleInfo(processHandle, &info);
 
@@ -220,7 +220,7 @@ internal static unsafe class Program
 
         if (s_fatdPid >= 0)
         {
-            if (!fatdDead) { Syscall.ProcessKill(s_fatdPid); Syscall.ProcessWait(s_fatdPid); }
+            if (!fatdDead) { Syscall.KillProcess(s_fatdPid); Syscall.WaitForProcess(s_fatdPid); }
             Syscall.Close(s_fatdPid);
             s_fatdPid = -1;
         }
@@ -249,10 +249,10 @@ internal static unsafe class Program
 
     private static int LaunchBlkd(uint deviceIndex, bool writable)
     {
-        int dev = Syscall.DeviceOpen(0xFFFFFFFFu, deviceIndex);
+        int dev = Syscall.OpenDevice(0xFFFFFFFFu, deviceIndex);
         if (dev < 0) return dev;
 
-        int pair = Syscall.ChannelCreate();
+        int pair = Syscall.CreateChannel();
         if (pair < 0) { Syscall.Close(dev); return pair; }
 
         int m0 = pair & 0xFFFF;
@@ -282,7 +282,7 @@ internal static unsafe class Program
         rc = blockClient.CreateSlice(lba, count, writable, out sliceChannel);
         if (rc < 0) return rc;
 
-        int pair = Syscall.ChannelCreate();
+        int pair = Syscall.CreateChannel();
         if (pair < 0) { Syscall.Close(sliceChannel); return pair; }
 
         int f0 = pair & 0xFFFF;
@@ -306,9 +306,9 @@ internal static unsafe class Program
     {
         s_isSupervising = false;
         if (s_fsMaster >= 0) { Syscall.Close(s_fsMaster); s_fsMaster = -1; }
-        if (s_fatdPid >= 0) { Syscall.ProcessWait(s_fatdPid); Syscall.Close(s_fatdPid); s_fatdPid = -1; }
+        if (s_fatdPid >= 0) { Syscall.WaitForProcess(s_fatdPid); Syscall.Close(s_fatdPid); s_fatdPid = -1; }
         if (s_blockMaster >= 0) { Syscall.Close(s_blockMaster); s_blockMaster = -1; }
-        if (s_blkdPid >= 0) { Syscall.ProcessWait(s_blkdPid); Syscall.Close(s_blkdPid); s_blkdPid = -1; }
+        if (s_blkdPid >= 0) { Syscall.WaitForProcess(s_blkdPid); Syscall.Close(s_blkdPid); s_blkdPid = -1; }
         Syscall.Print("stack down\n");
     }
 
@@ -367,7 +367,7 @@ internal static unsafe class Program
         handles[0].Slot = RootDirectorySlot;
         handles[0].RightsMask = (uint)(HandleRights.Read | HandleRights.Lookup);
 
-        int inputSlot = Syscall.InputOpen();
+        int inputSlot = Syscall.OpenInput();
         int handleCount = 1;
         if (inputSlot >= 0)
         {
@@ -398,7 +398,7 @@ internal static unsafe class Program
     private static void CommandDevices()
     {
         DeviceListRecord record = default;
-        for (uint i = 0; Syscall.DeviceList(i, &record) == 1; i++)
+        for (uint i = 0; Syscall.GetDeviceList(i, &record) == 1; i++)
         {
             Syscall.PrintInt64(i);
             Syscall.Print(": loc "); Syscall.PrintHex(record.Location);
@@ -417,7 +417,7 @@ internal static unsafe class Program
     private static void CommandDevRun(string executable, byte* argument)
     {
         uint devIndex = Ascii.ParseUInt32(argument);
-        int dev = Syscall.DeviceOpen(0xFFFFFFFFu, devIndex);
+        int dev = Syscall.OpenDevice(0xFFFFFFFFu, devIndex);
         if (dev < 0)
         {
             Syscall.Print("DeviceOpen failed: ");
@@ -458,7 +458,7 @@ internal static unsafe class Program
         CheckAssertion("spawn child.elf", pid >= 0);
         if (pid >= 0)
         {
-            Syscall.ProcessWait(pid);
+            Syscall.WaitForProcess(pid);
             HandleInfoRecord info = default;
             Syscall.HandleInfo(pid, &info);
             CheckAssertion("exit code 42 verified", info.Data0 == 1 && info.Data1 == 42);
@@ -475,8 +475,8 @@ internal static unsafe class Program
             HandleInfoRecord info = default;
             Syscall.HandleInfo(pid, &info);
             CheckAssertion("spin.elf active", info.Data0 == 0);
-            CheckAssertion("kill process", Syscall.ProcessKill(pid) == 0);
-            Syscall.ProcessWait(pid);
+            CheckAssertion("kill process", Syscall.KillProcess(pid) == 0);
+            Syscall.WaitForProcess(pid);
             Syscall.HandleInfo(pid, &info);
             CheckAssertion("process killed", info.Data0 == 2);
             Syscall.Close(pid);
@@ -488,7 +488,7 @@ internal static unsafe class Program
         CheckAssertion("minimum quota executes child", pid >= 0);
         if (pid >= 0)
         {
-            Syscall.ProcessWait(pid);
+            Syscall.WaitForProcess(pid);
             Syscall.Close(pid);
         }
 
@@ -546,10 +546,10 @@ internal static unsafe class Program
     private static void CommandPartitionList(byte* args)
     {
         uint devIndex = Ascii.ParseUInt32(args);
-        int dev = Syscall.DeviceOpen(0xFFFFFFFFu, devIndex);
+        int dev = Syscall.OpenDevice(0xFFFFFFFFu, devIndex);
         if (dev < 0) { Syscall.Print("DeviceOpen failed\n"); return; }
 
-        int pair = Syscall.ChannelCreate();
+        int pair = Syscall.CreateChannel();
         if (pair < 0) { Syscall.Close(dev); return; }
 
         int m0 = pair & 0xFFFF;
@@ -582,7 +582,7 @@ internal static unsafe class Program
         }
 
         Syscall.Close(m0);
-        Syscall.ProcessWait(pid);
+        Syscall.WaitForProcess(pid);
         Syscall.Close(pid);
     }
 
@@ -640,7 +640,7 @@ internal static unsafe class Program
             else if (Ascii.StartsWith(lineBuffer, "ls ")) CommandLs(lineBuffer + 3);
             else if (Ascii.StartsWith(lineBuffer, "cat ")) CommandCat(lineBuffer + 4);
             else if (Ascii.StartsWith(lineBuffer, "run ")) CommandRun(lineBuffer + 4);
-            else if (Ascii.Equals(lineBuffer, "clear")) Syscall.ConsoleClear();
+            else if (Ascii.Equals(lineBuffer, "clear")) Syscall.ClearConsole();
             else if (Ascii.Equals(lineBuffer, "selftest")) CommandSelfTest();
             else if (Ascii.Equals(lineBuffer, "devs") || Ascii.Equals(lineBuffer, "lsdev")) CommandDevices();
             else if (Ascii.StartsWith(lineBuffer, "devprobe ")) CommandDevRun("devprobe.elf", lineBuffer + 9);

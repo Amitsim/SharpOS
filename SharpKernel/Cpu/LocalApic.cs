@@ -19,13 +19,13 @@ public static unsafe class LocalApic
     public static uint BootstrapApicId { get; private set; }
     public static ulong TimerCountsPerMs { get; private set; }
     public static ulong TscFrequencyKilohertz { get; private set; }
-    public static bool KeyboardIrqActive { get; private set; }
+    public static bool IsKeyboardIrqActive { get; private set; }
     public static bool IsTickless { get; private set; }
     public static bool UsesTscDeadline { get; private set; }
 
-    private static uint ReadLapic(uint register) => Mmio.Read32(s_lapicBase, register);
-    private static void WriteLapic(uint register, uint value) => Mmio.Write32(s_lapicBase, register, value);
-    public static void EndOfInterrupt() => Mmio.Write32(s_lapicBase, 0xB0, 0);
+    private static uint ReadLapic(uint register) => Mmio.ReadUInt32(s_lapicBase, register);
+    private static void WriteLapic(uint register, uint value) => Mmio.WriteUInt32(s_lapicBase, register, value);
+    public static void SignalEndOfInterrupt() => Mmio.WriteUInt32(s_lapicBase, 0xB0, 0);
 
     private static uint ReadIoApic(byte* ioapic, uint reg)
     {
@@ -43,7 +43,7 @@ public static unsafe class LocalApic
 
     public static bool Initialize()
     {
-        if (!Acpi.Ready || Acpi.Madt == null || Acpi.IoApicCount == 0)
+        if (!Acpi.IsReady || Acpi.Madt == null || Acpi.IoApicCount == 0)
         {
             return false;
         }
@@ -73,7 +73,7 @@ public static unsafe class LocalApic
 
         for (uint i = 0; i < Acpi.IoApicCount; i++)
         {
-            byte* io = (byte*)Acpi.IoApicAddr(i);
+            byte* io = (byte*)Acpi.GetIoApicAddress(i);
             uint maxPin = (ReadIoApic(io, 1) >> 16) & 0xFF;
             for (uint pin = 0; pin <= maxPin; pin++)
             {
@@ -98,7 +98,7 @@ public static unsafe class LocalApic
         {
             KeyboardDriver.Poll();
             KeyboardDriver.SetIrq(true);
-            KeyboardIrqActive = true;
+            IsKeyboardIrqActive = true;
         }
 
         Processor.Sti();
@@ -189,7 +189,7 @@ public static unsafe class LocalApic
         }
     }
 
-    public static void SendSelf(byte vector)
+    public static void SendToSelf(byte vector)
     {
         if (!IsActive) return;
         using (Locks.Ipi.Enter())
@@ -199,7 +199,7 @@ public static unsafe class LocalApic
         }
     }
 
-    public static void SendAllButSelf(byte vector)
+    public static void SendToAllExceptSelf(byte vector)
     {
         if (!IsActive) return;
         using (Locks.Ipi.Enter())
@@ -225,7 +225,7 @@ public static unsafe class LocalApic
         WriteLapic(0x300, 0xC0000u | 0x4000u | 0x400u);
     }
 
-    public static void MicrosecondDelay(uint microseconds)
+    public static void DelayMicroseconds(uint microseconds)
     {
         TscDeadline deadline = TscDeadline.AfterMicroseconds(microseconds);
         while (!deadline.IsExpired)
@@ -257,8 +257,8 @@ public static unsafe class LocalApic
     {
         for (uint i = 0; i < Acpi.IoApicCount; i++)
         {
-            byte* io = (byte*)Acpi.IoApicAddr(i);
-            uint gsiBase = Acpi.IoApicGsiBase(i);
+            byte* io = (byte*)Acpi.GetIoApicAddress(i);
+            uint gsiBase = Acpi.GetIoApicGsiBase(i);
             uint maxPin = (ReadIoApic(io, 1) >> 16) & 0xFF;
             if (gsi >= gsiBase && gsi <= gsiBase + maxPin)
             {
@@ -272,7 +272,7 @@ public static unsafe class LocalApic
 
     private static bool RouteIsaIrq(byte irq, byte vector)
     {
-        uint gsi = Acpi.IrqToGsi(irq, out ushort flags);
+        uint gsi = Acpi.ConvertIrqToGsi(irq, out ushort flags);
         byte* io = FindIoApicForGsi(gsi, out uint pin);
         if (io == null) return false;
 
@@ -317,7 +317,7 @@ public static unsafe class LocalApic
             }
         }
 
-        if (countsPerMs == 0 && !Processor.TimerDead)
+        if (countsPerMs == 0 && !Processor.IsTimerDead)
         {
             TscDeadline waitTick = TscDeadline.AfterMilliseconds(2000);
             ulong t0 = Processor.Ticks;

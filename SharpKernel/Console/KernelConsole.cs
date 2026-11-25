@@ -27,7 +27,7 @@ public static unsafe class KernelConsole
     }
 
     private static SpinLockScope EnterLockIfReady() =>
-        Locks.IsReady && Processor.Ready && !Processor.Panicking
+        Locks.IsReady && Processor.IsReady && !Processor.IsPanicking
             ? Locks.Console.Enter()
             : default;
 
@@ -39,7 +39,7 @@ public static unsafe class KernelConsole
             {
                 FramebufferConsole.Write(utf16NullTerminated);
             }
-            else if (!BootManager.IsBootServicesExited && SystemTable != null)
+            else if (!BootManager.HasBootServicesExited && SystemTable != null)
             {
                 SystemTable->ConOut->OutputString(SystemTable->ConOut, utf16NullTerminated);
             }
@@ -54,7 +54,7 @@ public static unsafe class KernelConsole
             {
                 FramebufferConsole.Clear();
             }
-            else if (!BootManager.IsBootServicesExited && SystemTable != null)
+            else if (!BootManager.HasBootServicesExited && SystemTable != null)
             {
                 SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
             }
@@ -112,7 +112,7 @@ public static unsafe class KernelConsole
     public static EfiInputKey ReadKeyBlocking()
     {
         EfiInputKey key = default;
-        if (BootManager.IsBootServicesExited)
+        if (BootManager.HasBootServicesExited)
         {
             key.UnicodeChar = (char)KeyboardDriver.ReadBlocking();
             return key;
@@ -135,7 +135,7 @@ public static unsafe class KernelConsole
     {
         while (true)
         {
-            if (Processor.Ready)
+            if (Processor.IsReady)
             {
                 Processor.Hlt();
             }

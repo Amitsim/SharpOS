@@ -202,7 +202,7 @@ public static unsafe class PciBus
 
     public static void Initialize()
     {
-        UseEcam = Acpi.Ready && Acpi.Mcfg != null && Acpi.McfgCount > 0;
+        UseEcam = Acpi.IsReady && Acpi.Mcfg != null && Acpi.McfgCount > 0;
     }
 
     public static PciFunctionEnumerator EnumerateFunctions() => default;
@@ -250,7 +250,7 @@ public static unsafe class PciBus
     {
         KernelConsole.Write("  config access: ");
         KernelConsole.Write(UseEcam ? "ECAM (MCFG)\n" : "legacy 0xCF8/0xCFC\n");
-        Walk(usbOnly: false, print: true, pause: !BootManager.IsBootServicesExited);
+        Walk(usbOnly: false, print: true, pause: !BootManager.HasBootServicesExited);
         KernelConsole.Write("  ");
         KernelConsole.WriteDecimal(FunctionCount);
         KernelConsole.Write(" functions, ");
@@ -262,7 +262,7 @@ public static unsafe class PciBus
 
     public static void DumpUsb()
     {
-        Walk(usbOnly: true, print: true, pause: !BootManager.IsBootServicesExited);
+        Walk(usbOnly: true, print: true, pause: !BootManager.HasBootServicesExited);
         if (UsbControllerCount == 0)
         {
             KernelConsole.Write("  no USB controllers found\n");
@@ -409,15 +409,15 @@ public static unsafe class PciBus
 
         if (isMemory && progIf == 0x30)
         {
-            PageResult rc = BootManager.IsBootServicesExited
+            PageResult rc = BootManager.HasBootServicesExited
                 ? PageTableManager.MapMmio(new PhysicalAddress(bar), 0x10000)
                 : PageResult.NotReady;
 
             if (rc == PageResult.Ok)
             {
                 byte* regs = (byte*)bar;
-                uint cap0 = Mmio.Read32(regs, 0);
-                uint hcs1 = Mmio.Read32(regs, 4);
+                uint cap0 = Mmio.ReadUInt32(regs, 0);
+                uint hcs1 = Mmio.ReadUInt32(regs, 4);
                 KernelConsole.Write("    regs : caplen "); KernelConsole.WriteDecimal(cap0 & 0xFF);
                 KernelConsole.Write("  hciversion "); KernelConsole.WriteHex(cap0 >> 16);
                 KernelConsole.Write("  slots "); KernelConsole.WriteDecimal(hcs1 & 0xFF);

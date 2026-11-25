@@ -11,7 +11,6 @@ global using Thread = SharpKernel.Cpu.Thread;
 global using Handle = SharpKernel.Handles.Handle;
 global using Right = SharpKernel.Abi.HandleRights;
 global using HandleKind = SharpKernel.Abi.HandleKind;
-global using Efi = SharpKernel.Console.EfiCompat;
 global using Gfx = SharpKernel.Graphics.FramebufferConsole;
 global using Rings = SharpKernel.Ipc.RingDispatcher;
 global using Pmm = SharpKernel.Memory.PhysicalMemoryAllocator;

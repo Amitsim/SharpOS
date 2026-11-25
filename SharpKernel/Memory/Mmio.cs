@@ -13,7 +13,7 @@ public static unsafe class Mmio
     {
     }
 
-    public static uint Read32(byte* baseAddress, uint offset)
+    public static uint ReadUInt32(byte* baseAddress, uint offset)
     {
         CompilerBarrier();
         uint value = *(uint*)(baseAddress + offset);
@@ -21,14 +21,14 @@ public static unsafe class Mmio
         return value;
     }
 
-    public static void Write32(byte* baseAddress, uint offset, uint value)
+    public static void WriteUInt32(byte* baseAddress, uint offset, uint value)
     {
         CompilerBarrier();
         *(uint*)(baseAddress + offset) = value;
         CompilerBarrier();
     }
 
-    public static uint Read32(uint* register)
+    public static uint ReadUInt32(uint* register)
     {
         CompilerBarrier();
         uint value = *register;
@@ -36,16 +36,16 @@ public static unsafe class Mmio
         return value;
     }
 
-    public static void Write32(uint* register, uint value)
+    public static void WriteUInt32(uint* register, uint value)
     {
         CompilerBarrier();
         *register = value;
         CompilerBarrier();
     }
 
-    public static void Write64(byte* baseAddress, uint offset, ulong value)
+    public static void WriteUInt64(byte* baseAddress, uint offset, ulong value)
     {
-        Write32(baseAddress, offset, (uint)value);
-        Write32(baseAddress, offset + 4, (uint)(value >> 32));
+        WriteUInt32(baseAddress, offset, (uint)value);
+        WriteUInt32(baseAddress, offset + 4, (uint)(value >> 32));
     }
 }

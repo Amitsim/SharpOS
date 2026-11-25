@@ -17,7 +17,7 @@ public static unsafe class MemoryOperations
             return;
         }
 
-        if (Processor.Ready)
+        if (Processor.IsReady)
         {
             Processor.Memset(destination, value, byteCount);
             return;
@@ -37,7 +37,7 @@ public static unsafe class MemoryOperations
             return;
         }
 
-        if (Processor.Ready)
+        if (Processor.IsReady)
         {
             Processor.Memcpy(destination, source, byteCount);
             return;

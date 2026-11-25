@@ -20,13 +20,13 @@ public static unsafe class SystemClock
         IsReady = true;
     }
 
-    public static ulong Milliseconds()
+    public static ulong GetMilliseconds()
     {
         ulong now = Processor.Rdtsc();
         return now > TscOrigin ? (now - TscOrigin) / TscFrequencyKilohertz : 0;
     }
 
-    public static ulong Ticks() => Milliseconds() / 10;
+    public static ulong GetTicks() => GetMilliseconds() / 10;
 
     public static void MeasureEffectiveFrequency()
     {
@@ -55,7 +55,7 @@ public static unsafe class SystemClock
 
         ulong effectiveKhz = TscFrequencyKilohertz * deltaAperf / deltaMperf;
         KernelConsole.Write("  cpu ");
-        KernelConsole.WriteDecimal(Processor.This()->Id);
+        KernelConsole.WriteDecimal(Processor.Current->Id);
         KernelConsole.Write(": effective ");
         KernelConsole.WriteDecimal((uint)(effectiveKhz / 1000));
         KernelConsole.Write(" MHz (tsc ");

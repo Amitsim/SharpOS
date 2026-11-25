@@ -30,7 +30,7 @@ public static unsafe class RpcChannel
         fixed (TRequest* reqPtr = &request)
         {
             expectedTag = *(uint*)reqPtr;
-            sendResult = Syscall.ChannelSend(channel, reqPtr, sizeof(TRequest), op, sendHandle, rightsMask: 0);
+            sendResult = Syscall.SendChannel(channel, reqPtr, sizeof(TRequest), op, sendHandle, rightsMask: 0);
         }
 
         if (sendResult < 0)
@@ -41,7 +41,7 @@ public static unsafe class RpcChannel
         ChannelMessageRecord record = default;
         while (true)
         {
-            int status = Syscall.ChannelReceive(channel, &record);
+            int status = Syscall.ReceiveChannel(channel, &record);
             if (status == 1)
             {
                 TReply* repPtr = (TReply*)record.Data;
@@ -70,7 +70,7 @@ public static unsafe class RpcChannel
                 return status; // EClosed or error
             }
 
-            Syscall.ChannelWait(channel);
+            Syscall.WaitForChannel(channel);
         }
     }
 

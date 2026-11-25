@@ -154,7 +154,7 @@ public static unsafe class PageTableManager
 
         KernelPml4 = new PhysicalAddress(pml4);
         Processor.WriteCr3(pml4);
-        Processor.WriteCr4(Processor.Cr4() | 0x80UL); // Enable PGE
+        Processor.WriteCr4(Processor.ReadCr4() | 0x80UL); // Enable PGE
         return true;
     }
 
@@ -175,7 +175,7 @@ public static unsafe class PageTableManager
         }
 
         Processor.Bsp->PcidSeen = seen;
-        Processor.WriteCr4(Processor.Cr4() | (1UL << 17));
+        Processor.WriteCr4(Processor.ReadCr4() | (1UL << 17));
         IsPcidEnabled = true;
         return true;
     }
@@ -534,7 +534,7 @@ public static unsafe class PageTableManager
             Processor.Invlpg(addr);
         }
 
-        Processor.Xchg(&Processor.This()->TlbAck, 1);
+        Processor.Xchg(&Processor.Current->TlbAck, 1);
     }
 
     public static void GetStats(out ulong largePages, out ulong pageTables, out ulong smallPages)
@@ -600,7 +600,7 @@ public static unsafe class PageTableManager
 
         ulong e1 = ((ulong*)(e2 & AddressMask4Kb))[(v >> 12) & 511];
         KernelConsole.Write("  pte   "); KernelConsole.WriteHex(e1); KernelConsole.Write("\n");
-        KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(Processor.Cr3());
+        KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(Processor.ReadCr3());
         KernelConsole.Write(" pml4 "); KernelConsole.WriteHex(KernelPml4.Value); KernelConsole.Write("\n");
     }
 
@@ -652,7 +652,7 @@ public static unsafe class PageTableManager
         uint barrier = 0;
         Processor.Xchg(&barrier, 0);
 
-        uint selfId = Processor.This()->Id;
+        uint selfId = Processor.Current->Id;
         s_shootdownAddress = virtualAddress;
 
         uint sentMask = 0;

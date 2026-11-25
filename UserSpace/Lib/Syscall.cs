@@ -82,57 +82,57 @@ public static unsafe class Syscall
 
     // ------------------------------------------------------------ Memory & DMA
 
-    public static int MemoryCreate(ulong pageCount, bool contiguous = false) =>
-        Call(RingOperation.MemoryCreate, pageCount, contiguous ? 1UL : 0UL);
+    public static int CreateMemory(ulong pageCount, bool contiguous = false) =>
+        Call(RingOperation.CreateMemory, pageCount, contiguous ? 1UL : 0UL);
 
-    public static int MemoryMap(int handle, ulong virtualAddress, bool writable) =>
-        Call(RingOperation.MemoryMap, (ulong)handle, virtualAddress, writable ? 1UL : 0UL);
+    public static int MapMemory(int handle, ulong virtualAddress, bool writable) =>
+        Call(RingOperation.MapMemory, (ulong)handle, virtualAddress, writable ? 1UL : 0UL);
 
-    public static int MemoryUnmap(int handle) =>
-        Call(RingOperation.MemoryUnmap, (ulong)handle);
+    public static int UnmapMemory(int handle) =>
+        Call(RingOperation.UnmapMemory, (ulong)handle);
 
-    public static int DmaMap(int deviceHandle, int memoryHandle, ulong* busAddresses, ulong capacity) =>
-        Call(RingOperation.DmaMap, (ulong)deviceHandle, (ulong)memoryHandle, (ulong)busAddresses, capacity);
+    public static int MapDma(int deviceHandle, int memoryHandle, ulong* busAddresses, ulong capacity) =>
+        Call(RingOperation.MapDma, (ulong)deviceHandle, (ulong)memoryHandle, (ulong)busAddresses, capacity);
 
-    public static int DmaUnmap(int deviceHandle, int memoryHandle) =>
-        Call(RingOperation.DmaUnmap, (ulong)deviceHandle, (ulong)memoryHandle);
+    public static int UnmapDma(int deviceHandle, int memoryHandle) =>
+        Call(RingOperation.UnmapDma, (ulong)deviceHandle, (ulong)memoryHandle);
 
     // ------------------------------------------------------------ Devices & Interrupts
 
-    public static int DeviceOpen(uint classCode, uint index) =>
-        Call(RingOperation.DeviceOpen, classCode, index);
+    public static int OpenDevice(uint classCode, uint index) =>
+        Call(RingOperation.OpenDevice, classCode, index);
 
-    public static int DeviceList(uint index, DeviceListRecord* record) =>
-        Call(RingOperation.DeviceList, index, (ulong)record);
+    public static int GetDeviceList(uint index, DeviceListRecord* record) =>
+        Call(RingOperation.GetDeviceList, index, (ulong)record);
 
-    public static int DeviceInfo(int deviceHandle, DeviceInfoRecord* record) =>
-        Call(RingOperation.DeviceInfo, (ulong)deviceHandle, (ulong)record);
+    public static int GetDeviceInfo(int deviceHandle, DeviceInfoRecord* record) =>
+        Call(RingOperation.GetDeviceInfo, (ulong)deviceHandle, (ulong)record);
 
-    public static int DeviceOpenBar(int deviceHandle, int barIndex) =>
-        Call(RingOperation.DeviceOpenBar, (ulong)deviceHandle, (ulong)barIndex);
+    public static int OpenDeviceBar(int deviceHandle, int barIndex) =>
+        Call(RingOperation.OpenDeviceBar, (ulong)deviceHandle, (ulong)barIndex);
 
-    public static int DeviceControl(int deviceHandle, DeviceControlFlags flags) =>
-        Call(RingOperation.DeviceControl, (ulong)deviceHandle, (ulong)flags);
+    public static int SetDeviceControl(int deviceHandle, DeviceControlFlags flags) =>
+        Call(RingOperation.SetDeviceControl, (ulong)deviceHandle, (ulong)flags);
 
-    public static int InterruptBind(int deviceHandle, uint msixEntry) =>
-        Call(RingOperation.InterruptBind, (ulong)deviceHandle, msixEntry);
+    public static int BindInterrupt(int deviceHandle, uint msixEntry) =>
+        Call(RingOperation.BindInterrupt, (ulong)deviceHandle, msixEntry);
 
-    public static int InterruptAcknowledge(int irqHandle) =>
-        Call(RingOperation.InterruptAcknowledge, (ulong)irqHandle);
+    public static int AcknowledgeInterrupt(int irqHandle) =>
+        Call(RingOperation.AcknowledgeInterrupt, (ulong)irqHandle);
 
     // ------------------------------------------------------------ Channels & IPC
 
-    public static int ChannelCreate() =>
-        Call(RingOperation.ChannelCreate);
+    public static int CreateChannel() =>
+        Call(RingOperation.CreateChannel);
 
-    public static int ChannelSend(int channelHandle, void* payload, int length, uint messageType, int transferredHandle = -1, uint rightsMask = 0) =>
-        Call(RingOperation.ChannelSend, (ulong)channelHandle, (ulong)payload, (ulong)length, messageType, transferredHandle < 0 ? 0xFFFFUL : (ulong)transferredHandle, rightsMask);
+    public static int SendChannel(int channelHandle, void* payload, int length, uint messageType, int transferredHandle = -1, uint rightsMask = 0) =>
+        Call(RingOperation.SendChannel, (ulong)channelHandle, (ulong)payload, (ulong)length, messageType, transferredHandle < 0 ? 0xFFFFUL : (ulong)transferredHandle, rightsMask);
 
-    public static int ChannelReceive(int channelHandle, ChannelMessageRecord* record) =>
-        Call(RingOperation.ChannelReceive, (ulong)channelHandle, (ulong)record);
+    public static int ReceiveChannel(int channelHandle, ChannelMessageRecord* record) =>
+        Call(RingOperation.ReceiveChannel, (ulong)channelHandle, (ulong)record);
 
-    public static int ChannelWait(int channelHandle) =>
-        Call(RingOperation.ChannelWait, (ulong)channelHandle);
+    public static int WaitForChannel(int channelHandle) =>
+        Call(RingOperation.WaitForChannel, (ulong)channelHandle);
 
     public static int WaitAny(ulong handleMask)
     {
@@ -164,24 +164,24 @@ public static unsafe class Syscall
         Call(RingOperation.ReadDirectory, (ulong)directoryHandle, (ulong)record);
 
     public static int HandleInfo(int handle, HandleInfoRecord* record) =>
-        Call(RingOperation.HandleInfo, (ulong)handle, (ulong)record);
+        Call(RingOperation.GetHandleInfo, (ulong)handle, (ulong)record);
 
     // ------------------------------------------------------------ Processes & System
 
-    public static int ProcessSpawn(int executableHandle, byte* argumentBlock, int blockLength, SpawnHandleEntry* handles, int handleCount, ulong quotaPages = 0) =>
-        Call(RingOperation.ProcessSpawn, (ulong)executableHandle, (ulong)argumentBlock, (ulong)blockLength, (ulong)handles, (ulong)handleCount, quotaPages);
+    public static int SpawnProcess(int executableHandle, byte* argumentBlock, int blockLength, SpawnHandleEntry* handles, int handleCount, ulong quotaPages = 0) =>
+        Call(RingOperation.SpawnProcess, (ulong)executableHandle, (ulong)argumentBlock, (ulong)blockLength, (ulong)handles, (ulong)handleCount, quotaPages);
 
-    public static int ProcessWait(int processHandle) =>
-        Call(RingOperation.ProcessWait, (ulong)processHandle);
+    public static int WaitForProcess(int processHandle) =>
+        Call(RingOperation.WaitForProcess, (ulong)processHandle);
 
-    public static int ProcessKill(int processHandle) =>
-        Call(RingOperation.ProcessKill, (ulong)processHandle);
+    public static int KillProcess(int processHandle) =>
+        Call(RingOperation.KillProcess, (ulong)processHandle);
 
-    public static int InputOpen() =>
-        Call(RingOperation.InputOpen);
+    public static int OpenInput() =>
+        Call(RingOperation.OpenInput);
 
-    public static int ConsoleClear() =>
-        Call(RingOperation.ConsoleClear);
+    public static int ClearConsole() =>
+        Call(RingOperation.ClearConsole);
 
     public static int Sleep(ulong milliseconds) =>
         Call(RingOperation.Sleep, milliseconds);

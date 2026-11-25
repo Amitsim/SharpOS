@@ -42,27 +42,27 @@ public static unsafe class Processor
     private static ulong s_idtPage;
     private static ulong s_tssPage;
 
-    public static bool Ready;
-    public static bool TimerDead;
-    public static bool GsReady;
-    public static bool Panicking;
-    public static ulong EarlyTicks;
-    public static ulong RescheduleIpis;
-    public static ulong TlbIpis;
+    public static bool IsReady { get; set; }
+    public static bool IsTimerDead { get; set; }
+    public static bool IsGsReady { get; set; }
+    public static bool IsPanicking { get; set; }
+    public static ulong EarlyTicks { get; set; }
+    public static ulong RescheduleIpis { get; set; }
+    public static ulong TlbIpis { get; set; }
 
-    public static PerCpu* Bsp;
-    public static PerCpu** Table;
-    public static uint Count;
+    public static PerCpu* Bsp { get; set; }
+    public static PerCpu** Table { get; set; }
+    public static uint Count { get; set; }
 
-    public static ulong Ticks => SystemClock.IsReady ? SystemClock.Ticks() : EarlyTicks;
-    public static uint IrqDepth => GsReady ? ReadIrqDepth() : 0;
+    public static ulong Ticks => SystemClock.IsReady ? SystemClock.GetTicks() : EarlyTicks;
+    public static uint IrqDepth => IsGsReady ? ReadIrqDepth() : 0;
 
     private static void* StubAt(int offset) => s_codePage + offset;
 
-    public static PerCpu* This() => ((delegate* unmanaged<PerCpu*>)StubAt(0x440))();
-    public static Thread* CurrentThread() => ((delegate* unmanaged<Thread*>)StubAt(0x450))();
+    public static PerCpu* Current => ((delegate* unmanaged<PerCpu*>)StubAt(0x440))();
+    public static Thread* CurrentThread => ((delegate* unmanaged<Thread*>)StubAt(0x450))();
     private static uint ReadIrqDepth() => ((delegate* unmanaged<uint>)StubAt(0x460))();
-    public static void IrqEnter() { if (GsReady) This()->IrqDepth++; }
+    public static void IrqEnter() { if (IsGsReady) Current->IrqDepth++; }
 
     public static bool PmlInUse(ulong pml4)
     {
@@ -89,10 +89,10 @@ public static unsafe class Processor
     public static void Int3() => ((delegate* unmanaged<void>)StubAt(0x5C))();
     public static void Out(ushort port, byte value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0x60))(port, value);
     public static byte In(ushort port) => ((delegate* unmanaged<uint, byte>)StubAt(0x70))(port);
-    public static ulong Cr0() => ((delegate* unmanaged<ulong>)StubAt(0x470))();
-    public static ulong Cr2() => ((delegate* unmanaged<ulong>)StubAt(0x80))();
-    public static ulong Cr3() => ((delegate* unmanaged<ulong>)StubAt(0x88))();
-    public static ulong Cr4() => ((delegate* unmanaged<ulong>)StubAt(0x478))();
+    public static ulong ReadCr0() => ((delegate* unmanaged<ulong>)StubAt(0x470))();
+    public static ulong ReadCr2() => ((delegate* unmanaged<ulong>)StubAt(0x80))();
+    public static ulong ReadCr3() => ((delegate* unmanaged<ulong>)StubAt(0x88))();
+    public static ulong ReadCr4() => ((delegate* unmanaged<ulong>)StubAt(0x478))();
     public static void WriteCr3(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(0x90))(value);
     public static void WriteCr4(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(0x4F0))(value);
     public static void Pause() => ((delegate* unmanaged<void>)StubAt(0x98))();
@@ -107,8 +107,8 @@ public static unsafe class Processor
     public static uint Xchg(uint* ptr, uint value) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x30))(ptr, value);
     public static void SoftYield() => ((delegate* unmanaged<void>)StubAt(0x38))();
     public static void Ltr(ushort selector) => ((delegate* unmanaged<uint, void>)StubAt(0x600))(selector);
-    public static void Memcpy(void* dst, void* src, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(0x480))(dst, src, count);
-    public static void Memset(void* dst, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(0x490))(dst, value, count);
+    public static void Memcpy(void* destination, void* source, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(0x480))(destination, source, count);
+    public static void Memset(void* destination, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(0x490))(destination, value, count);
     public static void Wbinvd() => ((delegate* unmanaged<void>)StubAt(0x4A0))();
     public static ulong Xadd(ulong* ptr, ulong delta) => ((delegate* unmanaged<ulong*, ulong, ulong>)StubAt(0x4B0))(ptr, delta);
     public static uint Xadd(uint* ptr, uint delta) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x4C0))(ptr, delta);
@@ -117,14 +117,14 @@ public static unsafe class Processor
 
     public static void FlushAll()
     {
-        ulong cr4 = Cr4();
+        ulong cr4 = ReadCr4();
         WriteCr4(cr4 ^ 0x80UL);
         WriteCr4(cr4);
     }
 
     public static void SetKernelStack(ulong top)
     {
-        PerCpu* cpu = This();
+        PerCpu* cpu = Current;
         cpu->KernelRsp = top;
         *(ulong*)(cpu->Tss + 4) = top;
     }
@@ -137,7 +137,7 @@ public static unsafe class Processor
         {
             if (timeout.IsExpired)
             {
-                TimerDead = true;
+                IsTimerDead = true;
                 return false;
             }
         }
@@ -295,7 +295,7 @@ public static unsafe class Processor
         Count = 1;
 
         Smp.ReserveTrampoline(bootServices);
-        Ready = true;
+        IsReady = true;
         return true;
     }
 
@@ -374,7 +374,7 @@ public static unsafe class Processor
         Ltr(0x28);
         Wrmsr(0xC0000101, (ulong)Bsp);
         Wrmsr(0xC0000102, 0);
-        GsReady = true;
+        IsGsReady = true;
 
         EnableSyscallAndNx();
         RemapLegacyPic();
@@ -391,7 +391,7 @@ public static unsafe class Processor
         ConfigurePat();
         if (PageTableManager.IsPcidEnabled)
         {
-            WriteCr4(Cr4() | (1UL << 17));
+            WriteCr4(ReadCr4() | (1UL << 17));
         }
     }
 
@@ -446,7 +446,7 @@ public static unsafe class Processor
 
     private static ulong DispatchInterrupt(InterruptFrame* frame)
     {
-        PerCpu* cpu = This();
+        PerCpu* cpu = Current;
         cpu->IrqDepth++;
         ulong vector = frame->Vector;
 
@@ -454,7 +454,7 @@ public static unsafe class Processor
         {
             if (vector == 2)
             {
-                if (Panicking) { Cli(); while (true) Hlt(); }
+                if (IsPanicking) { Cli(); while (true) Hlt(); }
                 cpu->IrqDepth--;
                 return (ulong)frame;
             }
@@ -494,13 +494,13 @@ public static unsafe class Processor
             else if (vector == 33) KeyboardDriver.OnIrq();
             else if (vector == RescheduleVector) { RescheduleIpis++; tick = true; }
             else if (vector == TlbShootdownVector) { TlbIpis++; PageTableManager.ServiceShootdownIpi(); }
-            else if (vector == HaltVector) { LocalApic.EndOfInterrupt(); Cli(); while (true) Hlt(); }
+            else if (vector == HaltVector) { LocalApic.SignalEndOfInterrupt(); Cli(); while (true) Hlt(); }
             else if (vector >= InterruptObject.FirstVector && vector < InterruptObject.FirstVector + InterruptObject.VectorCount)
             {
                 InterruptObject.DispatchVector((uint)vector);
             }
 
-            LocalApic.EndOfInterrupt();
+            LocalApic.SignalEndOfInterrupt();
         }
         else
         {
@@ -546,12 +546,12 @@ public static unsafe class Processor
 
     private static void HandleUserFault(InterruptFrame* frame)
     {
-        This()->UserFaults++;
+        Current->UserFaults++;
         KernelConsole.Write("  [ring3] "); KernelConsole.Write(GetExceptionName(frame->Vector));
-        KernelConsole.Write("  cpu "); KernelConsole.WriteDecimal(This()->Id);
+        KernelConsole.Write("  cpu "); KernelConsole.WriteDecimal(Current->Id);
         KernelConsole.Write("  thread "); KernelConsole.WriteDecimal((uint)Scheduler.Current->Id);
         KernelConsole.Write("  rip "); KernelConsole.WriteHex(frame->Rip);
-        KernelConsole.Write("  cr2 "); KernelConsole.WriteHex(Cr2());
+        KernelConsole.Write("  cr2 "); KernelConsole.WriteHex(ReadCr2());
         KernelConsole.Write("  err "); KernelConsole.WriteHex(frame->ErrorCode);
         KernelConsole.Write("\n");
         Scheduler.Current->State = ThreadState.Dead;
@@ -565,7 +565,7 @@ public static unsafe class Processor
             return;
         }
 
-        Panicking = true;
+        IsPanicking = true;
         HaltOthers();
         KernelConsole.ForegroundColor = FramebufferConsole.PackColor(255, 80, 80);
         KernelConsole.Write("\n*** CPU EXCEPTION ***\n");
@@ -573,10 +573,10 @@ public static unsafe class Processor
         KernelConsole.Write("  (vec "); KernelConsole.WriteDecimal((uint)frame->Vector); KernelConsole.Write(")\n");
         KernelConsole.Write("  rip "); KernelConsole.WriteHex(frame->Rip); KernelConsole.Write("\n");
         KernelConsole.Write("  err "); KernelConsole.WriteHex(frame->ErrorCode); KernelConsole.Write("\n");
-        KernelConsole.Write("  cr2 "); KernelConsole.WriteHex(Cr2()); KernelConsole.Write("\n");
+        KernelConsole.Write("  cr2 "); KernelConsole.WriteHex(ReadCr2()); KernelConsole.Write("\n");
         KernelConsole.Write("  rsp "); KernelConsole.WriteHex(frame->Rsp); KernelConsole.Write("\n");
         KernelConsole.Write("  rax "); KernelConsole.WriteHex(frame->Rax); KernelConsole.Write("\n");
-        KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(Cr3()); KernelConsole.Write("\n");
+        KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(ReadCr3()); KernelConsole.Write("\n");
         KernelConsole.Write("  kernel "); KernelConsole.WriteHex(PageTableManager.KernelPml4.Value); KernelConsole.Write("\n");
         KernelConsole.HaltForever();
     }

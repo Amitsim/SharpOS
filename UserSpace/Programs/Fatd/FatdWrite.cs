@@ -894,13 +894,13 @@ internal static unsafe partial class Program
 
     private static void HandleCreate(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOp.Create, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOp.Create, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOp.Create, request->Tag, (int)KernelStatus.WrongType); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.WrongType); return; }
 
         byte* name = stackalloc byte[264];
         int nameLen = ExtractPathName(c, request, name);
-        if (nameLen < 0) { SendReply(c, (uint)FileSystemOp.Create, request->Tag, nameLen); return; }
+        if (nameLen < 0) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, nameLen); return; }
 
         int rc = CreateInDirectory(
             GetDirectoryCluster(c, request->Node),
@@ -912,57 +912,57 @@ internal static unsafe partial class Program
             out uint dirClu,
             out uint dirIdx);
 
-        if (rc != 0) { SendReply(c, (uint)FileSystemOp.Create, request->Tag, rc); return; }
+        if (rc != 0) { SendReply(c, (uint)FileSystemOperation.Create, request->Tag, rc); return; }
 
         int nodeSlot = AllocateNode(c, cluster, 0, attributes, dirClu, dirIdx);
         if (nodeSlot < 0)
         {
-            SendReply(c, (uint)FileSystemOp.Create, request->Tag, (int)KernelStatus.Full);
+            SendReply(c, (uint)FileSystemOperation.Create, request->Tag, (int)KernelStatus.Full);
             return;
         }
 
-        SendReply(c, (uint)FileSystemOp.Create, request->Tag, nodeSlot, 0, attributes);
+        SendReply(c, (uint)FileSystemOperation.Create, request->Tag, nodeSlot, 0, attributes);
     }
 
     private static void HandleWrite(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOp.Write, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOp.Write, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOp.Write, request->Tag, (int)KernelStatus.WrongType); return; }
-        if (!IsInBufferRange(c, request->BufferOffset, request->Length)) { SendReply(c, (uint)FileSystemOp.Write, request->Tag, (int)KernelStatus.OutOfRange); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.WrongType); return; }
+        if (!IsInBufferRange(c, request->BufferOffset, request->Length)) { SendReply(c, (uint)FileSystemOperation.Write, request->Tag, (int)KernelStatus.OutOfRange); return; }
 
         int bytesWritten = WriteFileContent(c, request->Node, request->Offset, c->Buffer + request->BufferOffset, request->Length);
-        SendReply(c, (uint)FileSystemOp.Write, request->Tag, bytesWritten);
+        SendReply(c, (uint)FileSystemOperation.Write, request->Tag, bytesWritten);
     }
 
     private static void HandleTruncate(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOp.Truncate, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOp.Truncate, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOp.Truncate, request->Tag, (int)KernelStatus.WrongType); return; }
-        if (request->Offset > 0xFFFFFFFFu) { SendReply(c, (uint)FileSystemOp.Truncate, request->Tag, (int)KernelStatus.OutOfRange); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) != 0) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.WrongType); return; }
+        if (request->Offset > 0xFFFFFFFFu) { SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, (int)KernelStatus.OutOfRange); return; }
 
         int rc = TruncateFile(c, request->Node, (uint)request->Offset);
-        SendReply(c, (uint)FileSystemOp.Truncate, request->Tag, rc);
+        SendReply(c, (uint)FileSystemOperation.Truncate, request->Tag, rc);
     }
 
     private static void HandleUnlink(FsClientSession* c, FileSystemRequest* request)
     {
-        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOp.Unlink, request->Tag, (int)KernelStatus.ReadOnly); return; }
-        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOp.Unlink, request->Tag, (int)KernelStatus.BadObject); return; }
-        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOp.Unlink, request->Tag, (int)KernelStatus.WrongType); return; }
+        if (!s_isVolumeWritable) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelStatus.ReadOnly); return; }
+        if (!IsNodeFresh(c, request->Node)) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelStatus.BadObject); return; }
+        if ((c->Nodes[request->Node].Attributes & 0x10) == 0) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, (int)KernelStatus.WrongType); return; }
 
         byte* name = stackalloc byte[264];
         int nameLen = ExtractPathName(c, request, name);
-        if (nameLen < 0) { SendReply(c, (uint)FileSystemOp.Unlink, request->Tag, nameLen); return; }
+        if (nameLen < 0) { SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, nameLen); return; }
 
         int rc = UnlinkEntry(GetDirectoryCluster(c, request->Node), name, nameLen, wantDirectory: (request->Offset & 1) != 0);
-        SendReply(c, (uint)FileSystemOp.Unlink, request->Tag, rc);
+        SendReply(c, (uint)FileSystemOperation.Unlink, request->Tag, rc);
     }
 
     private static void HandleSync(FsClientSession* c, FileSystemRequest* request)
     {
         int rc = s_isVolumeWritable ? s_block.Flush() : 0;
-        SendReply(c, (uint)FileSystemOp.Sync, request->Tag, rc);
+        SendReply(c, (uint)FileSystemOperation.Sync, request->Tag, rc);
     }
 }

@@ -7,42 +7,52 @@ namespace SharpKernel.Cpu;
 
 public static unsafe class Acpi
 {
-    public static bool Ready;
-    public static byte* Rsdp;
-    public static byte Revision;
-    public static byte* Root;
-    public static bool RootIsXsdt;
-    public static uint TableCount;
+    public static bool IsReady { get; private set; }
+    public static byte* Rsdp { get; private set; }
+    public static byte Revision { get; private set; }
+    public static byte* Root { get; private set; }
+    public static bool IsRootXsdt { get; private set; }
+    public static uint TableCount { get; private set; }
 
-    public static byte* Fadt, Madt, Mcfg, Hpet;
+    public static byte* Fadt { get; private set; }
+    public static byte* Madt { get; private set; }
+    public static byte* Mcfg { get; private set; }
+    public static byte* Hpet { get; private set; }
 
-    public static bool HasBootArch;
-    public static ushort IapcBootArch;
-    public static uint PmTimerPort;
+    public static bool HasBootArch { get; private set; }
+    public static ushort IapcBootArch { get; private set; }
+    public static uint PmTimerPort { get; private set; }
 
-    public static ulong LapicAddr;
-    public static uint CpuCount, IoApicCount, OverrideCount;
+    public static ulong LapicAddress { get; private set; }
+    public static uint CpuCount { get; private set; }
+    public static uint IoApicCount { get; private set; }
+    public static uint OverrideCount { get; private set; }
 
-    public static uint McfgCount;
-    public static ulong EcamBase;
-    public static ushort EcamSegment;
-    public static byte EcamStartBus, EcamEndBus;
+    public static uint McfgCount { get; private set; }
+    public static ulong EcamBase { get; private set; }
+    public static ushort EcamSegment { get; private set; }
+    public static byte EcamStartBus { get; private set; }
+    public static byte EcamEndBus { get; private set; }
 
-    public static ulong HpetAddr;
+    public static ulong HpetAddress { get; private set; }
 
-    private static uint Signature(string s) =>
+    private static uint GetSignature(string s) =>
         (uint)s[0] | ((uint)s[1] << 8) | ((uint)s[2] << 16) | ((uint)s[3] << 24);
 
     private static bool ChecksumValid(byte* p, uint length)
     {
         byte sum = 0;
-        for (uint i = 0; i < length; i++) sum += p[i];
+        for (uint i = 0; i < length; i++)
+            sum += p[i];
+
         return sum == 0;
     }
 
     private static bool IsTableValid(byte* table, uint signature)
     {
-        if (table == null || *(uint*)table != signature) return false;
+        if (table == null || *(uint*)table != signature)
+            return false;
+
         uint length = *(uint*)(table + 4);
         return length >= 36 && ChecksumValid(table, length);
     }
@@ -61,17 +71,20 @@ public static unsafe class Acpi
         for (ulong i = 0; i < systemTable->NumberOfTableEntries; i++)
         {
             EfiConfigurationTable* entry = systemTable->ConfigurationTable + i;
-            if (GuidEquals(&entry->VendorGuid, acpi20)) return (byte*)entry->VendorTable;
-            if (GuidEquals(&entry->VendorGuid, acpi10)) fallbackV1 = (byte*)entry->VendorTable;
+            if (GuidEquals(&entry->VendorGuid, acpi20)) 
+                return (byte*)entry->VendorTable;
+
+            if (GuidEquals(&entry->VendorGuid, acpi10))
+                fallbackV1 = (byte*)entry->VendorTable;
         }
 
         return fallbackV1;
     }
 
-    public static byte* Table(uint index)
+    public static byte* GetTable(uint index)
     {
-        if (!Ready || index >= TableCount) return null;
-        return RootIsXsdt
+        if (!IsReady || index >= TableCount) return null;
+        return IsRootXsdt
             ? (byte*)(*(ulong*)(Root + 36 + index * 8))
             : (byte*)(ulong)(*(uint*)(Root + 36 + index * 4));
     }
@@ -92,7 +105,7 @@ public static unsafe class Acpi
         if (Revision >= 2 && ChecksumValid(rsdp, *(uint*)(rsdp + 20)))
         {
             byte* xsdt = (byte*)(*(ulong*)(rsdp + 24));
-            if (IsTableValid(xsdt, Signature("XSDT")))
+            if (IsTableValid(xsdt, GetSignature("XSDT")))
             {
                 root = xsdt;
                 isXsdt = true;
@@ -102,20 +115,20 @@ public static unsafe class Acpi
         if (root == null)
         {
             byte* rsdt = (byte*)(ulong)(*(uint*)(rsdp + 16));
-            if (IsTableValid(rsdt, Signature("RSDT"))) root = rsdt;
+            if (IsTableValid(rsdt, GetSignature("RSDT"))) root = rsdt;
         }
 
         if (root == null) return false;
 
         Root = root;
-        RootIsXsdt = isXsdt;
+        IsRootXsdt = isXsdt;
         TableCount = (*(uint*)(root + 4) - 36) / (isXsdt ? 8u : 4u);
-        Ready = true;
+        IsReady = true;
 
-        uint sFadt = Signature("FACP"), sMadt = Signature("APIC"), sMcfg = Signature("MCFG"), sHpet = Signature("HPET");
+        uint sFadt = GetSignature("FACP"), sMadt = GetSignature("APIC"), sMcfg = GetSignature("MCFG"), sHpet = GetSignature("HPET");
         for (uint i = 0; i < TableCount; i++)
         {
-            byte* table = Table(i);
+            byte* table = GetTable(i);
             if (table == null) continue;
             uint sig = *(uint*)table;
             if (sig != sFadt && sig != sMadt && sig != sMcfg && sig != sHpet) continue;
@@ -130,7 +143,7 @@ public static unsafe class Acpi
         if (Fadt != null) ParseFadt();
         if (Madt != null) ParseMadt();
         if (Mcfg != null) ParseMcfg();
-        if (Hpet != null) HpetAddr = *(ulong*)(Hpet + 44);
+        if (Hpet != null) HpetAddress = *(ulong*)(Hpet + 44);
         return true;
     }
 
@@ -148,7 +161,7 @@ public static unsafe class Acpi
     private static void ParseMadt()
     {
         uint len = *(uint*)(Madt + 4);
-        LapicAddr = *(uint*)(Madt + 36);
+        LapicAddress = *(uint*)(Madt + 36);
         byte* p = Madt + 44;
         byte* end = Madt + len;
 
@@ -160,7 +173,7 @@ public static unsafe class Acpi
             if (type == 0) { if ((*(uint*)(p + 4) & 3) != 0) CpuCount++; }
             else if (type == 1) IoApicCount++;
             else if (type == 2) OverrideCount++;
-            else if (type == 5) LapicAddr = *(ulong*)(p + 4);
+            else if (type == 5) LapicAddress = *(ulong*)(p + 4);
             else if (type == 9) { if ((*(uint*)(p + 8) & 3) != 0) CpuCount++; }
 
             p += entryLen;
@@ -179,7 +192,7 @@ public static unsafe class Acpi
         EcamEndBus = entry[11];
     }
 
-    public static byte* MadtEntry(byte type, uint index)
+    public static byte* GetMadtEntry(byte type, uint index)
     {
         if (Madt == null) return null;
         byte* p = Madt + 44;
@@ -200,15 +213,15 @@ public static unsafe class Acpi
         return null;
     }
 
-    public static ulong IoApicAddr(uint index) { byte* p = MadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 4); }
-    public static uint IoApicGsiBase(uint index) { byte* p = MadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 8); }
-    public static byte IoApicId(uint index) { byte* p = MadtEntry(1, index); return p == null ? (byte)0 : p[2]; }
+    public static ulong GetIoApicAddress(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 4); }
+    public static uint GetIoApicGsiBase(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 8); }
+    public static byte GetIoApicId(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? (byte)0 : p[2]; }
 
-    public static uint IrqToGsi(byte irq, out ushort flags)
+    public static uint ConvertIrqToGsi(byte irq, out ushort flags)
     {
         for (uint i = 0; ; i++)
         {
-            byte* p = MadtEntry(2, i);
+            byte* p = GetMadtEntry(2, i);
             if (p == null) break;
             if (p[3] == irq)
             {
@@ -233,18 +246,18 @@ public static unsafe class Acpi
 
     public static void Dump()
     {
-        if (!Ready) { KernelConsole.Write("  no ACPI tables found\n"); return; }
+        if (!IsReady) { KernelConsole.Write("  no ACPI tables found\n"); return; }
 
         KernelConsole.Write("  RSDP  : "); KernelConsole.WriteHex((ulong)Rsdp);
         KernelConsole.Write("  rev "); KernelConsole.WriteDecimal(Revision);
         KernelConsole.Write("  OEM "); WriteAsciiChars(Rsdp + 9, 6); KernelConsole.Write("\n");
-        KernelConsole.Write(RootIsXsdt ? "  XSDT  : " : "  RSDT  : "); KernelConsole.WriteHex((ulong)Root);
+        KernelConsole.Write(IsRootXsdt ? "  XSDT  : " : "  RSDT  : "); KernelConsole.WriteHex((ulong)Root);
         KernelConsole.Write("  "); KernelConsole.WriteDecimal(TableCount); KernelConsole.Write(" tables\n");
 
         KernelConsole.Write("  tables: ");
         for (uint i = 0; i < TableCount; i++)
         {
-            byte* t = Table(i);
+            byte* t = GetTable(i);
             if (t == null) continue;
             WriteAsciiChars(t, 4); KernelConsole.Write(" ");
         }
@@ -267,7 +280,7 @@ public static unsafe class Acpi
 
         if (Madt != null)
         {
-            KernelConsole.Write("  MADT  : LAPIC "); KernelConsole.WriteHex(LapicAddr);
+            KernelConsole.Write("  MADT  : LAPIC "); KernelConsole.WriteHex(LapicAddress);
             KernelConsole.Write(", "); KernelConsole.WriteDecimal(CpuCount); KernelConsole.Write(" cpus, ");
             KernelConsole.WriteDecimal(IoApicCount); KernelConsole.Write(" ioapics, ");
             KernelConsole.WriteDecimal(OverrideCount); KernelConsole.Write(" overrides (see 'madt')\n");
@@ -288,7 +301,7 @@ public static unsafe class Acpi
         else KernelConsole.Write("  MCFG  : missing\n");
 
         KernelConsole.Write("  HPET  : ");
-        if (HpetAddr != 0) KernelConsole.WriteHex(HpetAddr); else KernelConsole.Write("none");
+        if (HpetAddress != 0) KernelConsole.WriteHex(HpetAddress); else KernelConsole.Write("none");
         KernelConsole.Write("\n");
     }
 
@@ -296,20 +309,20 @@ public static unsafe class Acpi
     {
         if (Madt == null) { KernelConsole.Write("  no MADT\n"); return; }
 
-        KernelConsole.Write("  LAPIC "); KernelConsole.WriteHex(LapicAddr);
+        KernelConsole.Write("  LAPIC "); KernelConsole.WriteHex(LapicAddress);
         KernelConsole.Write("  dual 8259: "); KernelConsole.Write(YesNo((*(uint*)(Madt + 40) & 1) != 0)); KernelConsole.Write("\n");
 
         KernelConsole.Write("  cpus (apic id):");
         for (uint i = 0; ; i++)
         {
-            byte* p = MadtEntry(0, i);
+            byte* p = GetMadtEntry(0, i);
             if (p == null) break;
             if ((*(uint*)(p + 4) & 3) == 0) continue;
             KernelConsole.Write(" "); KernelConsole.WriteDecimal(p[3]);
         }
         for (uint i = 0; ; i++)
         {
-            byte* p = MadtEntry(9, i);
+            byte* p = GetMadtEntry(9, i);
             if (p == null) break;
             if ((*(uint*)(p + 8) & 3) == 0) continue;
             KernelConsole.Write(" x"); KernelConsole.WriteDecimal(*(uint*)(p + 4));
@@ -318,7 +331,7 @@ public static unsafe class Acpi
 
         for (uint i = 0; ; i++)
         {
-            byte* p = MadtEntry(1, i);
+            byte* p = GetMadtEntry(1, i);
             if (p == null) break;
             KernelConsole.Write("  ioapic id "); KernelConsole.WriteDecimal(p[2]);
             KernelConsole.Write(" at "); KernelConsole.WriteHex(*(uint*)(p + 4));
@@ -326,7 +339,7 @@ public static unsafe class Acpi
         }
         for (uint i = 0; ; i++)
         {
-            byte* p = MadtEntry(2, i);
+            byte* p = GetMadtEntry(2, i);
             if (p == null) break;
             KernelConsole.Write("  override irq "); KernelConsole.WriteDecimal(p[3]);
             KernelConsole.Write(" -> gsi "); KernelConsole.WriteDecimal(*(uint*)(p + 4));
@@ -334,7 +347,7 @@ public static unsafe class Acpi
         }
         for (uint i = 0; ; i++)
         {
-            byte* p = MadtEntry(4, i);
+            byte* p = GetMadtEntry(4, i);
             if (p == null) break;
             KernelConsole.Write("  nmi cpu "); KernelConsole.WriteHex(p[2]);
             KernelConsole.Write(" lint "); KernelConsole.WriteDecimal(p[5]); KernelConsole.Write("\n");

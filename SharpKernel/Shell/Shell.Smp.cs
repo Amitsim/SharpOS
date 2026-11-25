@@ -160,13 +160,13 @@ public static unsafe partial class Shell
 
     private static void RunIpiTest()
     {
-        PerCpu* cpu = Processor.This();
+        PerCpu* cpu = Processor.Current;
         KernelConsole.Write("  cpu "); KernelConsole.WriteDecimal(cpu->Id);
         KernelConsole.Write(" of "); KernelConsole.WriteDecimal(Processor.Count);
         KernelConsole.Write(", apic id "); KernelConsole.WriteDecimal(cpu->ApicId); KernelConsole.Write("\n");
 
         bool gsOk = cpu->Self == cpu && Processor.Table[cpu->Id] == cpu;
-        bool curOk = Processor.CurrentThread() == cpu->Current && cpu->Current->OnCpu == 1;
+        bool curOk = Processor.CurrentThread == cpu->Current && cpu->Current->OnCpu == 1;
         bool depthOk = Processor.IrqDepth == 0;
 
         KernelConsole.Write("  GS per-cpu pointer : "); KernelConsole.Write(gsOk ? "OK\n" : "FAIL\n");
@@ -181,8 +181,8 @@ public static unsafe partial class Shell
 
         ulong r0 = Processor.RescheduleIpis;
         ulong t0 = Processor.TlbIpis;
-        LocalApic.SendSelf((byte)Processor.RescheduleVector);
-        LocalApic.SendSelf((byte)Processor.TlbShootdownVector);
+        LocalApic.SendToSelf((byte)Processor.RescheduleVector);
+        LocalApic.SendToSelf((byte)Processor.TlbShootdownVector);
 
         for (int i = 0; i < 4_000_000 && (Processor.RescheduleIpis == r0 || Processor.TlbIpis == t0); i++)
         {
@@ -219,7 +219,7 @@ public static unsafe partial class Shell
         var ctl = (TlbTestControl*)arg;
         ulong flags = Processor.SaveFlags();
         Processor.Cli();
-        ctl->CpuId = Processor.This()->Id;
+        ctl->CpuId = Processor.Current->Id;
         Processor.RestoreFlags(flags);
 
         ulong t0 = Processor.Ticks;
@@ -294,11 +294,11 @@ public static unsafe partial class Shell
         var ctl = (ThreadTestControl*)arg;
         ulong flags = Processor.SaveFlags();
         Processor.Cli();
-        uint cpu = Processor.This()->Id;
+        uint cpu = Processor.Current->Id;
         Processor.RestoreFlags(flags);
 
-        ulong end = SystemClock.Milliseconds() + 25;
-        while (SystemClock.Milliseconds() < end) Processor.Pause();
+        ulong end = SystemClock.GetMilliseconds() + 25;
+        while (SystemClock.GetMilliseconds() < end) Processor.Pause();
 
         using (Mutex.Enter(&ctl->Lock))
         {
@@ -319,13 +319,13 @@ public static unsafe partial class Shell
             return;
         }
 
-        ulong m0 = SystemClock.Milliseconds();
+        ulong m0 = SystemClock.GetMilliseconds();
         Scheduler.Sleep(5);
-        ulong dt5 = SystemClock.Milliseconds() - m0;
+        ulong dt5 = SystemClock.GetMilliseconds() - m0;
 
-        ulong m1 = SystemClock.Milliseconds();
+        ulong m1 = SystemClock.GetMilliseconds();
         Scheduler.Sleep(200);
-        ulong dt200 = SystemClock.Milliseconds() - m1;
+        ulong dt200 = SystemClock.GetMilliseconds() - m1;
 
         bool okSleep = dt5 >= 4 && dt5 < 40 && dt200 >= 190 && dt200 < 270;
         KernelConsole.Write("  Sleep(5)   : "); KernelConsole.WriteDecimal((uint)dt5); KernelConsole.Write(" ms\n");
@@ -337,9 +337,9 @@ public static unsafe partial class Shell
         {
             ulong ap0 = 0, ap1 = 0;
             for (uint i = 1; i < Processor.Count; i++) ap0 += Processor.Table[i]->Ticks;
-            ulong c0 = SystemClock.Milliseconds();
+            ulong c0 = SystemClock.GetMilliseconds();
             Scheduler.Sleep(500);
-            ulong dc = SystemClock.Milliseconds() - c0;
+            ulong dc = SystemClock.GetMilliseconds() - c0;
             for (uint i = 1; i < Processor.Count; i++) ap1 += Processor.Table[i]->Ticks;
             ulong apIrqs = ap1 - ap0;
 

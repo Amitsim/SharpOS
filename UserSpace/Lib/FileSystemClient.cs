@@ -5,7 +5,7 @@ using SharpKernel.Abi;
 
 namespace UserSpace;
 
-public enum FileSystemOp : uint
+public enum FileSystemOperation : uint
 {
     Attach = 1,
     Lookup = 2,
@@ -56,10 +56,10 @@ public unsafe struct FileSystemClient
         client.Channel = channel;
         client.BufferHandle = -1;
 
-        int memHandle = Syscall.MemoryCreate(bufferPages);
+        int memHandle = Syscall.CreateMemory(bufferPages);
         if (memHandle < 0) return memHandle;
 
-        int rc = Syscall.MemoryMap(memHandle, DefaultBufferVa, writable: true);
+        int rc = Syscall.MapMemory(memHandle, DefaultBufferVa, writable: true);
         if (rc < 0)
         {
             Syscall.Close(memHandle);
@@ -67,7 +67,7 @@ public unsafe struct FileSystemClient
         }
 
         var req = new FileSystemRequest { Tag = ++client.TagSequence };
-        rc = RpcChannel.Call(channel, (uint)FileSystemOp.Attach, in req, memHandle, out FileSystemReply rep, out _);
+        rc = RpcChannel.Call(channel, (uint)FileSystemOperation.Attach, in req, memHandle, out FileSystemReply rep, out _);
         if (rc < 0 || rep.Status < 0)
         {
             Syscall.Close(memHandle);
@@ -100,7 +100,7 @@ public unsafe struct FileSystemClient
             Length = length,
         };
 
-        int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Lookup, in req, out FileSystemReply rep);
+        int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Lookup, in req, out FileSystemReply rep);
         if (rc < 0) return rc;
         if (rep.Status < 0) return rep.Status;
 
@@ -113,7 +113,7 @@ public unsafe struct FileSystemClient
     {
         if (node == 0) return 0;
         var req = new FileSystemRequest { Tag = ++TagSequence, Node = node };
-        int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Close, in req, out FileSystemReply rep);
+        int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Close, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -193,7 +193,7 @@ public unsafe struct FileSystemClient
                 BufferOffset = 0,
             };
 
-            int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Read, in req, out FileSystemReply rep);
+            int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Read, in req, out FileSystemReply rep);
             if (rc < 0) return rc;
             if (rep.Status <= 0) break;
 
@@ -219,7 +219,7 @@ public unsafe struct FileSystemClient
             BufferOffset = 0,
         };
 
-        int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.ReadDirectory, in req, out FileSystemReply rep);
+        int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.ReadDirectory, in req, out FileSystemReply rep);
         if (rc < 0) return rc;
         if (rep.Status <= 0) return rep.Status;
 
@@ -242,7 +242,7 @@ public unsafe struct FileSystemClient
             Offset = isDirectory ? 1UL : 0UL,
         };
 
-        int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Create, in req, out FileSystemReply rep);
+        int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Create, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -267,7 +267,7 @@ public unsafe struct FileSystemClient
                 BufferOffset = 0,
             };
 
-            int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Write, in req, out FileSystemReply rep);
+            int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Write, in req, out FileSystemReply rep);
             if (rc < 0) return totalWritten > 0 ? (int)totalWritten : rc;
             totalWritten += (uint)rep.Status;
             if ((uint)rep.Status < toWrite) break;
@@ -285,7 +285,7 @@ public unsafe struct FileSystemClient
             Offset = size,
         };
 
-        int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Truncate, in req, out FileSystemReply rep);
+        int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Truncate, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -303,14 +303,14 @@ public unsafe struct FileSystemClient
             Offset = isDirectory ? 1UL : 0UL,
         };
 
-        int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Unlink, in req, out FileSystemReply rep);
+        int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Unlink, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
     public int Sync()
     {
         var req = new FileSystemRequest { Tag = ++TagSequence };
-        int rc = RpcChannel.Call(Channel, (uint)FileSystemOp.Sync, in req, out FileSystemReply rep);
+        int rc = RpcChannel.Call(Channel, (uint)FileSystemOperation.Sync, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -318,7 +318,7 @@ public unsafe struct FileSystemClient
     {
         newClientChannel = -1;
         var req = new FileSystemRequest { Tag = 1 };
-        int rc = RpcChannel.Call(masterChannel, (uint)FileSystemOp.Connect, in req, sendHandle: -1, out FileSystemReply rep, out int handle);
+        int rc = RpcChannel.Call(masterChannel, (uint)FileSystemOperation.Connect, in req, sendHandle: -1, out FileSystemReply rep, out int handle);
         if (rc < 0) return rc;
         if (rep.Status < 0)
         {

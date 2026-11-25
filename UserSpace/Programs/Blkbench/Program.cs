@@ -37,7 +37,7 @@ internal static unsafe class Program
                     Offset = (uint)(requestsSent % queueDepth) * pagesPerRequest * 4096,
                 };
 
-                int rc = Syscall.ChannelSend(client.Channel, &req, sizeof(BlockRequest), (uint)BlockOp.Read);
+                int rc = Syscall.SendChannel(client.Channel, &req, sizeof(BlockRequest), (uint)BlockOperation.Read);
                 if (rc < 0) return rc;
 
                 currentLba += blocks;
@@ -46,11 +46,11 @@ internal static unsafe class Program
                 inflight++;
             }
 
-            int recvStatus = Syscall.ChannelReceive(client.Channel, &record);
+            int recvStatus = Syscall.ReceiveChannel(client.Channel, &record);
             if (recvStatus == 1)
             {
                 BlockReply* reply = (BlockReply*)record.Data;
-                if (record.Type != ((uint)BlockOp.Read | RpcChannel.ReplyFlag) || reply->Status != 0)
+                if (record.Type != ((uint)BlockOperation.Read | RpcChannel.ReplyFlag) || reply->Status != 0)
                 {
                     return reply->Status < 0 ? reply->Status : (int)KernelStatus.IOError;
                 }
@@ -60,7 +60,7 @@ internal static unsafe class Program
             }
             else if (recvStatus == 0)
             {
-                Syscall.ChannelWait(client.Channel);
+                Syscall.WaitForChannel(client.Channel);
             }
             else
             {

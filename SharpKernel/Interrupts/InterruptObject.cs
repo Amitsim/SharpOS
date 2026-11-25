@@ -20,7 +20,7 @@ public unsafe struct InterruptObject
     public const ulong StubBaseOffset = 0x900;
 
     private static InterruptObject* s_pool;
-    public static ulong StrayCount;
+    public static ulong StrayCount { get; set; }
 
     private SpinLock _lock;                 // Guards all fields below; acquired from ISR context
     private bool _isBound;

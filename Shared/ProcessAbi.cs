@@ -10,7 +10,7 @@ public enum ProcessExitKind : uint
 }
 
 /// <summary>
-/// Handle transfer descriptor passed to <see cref="RingOperation.ProcessSpawn"/> (8 bytes).
+/// Handle transfer descriptor passed to <see cref="RingOperation.SpawnProcess"/> (8 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 8)]
 public struct SpawnHandleEntry

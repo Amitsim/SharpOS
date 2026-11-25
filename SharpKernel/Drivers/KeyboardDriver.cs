@@ -26,7 +26,7 @@ public static unsafe class KeyboardDriver
     private static bool s_isShift, s_isExtended, s_isCtrl, s_isAlt;
 
     public static bool IsPresent { get; private set; }
-    public static bool IsResetOk { get; private set; }
+    public static bool IsResetSuccessful { get; private set; }
     public static bool IsTranslated { get; private set; }
     public static bool IsIrqMode { get; private set; }
     public static uint IrqByteCount { get; private set; }
@@ -65,7 +65,7 @@ public static unsafe class KeyboardDriver
         SendCommand(0xAE);
         DrainController();
 
-        if (SendData(0xFF)) IsResetOk = ReadData() == 0xAA;
+        if (SendData(0xFF)) IsResetSuccessful = ReadData() == 0xAA;
         DrainController();
         if (SendData(0xF0)) SendData(0x02);
         SendData(0xF4);

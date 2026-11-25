@@ -104,7 +104,7 @@ public static unsafe class FramebufferConsole
 
         using (Locks.Console.Enter())
         {
-            SetCursor(false);
+            SetCursorVisibility(false);
             FlushDirtyRect();
         }
 
@@ -135,7 +135,7 @@ public static unsafe class FramebufferConsole
 
         using (Locks.Console.Enter())
         {
-            SetCursor(true);
+            SetCursorVisibility(true);
             FlushDirtyRect();
         }
     }
@@ -146,25 +146,25 @@ public static unsafe class FramebufferConsole
         FillRectangle(0, 0, (int)Width, (int)Height, BackgroundColor);
         CursorColumn = 0;
         CursorRow = 0;
-        SetCursor(true);
+        SetCursorVisibility(true);
         FlushDirtyRect();
     }
 
     public static void Write(char* utf16NullTerminated)
     {
-        SetCursor(false);
+        SetCursorVisibility(false);
         while (*utf16NullTerminated != '\0')
         {
             PutChar(*utf16NullTerminated);
             utf16NullTerminated++;
         }
-        SetCursor(true);
+        SetCursorVisibility(true);
         FlushDirtyRect();
     }
 
     public static void DrawColorBars()
     {
-        SetCursor(false);
+        SetCursorVisibility(false);
         int barWidth = (int)Width / 8;
         int y = CursorRow * CellHeight;
 
@@ -174,7 +174,7 @@ public static unsafe class FramebufferConsole
         }
 
         NewLine();
-        SetCursor(true);
+        SetCursorVisibility(true);
         FlushDirtyRect();
     }
 
@@ -250,7 +250,7 @@ public static unsafe class FramebufferConsole
         MarkDirty(y0, y0 + CellHeight);
     }
 
-    private static void SetCursor(bool visible)
+    private static void SetCursorVisibility(bool visible)
     {
         if (visible == s_cursorVisible) return;
         s_cursorVisible = visible;

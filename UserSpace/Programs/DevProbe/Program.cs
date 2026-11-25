@@ -19,7 +19,7 @@ internal static unsafe class Program
     private static void Main()
     {
         DeviceInfoRecord info = default;
-        int rc = Syscall.DeviceInfo(0, &info);
+        int rc = Syscall.GetDeviceInfo(0, &info);
         if (rc < 0) Fail("DeviceInfo", rc);
 
         Syscall.Print("devprobe: loc ");
@@ -50,13 +50,13 @@ internal static unsafe class Program
 
         if (targetBar < 0) Fail("no mappable BAR", -1);
 
-        rc = Syscall.DeviceControl(0, DeviceControlFlags.MemoryDecode);
+        rc = Syscall.SetDeviceControl(0, DeviceControlFlags.MemoryDecode);
         if (rc < 0) Fail("DeviceControl", rc);
 
-        int barHandle = Syscall.DeviceOpenBar(0, targetBar);
+        int barHandle = Syscall.OpenDeviceBar(0, targetBar);
         if (barHandle < 0) Fail("DeviceOpenBar", barHandle);
 
-        rc = Syscall.MemoryMap(barHandle, KernelMemoryLayout.MapRangeStart, writable: true);
+        rc = Syscall.MapMemory(barHandle, KernelMemoryLayout.MapRangeStart, writable: true);
         if (rc < 0) Fail("MemoryMap", rc);
 
         byte* registers = (byte*)KernelMemoryLayout.MapRangeStart;

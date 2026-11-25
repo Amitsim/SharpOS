@@ -24,14 +24,14 @@ public unsafe struct DmaBuffer
             return (int)KernelStatus.Invalid;
         }
 
-        int memHandle = Syscall.MemoryCreate(pageCount, contiguous: true);
+        int memHandle = Syscall.CreateMemory(pageCount, contiguous: true);
         if (memHandle < 0)
         {
             return memHandle;
         }
 
         ulong va = VirtualAddressBase + s_virtualOffset;
-        int rc = Syscall.MemoryMap(memHandle, va, writable: true);
+        int rc = Syscall.MapMemory(memHandle, va, writable: true);
         if (rc < 0)
         {
             Syscall.Close(memHandle);
@@ -39,7 +39,7 @@ public unsafe struct DmaBuffer
         }
 
         ulong busPhys = 0;
-        rc = Syscall.DmaMap(deviceHandle, memHandle, &busPhys, 1);
+        rc = Syscall.MapDma(deviceHandle, memHandle, &busPhys, 1);
         if (rc < 0)
         {
             Syscall.Close(memHandle);
@@ -48,7 +48,7 @@ public unsafe struct DmaBuffer
 
         if ((uint)rc != pageCount || busPhys == 0)
         {
-            Syscall.DmaUnmap(deviceHandle, memHandle);
+            Syscall.UnmapDma(deviceHandle, memHandle);
             Syscall.Close(memHandle);
             return (int)KernelStatus.DeviceError;
         }
@@ -65,7 +65,7 @@ public unsafe struct DmaBuffer
     {
         if (buffer.PageCount == 0) return;
 
-        Syscall.DmaUnmap(deviceHandle, buffer.MemoryHandle);
+        Syscall.UnmapDma(deviceHandle, buffer.MemoryHandle);
         Syscall.Close(buffer.MemoryHandle);
 
         buffer.MemoryHandle = -1;

@@ -165,7 +165,7 @@ public static unsafe partial class Shell
 
     private static void PrintGopInfo()
     {
-        if (BootManager.IsBootServicesExited)
+        if (BootManager.HasBootServicesExited)
         {
             KernelConsole.Write("  (needs boot services)\n");
             return;
@@ -191,7 +191,7 @@ public static unsafe partial class Shell
 
     private static void ScanRawScancodes()
     {
-        if (!BootManager.IsBootServicesExited || KeyboardDriver.IsIrqMode)
+        if (!BootManager.HasBootServicesExited || KeyboardDriver.IsIrqMode)
         {
             KernelConsole.Write("  (needs polling mode after exit)\n");
             return;
@@ -226,7 +226,7 @@ public static unsafe partial class Shell
         KernelConsole.Write("  timer   : "); KernelConsole.WriteDecimal((uint)LocalApic.TimerCountsPerMs);
         KernelConsole.Write(" counts/ms (divide 16)\n");
         KernelConsole.Write("  tsc     : "); KernelConsole.WriteDecimal((uint)(LocalApic.TscFrequencyKilohertz / 1000)); KernelConsole.Write(" MHz\n");
-        KernelConsole.Write("  kbd irq : "); KernelConsole.Write(LocalApic.KeyboardIrqActive ? "via IOAPIC, on\n" : "off (polling)\n");
+        KernelConsole.Write("  kbd irq : "); KernelConsole.Write(LocalApic.IsKeyboardIrqActive ? "via IOAPIC, on\n" : "off (polling)\n");
         KernelConsole.Write("  ticks   : "); KernelConsole.WriteDecimal((uint)Processor.Ticks); KernelConsole.Write("\n");
     }
 
@@ -238,7 +238,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        if (!BootManager.IsBootServicesExited)
+        if (!BootManager.HasBootServicesExited)
         {
             KernelConsole.Write("  (boot normally, not via Esc: needs our page tables)\n");
             return;
@@ -279,7 +279,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        if (!BootManager.IsBootServicesExited)
+        if (!BootManager.HasBootServicesExited)
         {
             KernelConsole.Write("  (boot normally, not via Esc)\n");
             return;

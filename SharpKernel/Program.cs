@@ -162,7 +162,7 @@ unsafe class Program
         KernelConsole.Write("i8042: ctrl=");
         KernelConsole.Write(KeyboardDriver.IsPresent ? "yes" : "NO");
         KernelConsole.Write(" reset=");
-        KernelConsole.Write(KeyboardDriver.IsResetOk ? "ok" : "fail");
+        KernelConsole.Write(KeyboardDriver.IsResetSuccessful ? "ok" : "fail");
         KernelConsole.Write(" translated=");
         KernelConsole.Write(KeyboardDriver.IsTranslated ? "yes" : "NO");
         KernelConsole.Write("\n");
@@ -190,7 +190,7 @@ unsafe class Program
         }
 
         KernelConsole.Write("own page tables, cr3 = ");
-        KernelConsole.WriteHex(Processor.Cr3());
+        KernelConsole.WriteHex(Processor.ReadCr3());
         KernelConsole.Write("\n");
 
         if (!KernelStack.SetupBootStack())
@@ -217,7 +217,7 @@ unsafe class Program
 
         if (LocalApic.Initialize())
         {
-            Processor.TimerDead = false;
+            Processor.IsTimerDead = false;
             KernelConsole.Write("apic: lapic ");
             KernelConsole.WriteHex(LocalApic.BaseAddress);
             KernelConsole.Write(", tsc ");

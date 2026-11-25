@@ -10,7 +10,6 @@ public enum DeviceState : uint
     KernelOwned = 2,
     Poisoned = 3,
 }
-
 public enum DeviceControlFlags : uint
 {
     None = 0,
@@ -19,7 +18,7 @@ public enum DeviceControlFlags : uint
 }
 
 /// <summary>
-/// User-space record populated by <see cref="RingOperation.DeviceList"/> (32 bytes).
+/// User-space record populated by <see cref="RingOperation.GetDeviceList"/> (32 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 32)]
 public unsafe struct DeviceListRecord
@@ -32,7 +31,7 @@ public unsafe struct DeviceListRecord
 }
 
 /// <summary>
-/// User-space record populated by <see cref="RingOperation.DeviceInfo"/> (128 bytes).
+/// User-space record populated by <see cref="RingOperation.GetDeviceInfo"/> (128 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 128)]
 public unsafe struct DeviceInfoRecord

@@ -52,7 +52,7 @@ public static unsafe class Smp
 
         for (uint i = 0; Processor.Count < MaxCpus; i++)
         {
-            byte* entry = Acpi.MadtEntry(0, i);
+            byte* entry = Acpi.GetMadtEntry(0, i);
             if (entry == null) break;
             if ((*(uint*)(entry + 4) & 3) == 0) continue;
 
@@ -124,8 +124,8 @@ public static unsafe class Smp
 
         *(ulong*)(p + DataEntry) = (ulong)(void*)(delegate*<void>)&ApEntry;
         *(ulong*)(p + DataCr3) = PageTableManager.KernelPml4.Value;
-        *(ulong*)(p + DataCr0) = Processor.Cr0();
-        *(uint*)(p + DataCr4) = (uint)(Processor.Cr4() & ~(1UL << 17));
+        *(ulong*)(p + DataCr0) = Processor.ReadCr0();
+        *(uint*)(p + DataCr4) = (uint)(Processor.ReadCr4() & ~(1UL << 17));
         ((ulong*)(p + 0x1000))[0] = PageTableManager.KernelPml4.ToPointer<ulong>()[0];
     }
 
@@ -175,7 +175,7 @@ public static unsafe class Smp
         LocalApic.SendRaw(apicId, 0x4500);
         Scheduler.Sleep(10);
         LocalApic.SendRaw(apicId, 0x4600 | vector);
-        LocalApic.MicrosecondDelay(200);
+        LocalApic.DelayMicroseconds(200);
         LocalApic.SendRaw(apicId, 0x4600 | vector);
 
         TscDeadline resendAt = TscDeadline.AfterMilliseconds(200);

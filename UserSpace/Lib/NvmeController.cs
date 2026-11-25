@@ -64,20 +64,20 @@ public unsafe struct NvmeController
         ctl.IrqHandle = -1;
 
         DeviceInfoRecord info = default;
-        int rc = Syscall.DeviceInfo(deviceHandle, &info);
+        int rc = Syscall.GetDeviceInfo(deviceHandle, &info);
         if (rc < 0) return rc;
         if (info.ClassCode != 0x010802 || info.BarPhysical[0] == 0 || info.BarSize[0] < 0x2000)
         {
             return (int)KernelStatus.Unsupported;
         }
 
-        rc = Syscall.DeviceControl(deviceHandle, DeviceControlFlags.MemoryDecode | DeviceControlFlags.BusMaster);
+        rc = Syscall.SetDeviceControl(deviceHandle, DeviceControlFlags.MemoryDecode | DeviceControlFlags.BusMaster);
         if (rc < 0) return rc;
 
-        int barHandle = Syscall.DeviceOpenBar(deviceHandle, 0);
+        int barHandle = Syscall.OpenDeviceBar(deviceHandle, 0);
         if (barHandle < 0) return barHandle;
 
-        rc = Syscall.MemoryMap(barHandle, KernelMemoryLayout.MapRangeStart, writable: true);
+        rc = Syscall.MapMemory(barHandle, KernelMemoryLayout.MapRangeStart, writable: true);
         if (rc < 0) return rc;
 
         fixed (NvmeController* c = &ctl)
@@ -166,7 +166,7 @@ public unsafe struct NvmeController
 
             InitQueue(c, &c->IoQueue, 1, ioSize, PageIoSq, PageIoCq);
 
-            int irq = Syscall.InterruptBind(deviceHandle, 1);
+            int irq = Syscall.BindInterrupt(deviceHandle, 1);
             c->IrqHandle = irq >= 0 ? irq : -1;
             uint cqFlags = c->IrqHandle >= 0 ? ((1u << 16) | 2u | 1u) : 1u; // IV 1, IEN, PC
 
@@ -386,7 +386,7 @@ public unsafe struct NvmeController
                 if (c->IrqHandle >= 0)
                 {
                     Syscall.WaitAny(1UL << c->IrqHandle);
-                    if (Syscall.InterruptAcknowledge(c->IrqHandle) < 0) return (int)KernelStatus.DeviceError;
+                    if (Syscall.AcknowledgeInterrupt(c->IrqHandle) < 0) return (int)KernelStatus.DeviceError;
                     c->InterruptWakeups++;
                 }
                 else if (timeout.IsExpired)

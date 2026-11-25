@@ -17,7 +17,6 @@ using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
 namespace SharpKernel.Devices;
-
 internal enum PciCommandFlags : uint
 {
     MemorySpace      = 1 << 1,
@@ -346,7 +345,7 @@ internal static unsafe class DeviceManager
         device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
 
         byte* registers = device->NvmeResetAlias.ToPointer<byte>();
-        uint capLow = Mmio.Read32(registers, 0);
+        uint capLow = Mmio.ReadUInt32(registers, 0);
         bool resetCompleted = false;
 
         if (capLow != 0xFFFFFFFFu)
@@ -354,10 +353,10 @@ internal static unsafe class DeviceManager
             ulong timeoutMs = (((capLow >> 24) & 0xFF) + 1) * 500UL;
             TscDeadline deadline = TscDeadline.AfterMilliseconds(timeoutMs);
 
-            Mmio.Write32(registers, NvmeRegisterConfig, 0); // CC.EN = 0
+            Mmio.WriteUInt32(registers, NvmeRegisterConfig, 0); // CC.EN = 0
             resetCompleted = true;
 
-            while ((Mmio.Read32(registers, NvmeRegisterStatus) & NvmeStatusReadyBit) != 0)
+            while ((Mmio.ReadUInt32(registers, NvmeRegisterStatus) & NvmeStatusReadyBit) != 0)
             {
                 if (deadline.IsExpired)
                 {
@@ -486,7 +485,7 @@ internal static unsafe class DeviceManager
         MsixTableEntry* entries = device->MsixTableAlias.ToPointer<MsixTableEntry>();
         for (uint i = 0; i < device->MsixVectorCount; i++)
         {
-            Mmio.Write32(&entries[i].VectorControl, MsixTableEntry.MaskedBit);
+            Mmio.WriteUInt32(&entries[i].VectorControl, MsixTableEntry.MaskedBit);
         }
     }
 
@@ -521,11 +520,11 @@ internal static unsafe class DeviceManager
             }
 
             MsixTableEntry* entry = device->MsixTableAlias.ToPointer<MsixTableEntry>() + entryIndex;
-            Mmio.Write32(&entry->VectorControl, MsixTableEntry.MaskedBit);
-            Mmio.Write32(&entry->MessageAddressLow, MsixMessageAddressBase | (LocalApic.BootstrapApicId << 12));
-            Mmio.Write32(&entry->MessageAddressHigh, 0);
-            Mmio.Write32(&entry->MessageData, vector);
-            Mmio.Write32(&entry->VectorControl, 0);
+            Mmio.WriteUInt32(&entry->VectorControl, MsixTableEntry.MaskedBit);
+            Mmio.WriteUInt32(&entry->MessageAddressLow, MsixMessageAddressBase | (LocalApic.BootstrapApicId << 12));
+            Mmio.WriteUInt32(&entry->MessageAddressHigh, 0);
+            Mmio.WriteUInt32(&entry->MessageData, vector);
+            Mmio.WriteUInt32(&entry->VectorControl, 0);
 
             headerWord = device->Address.ReadConfig32(capOffset);
             control = (headerWord >> 16) | MsixControlEnable;

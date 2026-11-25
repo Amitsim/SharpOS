@@ -65,8 +65,8 @@ public static unsafe class Scheduler
     private static ulong s_nextId;
 
     public static bool IsReady { get; private set; }
-    public static Thread* Current => Processor.CurrentThread();
-    public static bool NeedResched => Processor.This()->NeedResched != 0;
+    public static Thread* Current => Processor.CurrentThread;
+    public static bool NeedResched => Processor.Current->NeedResched != 0;
     public static ulong CreatedCount { get; private set; }
     public static uint ServicePending;
 
@@ -185,7 +185,8 @@ public static unsafe class Scheduler
         if (IsReady) return true;
 
         PerCpu* bsp = Processor.Bsp;
-        if (!KernelHeap.TryAllocateZeroed(out Thread* boot)) return false;
+        if (!KernelHeap.TryAllocateZeroed(out Thread* boot))
+            return false;
 
         boot->Id = 0;
         boot->State = ThreadState.Running;
@@ -214,7 +215,7 @@ public static unsafe class Scheduler
             s_allThreads = boot;
             bsp->Current = boot;
             bsp->Idle = idle;
-            bsp->Cr3 = Processor.Cr3();
+            bsp->Cr3 = Processor.ReadCr3();
             bsp->Idling = 0;
             s_nextId = 2;
             IsReady = true;
@@ -462,7 +463,7 @@ public static unsafe class Scheduler
 
         ulong flags = Processor.SaveFlags();
         Processor.Cli();
-        uint selfId = Processor.This()->Id;
+        uint selfId = Processor.Current->Id;
         for (uint i = 0; i < count; i++)
         {
             if (i == selfId) continue;
@@ -487,7 +488,7 @@ public static unsafe class Scheduler
     {
         ulong flags = Processor.SaveFlags();
         Processor.Cli();
-        PerCpu* self = Processor.This();
+        PerCpu* self = Processor.Current;
         PerCpu* target = Processor.Table[home];
 
         if (target == self)
@@ -612,7 +613,7 @@ public static unsafe class Scheduler
 
     public static ulong Schedule(InterruptFrame* frame)
     {
-        PerCpu* cpu = Processor.This();
+        PerCpu* cpu = Processor.Current;
         Thread* current = cpu->Current;
         current->Rsp = (ulong)frame;
 
@@ -837,7 +838,7 @@ public static unsafe class Scheduler
                     if (target->Queued != 0) RemoveFromRunQueue(cpu, target);
                     if (target->InTimer != 0) RemoveSleeper(cpu, target);
                     diedNow = true;
-                    if (target->OnCpu != 0 && target->CpuId != Processor.This()->Id)
+                    if (target->OnCpu != 0 && target->CpuId != Processor.Current->Id)
                     {
                         kickCpu = target->CpuId;
                     }
@@ -905,7 +906,7 @@ public static unsafe class Scheduler
     public static void Panic(string message)
     {
         Processor.Cli();
-        Processor.Panicking = true;
+        Processor.IsPanicking = true;
         Processor.IrqEnter();
         Processor.HaltOthers();
         KernelConsole.ForegroundColor = FramebufferConsole.PackColor(255, 80, 80);

@@ -41,8 +41,8 @@ public static unsafe class Syscall
 
     private static ulong Entry(ulong nr, ulong a1, ulong a2, ulong a3)
     {
-        if (nr == NrDoorbellWait) return RingDispatcher.Doorbell(wait: true);
-        if (nr == NrDoorbell) return RingDispatcher.Doorbell(wait: false);
+        if (nr == NrDoorbellWait) return RingDispatcher.RingDoorbell(wait: true);
+        if (nr == NrDoorbell) return RingDispatcher.RingDoorbell(wait: false);
 
         if (nr == 0)
         {

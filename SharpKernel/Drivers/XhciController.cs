@@ -141,7 +141,7 @@ public static unsafe class XhciController
     private static bool WaitOperational(uint offset, uint mask, uint expected, uint timeoutMs)
     {
         TscDeadline deadline = TscDeadline.AfterMilliseconds(timeoutMs);
-        while ((Mmio.Read32(OpRegs, offset) & mask) != expected)
+        while ((Mmio.ReadUInt32(OpRegs, offset) & mask) != expected)
         {
             if (deadline.IsExpired)
             {
@@ -202,7 +202,7 @@ public static unsafe class XhciController
         if (PageTableManager.MapMmio(BarAddress, BarSize) != PageResult.Ok) return Fail(XhciError.MapMmioFailed);
 
         CapRegs = BarAddress.ToPointer<byte>();
-        uint cap0 = Mmio.Read32(CapRegs, 0);
+        uint cap0 = Mmio.ReadUInt32(CapRegs, 0);
         if (cap0 == 0xFFFFFFFFu || cap0 == 0)
         {
             return Fail(XhciError.InvalidCapabilityRegisters);
@@ -215,11 +215,11 @@ public static unsafe class XhciController
         }
 
         Version = (ushort)(cap0 >> 16);
-        HcsParams1 = Mmio.Read32(CapRegs, 0x04);
-        HcsParams2 = Mmio.Read32(CapRegs, 0x08);
-        HccParams1 = Mmio.Read32(CapRegs, 0x10);
-        DoorbellOffset = Mmio.Read32(CapRegs, 0x14) & ~3u;
-        RuntimeOffset = Mmio.Read32(CapRegs, 0x18) & ~0x1Fu;
+        HcsParams1 = Mmio.ReadUInt32(CapRegs, 0x04);
+        HcsParams2 = Mmio.ReadUInt32(CapRegs, 0x08);
+        HccParams1 = Mmio.ReadUInt32(CapRegs, 0x10);
+        DoorbellOffset = Mmio.ReadUInt32(CapRegs, 0x14) & ~3u;
+        RuntimeOffset = Mmio.ReadUInt32(CapRegs, 0x18) & ~0x1Fu;
 
         SlotCount = HcsParams1 & 0xFF;
         InterrupterCount = (HcsParams1 >> 8) & 0x7FF;
@@ -251,15 +251,15 @@ public static unsafe class XhciController
         IsKeyboardActive = false;
         IsResetDone = false;
 
-        uint cmd = Mmio.Read32(OpRegs, 0);
+        uint cmd = Mmio.ReadUInt32(OpRegs, 0);
         if ((cmd & 1) != 0)
         {
-            Mmio.Write32(OpRegs, 0, cmd & ~1u);
+            Mmio.WriteUInt32(OpRegs, 0, cmd & ~1u);
         }
 
         if (!WaitOperational(4, 1, 1, 200)) return Fail(XhciError.HaltTimeout);
 
-        Mmio.Write32(OpRegs, 0, 2); // HCRST
+        Mmio.WriteUInt32(OpRegs, 0, 2); // HCRST
         if (!WaitOperational(0, 2, 0, 2000)) return Fail(XhciError.ResetTimeout);
         if (!WaitOperational(4, 1u << 11, 0, 2000)) return Fail(XhciError.ControllerNotReadyTimeout);
 
@@ -270,7 +270,7 @@ public static unsafe class XhciController
     public static bool Start()
     {
         if (!IsReady || !IsResetDone) return Fail(XhciError.ResetRequired);
-        if ((Mmio.Read32(OpRegs, 8) & 1) == 0) return Fail(XhciError.UnsupportedPageSize);
+        if ((Mmio.ReadUInt32(OpRegs, 8) & 1) == 0) return Fail(XhciError.UnsupportedPageSize);
 
         if (Dcbaa == 0)
         {
@@ -328,18 +328,18 @@ public static unsafe class XhciController
         s_eventCycle = 1;
         SkippedEventCount = 0;
 
-        Mmio.Write32(OpRegs, 0x38, SlotCount);
-        Mmio.Write64(OpRegs, 0x30, Dcbaa);
-        Mmio.Write64(OpRegs, 0x18, CommandRing | 1);
+        Mmio.WriteUInt32(OpRegs, 0x38, SlotCount);
+        Mmio.WriteUInt64(OpRegs, 0x30, Dcbaa);
+        Mmio.WriteUInt64(OpRegs, 0x18, CommandRing | 1);
 
         byte* interrupter0 = RuntimeRegs + 0x20;
-        Mmio.Write32(interrupter0, 0x08, 1);
-        Mmio.Write64(interrupter0, 0x18, EventRing);
-        Mmio.Write64(interrupter0, 0x10, EventRingSegmentTable);
+        Mmio.WriteUInt32(interrupter0, 0x08, 1);
+        Mmio.WriteUInt64(interrupter0, 0x18, EventRing);
+        Mmio.WriteUInt64(interrupter0, 0x10, EventRingSegmentTable);
 
-        Mmio.Write32(OpRegs, 0, Mmio.Read32(OpRegs, 0) | 1); // Run/Stop
+        Mmio.WriteUInt32(OpRegs, 0, Mmio.ReadUInt32(OpRegs, 0) | 1); // Run/Stop
         if (!WaitOperational(4, 1, 0, 200)) return Fail(XhciError.StartTimeout);
-        if ((Mmio.Read32(OpRegs, 4) & (1u << 12)) != 0) return Fail(XhciError.HostControllerError);
+        if ((Mmio.ReadUInt32(OpRegs, 4) & (1u << 12)) != 0) return Fail(XhciError.HostControllerError);
 
         IsRunning = true;
         return true;
@@ -348,7 +348,7 @@ public static unsafe class XhciController
     private static void Stop()
     {
         if (!IsReady) return;
-        Mmio.Write32(OpRegs, 0, Mmio.Read32(OpRegs, 0) & ~1u);
+        Mmio.WriteUInt32(OpRegs, 0, Mmio.ReadUInt32(OpRegs, 0) & ~1u);
         WaitOperational(4, 1, 1, 200);
         IsRunning = false;
     }
@@ -377,7 +377,7 @@ public static unsafe class XhciController
             s_cmdCycle ^= 1;
         }
 
-        Mmio.Write32(DoorbellRegs, 0, 0);
+        Mmio.WriteUInt32(DoorbellRegs, 0, 0);
         return WaitForEvent(wantType: 33, trbAddr);
     }
 
@@ -404,7 +404,7 @@ public static unsafe class XhciController
             s_eventIndex = 0;
             s_eventCycle ^= 1;
         }
-        Mmio.Write64(RuntimeRegs + 0x20, 0x18, (EventRing + (ulong)s_eventIndex * 16) | 8);
+        Mmio.WriteUInt64(RuntimeRegs + 0x20, 0x18, (EventRing + (ulong)s_eventIndex * 16) | 8);
     }
 
     private static bool WaitForEvent(uint wantType, ulong wantTrbPointer)
@@ -498,7 +498,7 @@ public static unsafe class XhciController
         for (uint i = 0; i < PortCount; i++)
         {
             uint offset = 0x400 + 0x10 * i;
-            uint portSc = Mmio.Read32(OpRegs, offset);
+            uint portSc = Mmio.ReadUInt32(OpRegs, offset);
             if ((portSc & 1) == 0) continue;
 
             connected++;
@@ -512,7 +512,7 @@ public static unsafe class XhciController
                     KernelConsole.Write(" - TIMEOUT\n");
                     continue;
                 }
-                portSc = Mmio.Read32(OpRegs, offset);
+                portSc = Mmio.ReadUInt32(OpRegs, offset);
             }
 
             KernelConsole.Write(", speed "); KernelConsole.Write(GetSpeedName((portSc >> 10) & 0xF));
@@ -551,14 +551,14 @@ public static unsafe class XhciController
 
     public static void DumpOp()
     {
-        KernelConsole.Write("  usbcmd    : "); KernelConsole.WriteHex(Mmio.Read32(OpRegs, 0)); KernelConsole.Write("\n");
-        uint sts = Mmio.Read32(OpRegs, 4);
+        KernelConsole.Write("  usbcmd    : "); KernelConsole.WriteHex(Mmio.ReadUInt32(OpRegs, 0)); KernelConsole.Write("\n");
+        uint sts = Mmio.ReadUInt32(OpRegs, 4);
         KernelConsole.Write("  usbsts    : "); KernelConsole.WriteHex(sts);
         KernelConsole.Write((sts & 1) != 0 ? " halted" : " running");
         KernelConsole.Write((sts & (1u << 11)) != 0 ? " CNR" : " ready");
         KernelConsole.Write("\n");
-        KernelConsole.Write("  config    : "); KernelConsole.WriteHex(Mmio.Read32(OpRegs, 0x38));
-        KernelConsole.Write("  dcbaap "); KernelConsole.WriteHex(Mmio.Read32(OpRegs, 0x30));
+        KernelConsole.Write("  config    : "); KernelConsole.WriteHex(Mmio.ReadUInt32(OpRegs, 0x38));
+        KernelConsole.Write("  dcbaap "); KernelConsole.WriteHex(Mmio.ReadUInt32(OpRegs, 0x30));
         KernelConsole.Write("\n");
     }
 
@@ -594,7 +594,7 @@ public static unsafe class XhciController
         for (uint port = 0; port < PortCount; port++)
         {
             uint offset = 0x400 + 0x10 * port;
-            uint portSc = Mmio.Read32(OpRegs, offset);
+            uint portSc = Mmio.ReadUInt32(OpRegs, offset);
             if ((portSc & 1) == 0) continue;
 
             connected++;
@@ -608,7 +608,7 @@ public static unsafe class XhciController
                     continue;
                 }
                 DelayMilliseconds(20);
-                portSc = Mmio.Read32(OpRegs, offset);
+                portSc = Mmio.ReadUInt32(OpRegs, offset);
             }
 
             uint speed = (portSc >> 10) & 0xF;
@@ -844,18 +844,18 @@ public static unsafe class XhciController
             uint offset = xecp * 4;
             if (offset + 8 > BarSize) break;
 
-            uint header = Mmio.Read32(CapRegs, offset);
+            uint header = Mmio.ReadUInt32(CapRegs, offset);
             if ((header & 0xFF) == 1)
             {
                 if ((header & (1u << 16)) != 0)
                 {
-                    Mmio.Write32(CapRegs, offset, header | (1u << 24));
+                    Mmio.WriteUInt32(CapRegs, offset, header | (1u << 24));
                     TscDeadline timeout = TscDeadline.AfterMilliseconds(1000);
-                    while ((Mmio.Read32(CapRegs, offset) & (1u << 16)) != 0 && !timeout.IsExpired)
+                    while ((Mmio.ReadUInt32(CapRegs, offset) & (1u << 16)) != 0 && !timeout.IsExpired)
                     {
                     }
                 }
-                Mmio.Write32(CapRegs, offset + 4, 0);
+                Mmio.WriteUInt32(CapRegs, offset + 4, 0);
                 break;
             }
 
@@ -913,7 +913,7 @@ public static unsafe class XhciController
             0,
             (4u << 10) | (1u << 5) | ((length == 0 || !dataIn) ? 1u << 16 : 0u));
 
-        Mmio.Write32(DoorbellRegs, DeviceSlot * 4, 1);
+        Mmio.WriteUInt32(DoorbellRegs, DeviceSlot * 4, 1);
         if (!WaitForEvent(wantType: 32, statusTrb)) return false;
 
         FailCode = LastCompletionCode;
@@ -922,9 +922,9 @@ public static unsafe class XhciController
 
     private static bool ResetPort(uint portOffset)
     {
-        Mmio.Write32(OpRegs, portOffset, 0x200 | 0x10);
+        Mmio.WriteUInt32(OpRegs, portOffset, 0x200 | 0x10);
         if (!WaitOperational(portOffset, 1u << 21, 1u << 21, 500)) return false;
-        Mmio.Write32(OpRegs, portOffset, 0x200 | 0x00FE0000);
+        Mmio.WriteUInt32(OpRegs, portOffset, 0x200 | 0x00FE0000);
         return true;
     }
 
@@ -932,7 +932,7 @@ public static unsafe class XhciController
     {
         MemoryOperations.Zero(s_scratchBuffer + 3072, 8);
         PushTrb(s_keyboardRing, (ulong)s_scratchBuffer + 3072, 8, (1u << 10) | (1u << 5) | (1u << 2));
-        Mmio.Write32(DoorbellRegs, DeviceSlot * 4, KeyboardDci);
+        Mmio.WriteUInt32(DoorbellRegs, DeviceSlot * 4, KeyboardDci);
     }
 
     private static void ProcessHidReport()

@@ -14,8 +14,7 @@ struct Doubler : IMathOperation
 {
     public static int Apply(int value) => value * 2;
 }
-
-enum TestMode : uint
+enum TestModes : uint
 {
     OptionA = 1 << 0,
     OptionB = 1 << 1,
@@ -88,8 +87,8 @@ internal static unsafe class Program
         Check("unmanaged delegate* invocation", funcPtr(4) == 8);
         Check("switch expression", Categorize(1) == 20 && Categorize(9) == 30);
 
-        TestMode flags = TestMode.OptionA | TestMode.OptionC;
-        Check("enum bitwise operations", flags == (TestMode)5 && (flags & TestMode.OptionB) == 0);
+        TestModes flags = TestModes.OptionA | TestModes.OptionC;
+        Check("enum bitwise operations", flags == (TestModes)5 && (flags & TestModes.OptionB) == 0);
         Check("out parameter pattern", TryProvideValue(out int outVal) && outVal == 5);
 
         Deadline deadline = Deadline.AfterMilliseconds(30);
@@ -102,7 +101,7 @@ internal static unsafe class Program
         int handleCount = 0;
         while (handleCount < 70)
         {
-            int h = Syscall.MemoryCreate(1);
+            int h = Syscall.CreateMemory(1);
             if (h < 0) break;
             handles[handleCount++] = h;
         }

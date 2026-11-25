@@ -39,7 +39,7 @@ public static unsafe class BootManager
     private const ulong OneMiB = 0x100000;
 
     public static EfiMemoryMap MemoryMap { get; private set; }
-    public static bool IsBootServicesExited { get; private set; }
+    public static bool HasBootServicesExited { get; private set; }
 
     /// <summary>
     /// Obtains the final UEFI memory map and calls <c>ExitBootServices</c>.
@@ -77,7 +77,7 @@ public static unsafe class BootManager
 
             if (!EfiStatus.IsError(bootServices->ExitBootServices(imageHandle, mapKey)))
             {
-                IsBootServicesExited = true;
+                HasBootServicesExited = true;
                 MemoryMap = new EfiMemoryMap(mapBuffer, mapSize / descriptorSize, descriptorSize);
                 return true;
             }

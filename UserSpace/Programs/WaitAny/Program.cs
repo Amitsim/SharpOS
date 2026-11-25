@@ -21,7 +21,7 @@ internal static unsafe class Program
         Syscall.Sleep(50);
         uint* message = stackalloc uint[1];
         message[0] = 1;
-        Syscall.ChannelSend(channelHandle: 1, message, sizeof(uint), messageType: 77);
+        Syscall.SendChannel(channelHandle: 1, message, sizeof(uint), messageType: 77);
         Syscall.Sleep(50);
         Syscall.Exit(0);
     }
@@ -43,8 +43,8 @@ internal static unsafe class Program
         }
 
         Syscall.Print("waitany: validation\n");
-        int chanA = Syscall.ChannelCreate();
-        int chanB = Syscall.ChannelCreate();
+        int chanA = Syscall.CreateChannel();
+        int chanB = Syscall.CreateChannel();
         Check("ChannelCreate", chanA >= 0 && chanB >= 0);
 
         int a0 = chanA & 0xFFFF, a1 = chanA >> 16;
@@ -55,14 +55,14 @@ internal static unsafe class Program
 
         uint* sendMsg = stackalloc uint[1];
         sendMsg[0] = 5;
-        Syscall.ChannelSend(a0, sendMsg, sizeof(uint), messageType: 11);
+        Syscall.SendChannel(a0, sendMsg, sizeof(uint), messageType: 11);
 
         ulong startTicks = Deadline.CurrentTicks;
         int readySlot = Syscall.WaitAny((1UL << a1) | (1UL << b1));
         Check("immediate ready returns endpoint A", readySlot == a1 && Deadline.CurrentTicks - startTicks < 3);
 
         ChannelMessageRecord record = default;
-        Check("receive delivered message", Syscall.ChannelReceive(a1, &record) == 1 && record.Type == 11);
+        Check("receive delivered message", Syscall.ReceiveChannel(a1, &record) == 1 && record.Type == 11);
 
         byte* elfName = stackalloc byte[16];
         string name = "waitany.elf";
@@ -83,7 +83,7 @@ internal static unsafe class Program
         spawnHandles[0].Slot = (uint)a0; spawnHandles[0].RightsMask = 0;
         spawnHandles[1].Slot = (uint)b0; spawnHandles[1].RightsMask = 0;
 
-        int peerProcess = Syscall.ProcessSpawn(execFile, args, argBytes, spawnHandles, handleCount: 2, quotaPages: 256);
+        int peerProcess = Syscall.SpawnProcess(execFile, args, argBytes, spawnHandles, handleCount: 2, quotaPages: 256);
         Syscall.Close(execFile);
         Check("spawn peer process", peerProcess >= 0);
 
@@ -96,13 +96,13 @@ internal static unsafe class Program
         Syscall.Print(" ms\n");
 
         Check("parked and woken by peer on channel B", readySlot == b1 && elapsedMs >= 30);
-        Check("received payload from peer", Syscall.ChannelReceive(b1, &record) == 1 && record.Type == 77);
+        Check("received payload from peer", Syscall.ReceiveChannel(b1, &record) == 1 && record.Type == 77);
 
         readySlot = Syscall.WaitAny(1UL << peerProcess);
         Check("process termination wakes waiter", readySlot == peerProcess);
 
         readySlot = Syscall.WaitAny(1UL << a1);
-        Check("closed peer channel reports ready", readySlot == a1 && Syscall.ChannelReceive(a1, &record) == (int)KernelStatus.Closed);
+        Check("closed peer channel reports ready", readySlot == a1 && Syscall.ReceiveChannel(a1, &record) == (int)KernelStatus.Closed);
 
         Syscall.Close(peerProcess);
         Syscall.Print(s_failures == 0 ? "waitany PASS\n" : "waitany FAIL\n");

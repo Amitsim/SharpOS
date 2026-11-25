@@ -14,7 +14,6 @@ public enum HandleKind : uint
     Device = 6,
     Irq = 7,
 }
-
 public enum HandleRights : uint
 {
     None = 0,
@@ -34,7 +33,7 @@ public enum HandleRights : uint
 }
 
 /// <summary>
-/// User-space record populated by <see cref="RingOperation.HandleInfo"/> (16 bytes).
+/// User-space record populated by <see cref="RingOperation.GetHandleInfo"/> (16 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 16)]
 public struct HandleInfoRecord

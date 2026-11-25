@@ -27,7 +27,7 @@ public static unsafe partial class Shell
 
     private static bool TryGetMemoryMap(out EfiMemoryMap map, out bool freePoolOnExit)
     {
-        if (BootManager.IsBootServicesExited)
+        if (BootManager.HasBootServicesExited)
         {
             map = BootManager.MemoryMap;
             freePoolOnExit = false;
@@ -333,7 +333,7 @@ public static unsafe partial class Shell
     private static void PrintPagingInfo()
     {
         PageTableManager.GetStats(out ulong large, out ulong pts, out ulong small);
-        KernelConsole.Write("  cr3         : "); KernelConsole.WriteHex(Processor.Cr3()); KernelConsole.Write("\n");
+        KernelConsole.Write("  cr3         : "); KernelConsole.WriteHex(Processor.ReadCr3()); KernelConsole.Write("\n");
         KernelConsole.Write("  2 MiB pages : "); KernelConsole.WriteDecimal((uint)large); KernelConsole.Write("\n");
         KernelConsole.Write("  4 KiB tables: "); KernelConsole.WriteDecimal((uint)pts);
         KernelConsole.Write("  ("); KernelConsole.WriteDecimal((uint)small); KernelConsole.Write(" pages present)\n");
