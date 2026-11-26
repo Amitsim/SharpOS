@@ -5,7 +5,7 @@ using SharpKernel.Console;
 namespace SharpKernel.Cpu;
 
 /// <summary>Monotonic kernel timekeeping backed by the invariant TSC.</summary>
-public static unsafe class Clock
+internal static unsafe class Clock
 {
     private const ulong DefaultTscFrequencyKilohertz = 2_000_000UL;
 
@@ -70,7 +70,7 @@ public static unsafe class Clock
 }
 
 /// <summary>Lightweight polling deadline measured against the CPU timestamp counter.</summary>
-public readonly struct TscDeadline
+internal readonly struct TscDeadline
 {
     private readonly ulong _deadlineTsc;
 

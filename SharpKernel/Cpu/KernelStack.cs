@@ -5,7 +5,7 @@ namespace SharpKernel.Cpu;
 /// <summary>
 /// Allocates kernel execution stacks backed by contiguous physical frames with an unmapped guard page at the bottom.
 /// </summary>
-public static class KernelStack
+internal static class KernelStack
 {
     public const ulong BootStackPages = 16;
 

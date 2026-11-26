@@ -4,7 +4,7 @@ using SharpKernel.Cpu;
 using SharpKernel.Memory;
 using SharpKernel.Processes;
 
-public static unsafe class Ring3Tests
+internal static unsafe class Ring3Tests
 {
     public const ulong CodeVa = MemoryLayout.UserLow;
     public const ulong StackVa = CodeVa + 0x10000;

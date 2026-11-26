@@ -12,7 +12,7 @@ namespace SharpKernel.Boot;
 /// <summary>
 /// Safe indexed view over a UEFI memory map whose descriptor stride may exceed <c>sizeof(EfiMemoryDescriptor)</c>.
 /// </summary>
-public readonly unsafe struct EfiMemoryMap
+internal readonly unsafe struct EfiMemoryMap
 {
     public readonly EfiMemoryDescriptor* Entries;
     public readonly ulong Count;
@@ -35,7 +35,7 @@ public readonly unsafe struct EfiMemoryMap
 /// <summary>
 /// Coordinates <c>ExitBootServices</c> and physical memory reclamation from the final UEFI memory map.
 /// </summary>
-public static unsafe class BootHandoff
+internal static unsafe class BootHandoff
 {
     private const ulong OneMiB = 0x100000;
 

@@ -28,7 +28,7 @@ public unsafe struct EfiFile
 }
 
 /// <summary>Read-only in-memory initial RAM disk archive loaded from <c>\initrd.bin</c> via UEFI.</summary>
-public static unsafe class Initrd
+internal static unsafe class Initrd
 {
     public const uint RamGeneration = 0xFFFFFFFFu;
 

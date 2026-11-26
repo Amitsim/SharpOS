@@ -7,7 +7,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Cpu;
 
 /// <summary>Local APIC, I/O APIC routing, tickless LAPIC/TSC-deadline timer, and IPI controller.</summary>
-public static unsafe class LocalApic
+internal static unsafe class LocalApic
 {
     private const byte KeyboardVector = 33;
     private const byte TimerVector = 34;

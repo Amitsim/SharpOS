@@ -11,7 +11,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Memory;
 
 /// <summary>First-fit boundary-tag kernel heap allocator backed by contiguous physical pages.</summary>
-public static unsafe class KernelHeap
+internal static unsafe class KernelHeap
 {
     private const ulong HeaderSize = 16;
     private const ulong MinimumBlockSize = 32;

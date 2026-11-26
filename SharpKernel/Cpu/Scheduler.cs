@@ -12,7 +12,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Cpu;
 
 /// <summary>Execution lifecycle states of a kernel or user thread.</summary>
-public enum ThreadState : uint
+internal enum ThreadState : uint
 {
     Ready,
     Running,
@@ -23,7 +23,7 @@ public enum ThreadState : uint
 
 /// <summary>Kernel or user execution thread control block.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct Thread
+internal unsafe struct Thread
 {
     public ulong Rsp;
     public Thread* Next;
@@ -56,7 +56,7 @@ public unsafe struct Thread
 }
 
 /// <summary>Preemptive SMP-safe thread scheduler with per-CPU run queues, sleeper lists, and work stealing.</summary>
-public static unsafe class Scheduler
+internal static unsafe class Scheduler
 {
     public const ulong StackPages = 8;
     public const ulong SliceMilliseconds = 10;

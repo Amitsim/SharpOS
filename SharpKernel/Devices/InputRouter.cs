@@ -9,7 +9,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Devices;
 
 /// <summary>Routes keyboard events to the focused user-space input channel and handles Ctrl+C termination.</summary>
-public static unsafe class InputRouter
+internal static unsafe class InputRouter
 {
     public const uint EventKeyDown = 1;
     public const uint EventKeyUp = 2;

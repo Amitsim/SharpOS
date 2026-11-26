@@ -9,7 +9,7 @@ using SharpKernel.Memory;
 namespace SharpKernel.Synchronization;
 
 /// <summary>Typed wrapper around a global kernel <see cref="Mutex"/> slot.</summary>
-public readonly unsafe struct MutexHandle
+internal readonly unsafe struct MutexHandle
 {
     private readonly Mutex* _mutex;
 
@@ -26,7 +26,7 @@ public readonly unsafe struct MutexHandle
 }
 
 /// <summary>Typed wrapper around a global kernel <see cref="SpinLock"/> slot.</summary>
-public readonly unsafe struct SpinLockHandle
+internal readonly unsafe struct SpinLockHandle
 {
     private readonly SpinLock* _spinLock;
 
@@ -43,7 +43,7 @@ public readonly unsafe struct SpinLockHandle
 }
 
 /// <summary>Global kernel synchronization locks packed into a single boot-allocated page.</summary>
-public static unsafe class Locks
+internal static unsafe class Locks
 {
     private static byte* s_lockPage;
 

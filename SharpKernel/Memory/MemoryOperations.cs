@@ -6,7 +6,7 @@ namespace SharpKernel.Memory;
 /// <summary>
 /// Low-level unmanaged memory fill, zero, and copy helpers.
 /// </summary>
-public static unsafe class MemoryOperations
+internal static unsafe class MemoryOperations
 {
     /// <summary>Fills <paramref name="byteCount"/> bytes at <paramref name="destination"/> with zeros.</summary>
     public static void Zero(void* destination, ulong byteCount) => Fill(destination, 0, byteCount);

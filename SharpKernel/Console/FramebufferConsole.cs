@@ -7,7 +7,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Console;
 
 /// <summary>UEFI GOP linear framebuffer text console with 8x16 bitmap glyphs, dirty-line tracking, and RAM shadow buffering.</summary>
-public static unsafe class FramebufferConsole
+internal static unsafe class FramebufferConsole
 {
     public const int CellWidth = 8;
     public const int CellHeight = 16;

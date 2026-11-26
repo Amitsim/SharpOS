@@ -9,7 +9,7 @@ namespace SharpKernel.Synchronization;
 /// Becomes a no-op before the scheduler starts or while executing inside an interrupt handler.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct Mutex
+internal unsafe struct Mutex
 {
     private const int SpinIterations = 400;
 
@@ -87,7 +87,7 @@ public unsafe struct Mutex
 /// RAII guard for <see cref="Mutex"/> intended for <c>using</c> statements.
 /// A <c>default</c> (null) scope is a harmless no-op.
 /// </summary>
-public readonly unsafe ref struct MutexScope
+internal readonly unsafe ref struct MutexScope
 {
     private readonly Mutex* _mutex;
 

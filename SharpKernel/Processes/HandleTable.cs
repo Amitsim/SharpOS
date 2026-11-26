@@ -10,7 +10,7 @@ namespace SharpKernel.Processes;
 /// Fixed-capacity per-process handle table (<see cref="MaxHandles"/> entries).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct HandleTable
+internal unsafe struct HandleTable
 {
     public const uint MaxHandles = 64;
     public const uint HandleSize = 56;

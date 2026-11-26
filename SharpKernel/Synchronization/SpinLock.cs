@@ -7,7 +7,7 @@ namespace SharpKernel.Synchronization;
 /// Interrupt-disabling spinlock for short critical sections and ISR-shared state.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct SpinLock
+internal unsafe struct SpinLock
 {
     public uint Locked;
 
@@ -56,7 +56,7 @@ public unsafe struct SpinLock
 /// RAII guard for <see cref="SpinLock"/> intended for <c>using</c> statements.
 /// A <c>default</c> (null) scope is a harmless no-op.
 /// </summary>
-public readonly unsafe ref struct SpinLockScope
+internal readonly unsafe ref struct SpinLockScope
 {
     private readonly SpinLock* _spinLock;
     private readonly ulong _savedFlags;
@@ -81,7 +81,7 @@ public readonly unsafe ref struct SpinLockScope
 /// Intrusive FIFO wait queue protected by an interrupt-safe <see cref="SpinLock"/>.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct WaitQueue
+internal unsafe struct WaitQueue
 {
     public SpinLock Guard;
     public Thread* Head;

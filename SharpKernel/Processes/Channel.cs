@@ -46,7 +46,7 @@ internal unsafe struct CircularBuffer<T> where T : unmanaged
 /// In-kernel queued channel message (112 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 112)]
-public unsafe struct ChannelMessage
+internal unsafe struct ChannelMessage
 {
     public uint MessageType;
     public uint PayloadLength;
@@ -74,7 +74,7 @@ internal struct ChannelEndpoint
 /// Bidirectional kernel-mediated IPC channel with 16-slot queues in each direction.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct Channel
+internal unsafe struct Channel
 {
     public const uint QueueCapacity = 16;
     public const uint MaxPayloadBytes = 48;

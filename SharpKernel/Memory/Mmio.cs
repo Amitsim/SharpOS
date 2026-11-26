@@ -6,7 +6,7 @@ namespace SharpKernel.Memory;
 /// Volatile memory-mapped I/O accessors and compiler-reordering barrier.
 /// Uses an empty non-inlined barrier instead of <c>PAUSE</c> to avoid stalling the CPU pipeline on hot paths.
 /// </summary>
-public static unsafe class Mmio
+internal static unsafe class Mmio
 {
     /// <summary>Prevents the compiler from reordering memory accesses across the call site.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]

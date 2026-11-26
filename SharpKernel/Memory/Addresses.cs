@@ -5,7 +5,7 @@ namespace SharpKernel.Memory;
 /// <summary>
 /// Strongly-typed physical memory address (zero-overhead wrapper over <see cref="ulong"/>).
 /// </summary>
-public readonly unsafe struct PhysicalAddress
+internal readonly unsafe struct PhysicalAddress
 {
     public static readonly PhysicalAddress Zero = new(0);
 
@@ -38,7 +38,7 @@ public readonly unsafe struct PhysicalAddress
 /// <summary>
 /// Strongly-typed virtual memory address (zero-overhead wrapper over <see cref="ulong"/>).
 /// </summary>
-public readonly unsafe struct VirtualAddress
+internal readonly unsafe struct VirtualAddress
 {
     public static readonly VirtualAddress Zero = new(0);
 

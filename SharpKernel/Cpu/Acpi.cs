@@ -8,7 +8,7 @@ namespace SharpKernel.Cpu;
 /// <summary>
 /// Resolved ACPI MADT Global System Interrupt (GSI) routing entry for an ISA IRQ.
 /// </summary>
-public readonly struct IrqRoute
+internal readonly struct IrqRoute
 {
     /// <summary>Global System Interrupt number.</summary>
     public uint Gsi { get; }
@@ -26,7 +26,7 @@ public readonly struct IrqRoute
     public bool IsLevelTriggered => ((Flags >> 2) & 3) == 3;
 }
 /// <summary>ACPI table discovery and parser (RSDP, XSDT/RSDT, FADT, MADT, MCFG, and HPET).</summary>
-public static unsafe class Acpi
+internal static unsafe class Acpi
 {
     public static bool IsReady { get; private set; }
     public static byte* Rsdp { get; private set; }

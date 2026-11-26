@@ -12,7 +12,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Memory;
 
 /// <summary>Result codes returned by page-table mapping and unmapping operations.</summary>
-public enum PageResult
+internal enum PageResult
 {
     Ok,
     NotReady,
@@ -24,7 +24,7 @@ public enum PageResult
 
 /// <summary>Hardware cache and write flags for kernel page-table mappings.</summary>
 /// <remarks>Bitflag enum; values may be combined with bitwise OR.</remarks>
-public enum PageTableFlags : ulong
+internal enum PageTableFlags : ulong
 {
     None = 0,
     Write = 0x02,
@@ -36,7 +36,7 @@ public enum PageTableFlags : ulong
 
 /// <summary>Permission, ownership, and caching flags for user-mode page mappings.</summary>
 /// <remarks>Bitflag enum; values may be combined with bitwise OR.</remarks>
-public enum UserMappingFlags : uint
+internal enum UserMappingFlags : uint
 {
     None = 0,
     Write = 1 << 0,
@@ -48,7 +48,7 @@ public enum UserMappingFlags : uint
 /// <summary>
 /// Manages x86-64 page tables, MMIO aliases, PCID tracking, and cross-CPU TLB shootdowns.
 /// </summary>
-public static unsafe class PageTables
+internal static unsafe class PageTables
 {
     private const ulong AddressMask4Kb = 0x000FFFFFFFFFF000UL;
     private const ulong AddressMask2Mb = 0x000FFFFFFFE00000UL;

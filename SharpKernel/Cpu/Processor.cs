@@ -31,7 +31,7 @@ internal struct InterruptFrame
 }
 
 /// <summary>Low-level x86-64 CPU instruction wrappers, descriptor tables, stub code page, and interrupt dispatch.</summary>
-public static unsafe class Processor
+internal static unsafe class Processor
 {
     public const uint RescheduleVector = 49;
     public const uint TlbShootdownVector = 50;

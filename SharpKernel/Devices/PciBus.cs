@@ -9,7 +9,7 @@ using SharpKernel.Text;
 namespace SharpKernel.Devices;
 
 /// <summary>Standard Type 0/1 PCI configuration space dword register offsets.</summary>
-public enum PciConfigurationRegister : uint
+internal enum PciConfigurationRegister : uint
 {
     VendorDeviceId = 0x00,
     CommandStatus = 0x04,
@@ -23,7 +23,7 @@ public enum PciConfigurationRegister : uint
 /// <summary>
 /// Strongly-typed PCI Bus/Device/Function address with configuration space and BAR/capability helpers.
 /// </summary>
-public readonly struct PciAddress
+internal readonly struct PciAddress
 {
     public readonly byte Bus;
     public readonly byte Device;
@@ -139,7 +139,7 @@ public readonly struct PciAddress
 /// <summary>
 /// Allocation-free enumerator over all present PCI functions on buses 0..255.
 /// </summary>
-public ref struct PciFunctionEnumerator
+internal ref struct PciFunctionEnumerator
 {
     private uint _bus;
     private uint _dev;
@@ -196,7 +196,7 @@ public ref struct PciFunctionEnumerator
 }
 
 /// <summary>PCI configuration space bus enumeration and ECAM/legacy I/O access.</summary>
-public static unsafe class PciBus
+internal static unsafe class PciBus
 {
     private const uint XhciClassCode = 0x0C0330;
 

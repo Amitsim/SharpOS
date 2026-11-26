@@ -14,7 +14,7 @@ namespace SharpKernel.Memory;
 
 /// <summary>Reference-counted physical frame collection used for shared memory, DMA buffers, BAR mappings, and surfaces.</summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct MemoryObject
+internal unsafe struct MemoryObject
 {
     public const ulong MaxPagesPerObject = 8192; // 32 MiB
 

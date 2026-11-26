@@ -4,7 +4,7 @@ namespace SharpKernel.Memory;
 /// Safe user-mode virtual address validation and page-by-page copy helpers.
 /// Unifies read/write range validation and CopyIn/CopyOut across ring operations.
 /// </summary>
-public static unsafe class UserMemory
+internal static unsafe class UserMemory
 {
     /// <summary>Validates that the entire user range is within user space and mapped readable.</summary>
     public static bool IsReadable(PhysicalAddress pml4, VirtualAddress address, ulong byteLength) =>

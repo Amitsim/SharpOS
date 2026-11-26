@@ -11,7 +11,7 @@ namespace SharpKernel.Devices;
 /// Keyboard input event queued by PS/2 or USB HID drivers.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct KeyEvent
+internal struct KeyEvent
 {
     /// <summary>Event kind (<see cref="InputRouter.EventKeyDown"/> or <see cref="InputRouter.EventKeyUp"/>).</summary>
     public uint Type;
@@ -32,7 +32,7 @@ public struct KeyEvent
     }
 }
 /// <summary>PS/2 i8042 keyboard driver, scan-code translator, and unified PS/2 + USB HID event buffer.</summary>
-public static unsafe class Keyboard
+internal static unsafe class Keyboard
 {
     private const string LowerKeyMap = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
     private const string UpperKeyMap = "\0\0!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";

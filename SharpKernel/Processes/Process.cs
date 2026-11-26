@@ -19,7 +19,7 @@ internal struct ProcessExitRecord
 /// Kernel representation of a user-space process (address space, handle table, ring, and main thread).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct Process
+internal unsafe struct Process
 {
     public const ulong DefaultQuotaPages = 16384; // 64 MiB
     private const uint ExitRecordCapacity = 8;    // Power of two

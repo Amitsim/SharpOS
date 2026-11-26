@@ -7,7 +7,7 @@ using SharpKernel.Memory;
 namespace SharpKernel.Devices;
 
 /// <summary>Failure codes reported by the kernel xHCI host controller driver.</summary>
-public enum XhciError : uint
+internal enum XhciError : uint
 {
     None = 0,
     PagingNotActive = 1,
@@ -41,7 +41,7 @@ public enum XhciError : uint
 }
 
 /// <summary>Kernel xHCI host controller driver supporting polled USB HID boot keyboards.</summary>
-public static unsafe class Xhci
+internal static unsafe class Xhci
 {
     private const uint RingTrbs = 256; // One 4 KiB page per ring; last slot is Link TRB
     private const string LowerKeyMap = "abcdefghijklmnopqrstuvwxyz1234567890\n\0\b\t -=[]\\\0;'`,./";

@@ -10,7 +10,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Memory;
 
 /// <summary>Physical 4 KiB page-frame bitmap allocator.</summary>
-public static unsafe class PhysicalMemoryAllocator
+internal static unsafe class PhysicalMemoryAllocator
 {
     public const ulong PageSize = 4096;
     private const ulong MaxInitialArenaPages = 16384; // 64 MiB claimed from UEFI before ExitBootServices

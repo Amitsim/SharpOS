@@ -7,7 +7,7 @@ using SharpKernel.Memory;
 namespace SharpKernel.Cpu;
 
 /// <summary>Symmetric multiprocessing (SMP) application-processor startup via INIT-SIPI-SIPI trampoline.</summary>
-public static unsafe class Smp
+internal static unsafe class Smp
 {
     public const uint MaxCpus = 16;
 
