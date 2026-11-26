@@ -680,7 +680,7 @@ public static unsafe class Scheduler
 
         if (next->FsBase != cpu->CurrentFsBase)
         {
-            Processor.Wrmsr(0xC0000100, next->FsBase);
+            Processor.WriteMsr(Msr.FsBase, next->FsBase);
             cpu->CurrentFsBase = next->FsBase;
         }
 

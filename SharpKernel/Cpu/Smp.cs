@@ -135,8 +135,8 @@ public static unsafe class Smp
     private static void ApEntry()
     {
         PerCpu* cpu = s_pendingAp;
-        Processor.Wrmsr(0xC0000101, (ulong)cpu);
-        Processor.Wrmsr(0xC0000102, 0);
+        Processor.WriteMsr(Msr.GsBase, (ulong)cpu);
+        Processor.WriteMsr(Msr.KernelGsBase, 0);
         Processor.InitializeAp(cpu);
         LocalApic.InitializeApplicationProcessor();
         Processor.Xchg(&cpu->ApplicationProcessorReady, 1);

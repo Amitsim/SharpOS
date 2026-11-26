@@ -26,7 +26,7 @@ public static unsafe class LocalApic
 
     private static uint ReadLapic(uint register) => Mmio.ReadUInt32(s_lapicBase, register);
     private static void WriteLapic(uint register, uint value) => Mmio.WriteUInt32(s_lapicBase, register, value);
-    internal static void SignalEndOfInterrupt() => Mmio.WriteUInt32(s_lapicBase, 0xB0, 0);
+    internal static void SignalEndOfInterrupt() => WriteLapic(LapicRegister.EndOfInterrupt, 0);
 
     private static uint ReadIOApic(byte* ioapic, uint reg)
     {
@@ -50,20 +50,20 @@ public static unsafe class LocalApic
             return false;
         }
 
-        ulong apicBaseMsr = Processor.Rdmsr(0x1B);
+        ulong apicBaseMsr = Processor.ReadMsr(Msr.ApicBase);
         if ((apicBaseMsr & 0x400) != 0)
         {
-            Processor.Wrmsr(0x1B, apicBaseMsr & ~0xC00UL);
+            Processor.WriteMsr(Msr.ApicBase, apicBaseMsr & ~0xC00UL);
             apicBaseMsr &= ~0x400UL;
         }
-        Processor.Wrmsr(0x1B, apicBaseMsr | 0x800UL);
+        Processor.WriteMsr(Msr.ApicBase, apicBaseMsr | 0x800UL);
 
         BaseAddress = apicBaseMsr & 0x000FFFFFFFFFF000UL;
         s_lapicBase = (byte*)BaseAddress;
 
-        WriteLapic(0x80, 0);
-        WriteLapic(0xF0, 0x100u | SpuriousVector);
-        BootstrapApicId = ReadLapic(0x20) >> 24;
+        WriteLapic(LapicRegister.TaskPriority, 0);
+        WriteLapic(LapicRegister.SpuriousInterrupt, 0x100u | SpuriousVector);
+        BootstrapApicId = ReadLapic(LapicRegister.Id) >> 24;
         Processor.BootstrapProcessor->ApicId = BootstrapApicId;
 
         if (!CalibrateTimer())
@@ -88,12 +88,12 @@ public static unsafe class LocalApic
 
         Processor.WritePortByte(0xA1, 0xFF);
         Processor.WritePortByte(0x21, 0xFF); // Disable legacy 8259 PIC
-        WriteLapic(0x350, 0x10000);
-        WriteLapic(0x360, 0x10000);
+        WriteLapic(LapicRegister.LvtLint0, LapicTimerMode.Masked);
+        WriteLapic(LapicRegister.LvtLint1, LapicTimerMode.Masked);
 
-        WriteLapic(0x3E0, 3);
-        WriteLapic(0x320, 0x20000u | TimerVector);
-        WriteLapic(0x380, (uint)(TimerCountsPerMillisecond * 10));
+        WriteLapic(LapicRegister.DivideConfiguration, 3);
+        WriteLapic(LapicRegister.LvtTimer, LapicTimerMode.Periodic | TimerVector);
+        WriteLapic(LapicRegister.InitialCount, (uint)(TimerCountsPerMillisecond * 10));
 
         IsActive = true;
         if (kbdRouted)
@@ -109,17 +109,17 @@ public static unsafe class LocalApic
 
     internal static void InitializeApplicationProcessor()
     {
-        ulong msr = Processor.Rdmsr(0x1B);
+        ulong msr = Processor.ReadMsr(Msr.ApicBase);
         if ((msr & 0x400) != 0)
         {
-            Processor.Wrmsr(0x1B, msr & ~0xC00UL);
+            Processor.WriteMsr(Msr.ApicBase, msr & ~0xC00UL);
         }
-        Processor.Wrmsr(0x1B, (BaseAddress & 0x000FFFFFFFFFF000UL) | 0x800UL);
+        Processor.WriteMsr(Msr.ApicBase, (BaseAddress & 0x000FFFFFFFFFF000UL) | 0x800UL);
 
-        WriteLapic(0x80, 0);
-        WriteLapic(0xF0, 0x100u | SpuriousVector);
-        WriteLapic(0x350, 0x10000);
-        WriteLapic(0x360, 0x10000);
+        WriteLapic(LapicRegister.TaskPriority, 0);
+        WriteLapic(LapicRegister.SpuriousInterrupt, 0x100u | SpuriousVector);
+        WriteLapic(LapicRegister.LvtLint0, LapicTimerMode.Masked);
+        WriteLapic(LapicRegister.LvtLint1, LapicTimerMode.Masked);
 
         if (IsTickless)
         {
@@ -127,9 +127,9 @@ public static unsafe class LocalApic
             return;
         }
 
-        WriteLapic(0x3E0, 3);
-        WriteLapic(0x320, 0x20000u | TimerVector);
-        WriteLapic(0x380, (uint)(TimerCountsPerMillisecond * 10));
+        WriteLapic(LapicRegister.DivideConfiguration, 3);
+        WriteLapic(LapicRegister.LvtTimer, LapicTimerMode.Periodic | TimerVector);
+        WriteLapic(LapicRegister.InitialCount, (uint)(TimerCountsPerMillisecond * 10));
     }
 
     /// <summary>Switches the LAPIC timer from periodic 100 Hz mode into tickless one-shot or TSC-deadline mode.</summary>
@@ -159,7 +159,7 @@ public static unsafe class LocalApic
 
         if (UsesTscDeadline)
         {
-            Processor.Wrmsr(0x6E0, tsc);
+            Processor.WriteMsr(Msr.TscDeadline, tsc);
             return;
         }
 
@@ -171,14 +171,14 @@ public static unsafe class LocalApic
         ulong counts = delta * TimerCountsPerMillisecond / khz;
         if (counts < 1) counts = 1;
         if (counts > 0xFFFFFFFFu) counts = 0xFFFFFFFFu;
-        WriteLapic(0x380, (uint)counts);
+        WriteLapic(LapicRegister.InitialCount, (uint)counts);
     }
 
     internal static void Disarm()
     {
         if (!IsTickless) return;
-        if (UsesTscDeadline) Processor.Wrmsr(0x6E0, 0);
-        else WriteLapic(0x380, 0);
+        if (UsesTscDeadline) Processor.WriteMsr(Msr.TscDeadline, 0);
+        else WriteLapic(LapicRegister.InitialCount, 0);
     }
 
     /// <summary>Sends a fixed inter-processor interrupt with <paramref name="vector"/> to <paramref name="apicId"/>.</summary>
@@ -188,8 +188,8 @@ public static unsafe class LocalApic
         using (Locks.Ipi.Enter())
         {
             WaitIcrIdle();
-            WriteLapic(0x310, apicId << 24);
-            WriteLapic(0x300, 0x4000u | vector);
+            WriteLapic(LapicRegister.IcrHigh, apicId << 24);
+            WriteLapic(LapicRegister.IcrLow, 0x4000u | vector);
         }
     }
 
@@ -200,7 +200,7 @@ public static unsafe class LocalApic
         using (Locks.Ipi.Enter())
         {
             WaitIcrIdle();
-            WriteLapic(0x300, 0x40000u | 0x4000u | vector);
+            WriteLapic(LapicRegister.IcrLow, 0x40000u | 0x4000u | vector);
         }
     }
 
@@ -211,7 +211,7 @@ public static unsafe class LocalApic
         using (Locks.Ipi.Enter())
         {
             WaitIcrIdle();
-            WriteLapic(0x300, 0xC0000u | 0x4000u | vector);
+            WriteLapic(LapicRegister.IcrLow, 0xC0000u | 0x4000u | vector);
         }
     }
 
@@ -220,15 +220,15 @@ public static unsafe class LocalApic
         using (Locks.Ipi.Enter())
         {
             WaitIcrIdle();
-            WriteLapic(0x310, apicId << 24);
-            WriteLapic(0x300, icrLow);
+            WriteLapic(LapicRegister.IcrHigh, apicId << 24);
+            WriteLapic(LapicRegister.IcrLow, icrLow);
         }
     }
 
     internal static void SendNmiToOtherProcessors()
     {
         WaitIcrIdle();
-        WriteLapic(0x300, 0xC0000u | 0x4000u | 0x400u);
+        WriteLapic(LapicRegister.IcrLow, 0xC0000u | 0x4000u | 0x400u);
     }
 
     /// <summary>Busy-waits for <paramref name="microseconds"/> using the calibrated TSC.</summary>
@@ -242,11 +242,11 @@ public static unsafe class LocalApic
 
     private static void SetTimerMode()
     {
-        WriteLapic(0x320, 0x10000u | TimerVector);
-        WriteLapic(0x380, 0);
-        WriteLapic(0x3E0, 3);
-        WriteLapic(0x320, (UsesTscDeadline ? 0x40000u : 0u) | TimerVector);
-        ReadLapic(0x320);
+        WriteLapic(LapicRegister.LvtTimer, LapicTimerMode.Masked | TimerVector);
+        WriteLapic(LapicRegister.InitialCount, 0);
+        WriteLapic(LapicRegister.DivideConfiguration, 3);
+        WriteLapic(LapicRegister.LvtTimer, (UsesTscDeadline ? LapicTimerMode.TscDeadline : LapicTimerMode.OneShot) | TimerVector);
+        ReadLapic(LapicRegister.LvtTimer);
         uint barrier = 0;
         Processor.Xchg(&barrier, 0); // Serializes LVT write before first arm
     }
@@ -254,7 +254,7 @@ public static unsafe class LocalApic
     private static void WaitIcrIdle()
     {
         TscDeadline timeout = TscDeadline.AfterMilliseconds(200);
-        while ((ReadLapic(0x300) & 0x1000) != 0)
+        while ((ReadLapic(LapicRegister.IcrLow) & 0x1000) != 0)
         {
             if (timeout.IsExpired) break;
         }
@@ -292,8 +292,8 @@ public static unsafe class LocalApic
 
     private static bool CalibrateTimer()
     {
-        WriteLapic(0x3E0, 3);
-        WriteLapic(0x320, 0x10000u | TimerVector);
+        WriteLapic(LapicRegister.DivideConfiguration, 3);
+        WriteLapic(LapicRegister.LvtTimer, LapicTimerMode.Masked | TimerVector);
         ulong countsPerMs = 0;
 
         uint pmPort = Acpi.PowerManagementTimerPort;
@@ -302,7 +302,7 @@ public static unsafe class LocalApic
             ushort port = (ushort)pmPort;
             uint t0 = Processor.ReadPortUInt32(port) & 0xFFFFFF;
             ulong startTsc = Processor.Rdtsc();
-            WriteLapic(0x380, 0xFFFFFFFFu);
+            WriteLapic(LapicRegister.InitialCount, 0xFFFFFFFFu);
 
             TscDeadline timeout = TscDeadline.AfterMilliseconds(2000);
             bool completed = true;
@@ -312,8 +312,8 @@ public static unsafe class LocalApic
             }
 
             ulong endTsc = Processor.Rdtsc();
-            uint current = ReadLapic(0x390);
-            WriteLapic(0x380, 0);
+            uint current = ReadLapic(LapicRegister.CurrentCount);
+            WriteLapic(LapicRegister.InitialCount, 0);
 
             if (completed)
             {
@@ -333,17 +333,17 @@ public static unsafe class LocalApic
 
             ulong startTick = Processor.Ticks;
             ulong startTsc = Processor.Rdtsc();
-            WriteLapic(0x380, 0xFFFFFFFFu);
+            WriteLapic(LapicRegister.InitialCount, 0xFFFFFFFFu);
 
             TscDeadline measureLimit = TscDeadline.AfterMilliseconds(2000);
             while (Processor.Ticks - startTick < 2)
             {
-                if (measureLimit.IsExpired) { WriteLapic(0x380, 0); return false; }
+                if (measureLimit.IsExpired) { WriteLapic(LapicRegister.InitialCount, 0); return false; }
             }
 
             ulong endTsc = Processor.Rdtsc();
-            uint current = ReadLapic(0x390);
-            WriteLapic(0x380, 0);
+            uint current = ReadLapic(LapicRegister.CurrentCount);
+            WriteLapic(LapicRegister.InitialCount, 0);
             countsPerMs = (0xFFFFFFFFu - current) / 20;
             TscFrequencyKilohertz = (endTsc - startTsc) / 20;
         }

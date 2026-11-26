@@ -59,6 +59,16 @@ public static unsafe class PageTables
     private const ulong OwnedBit = 1UL << 9;      // Software AVL bit: process owns and frees this frame
     private const ulong NoExecuteBit = 1UL << 63;
 
+    // Cache, attribute, and combined page-table entry masks
+    private const ulong GlobalBit          = 0x100UL;
+    private const ulong WriteThroughBit    = 0x08UL;
+    private const ulong CacheDisableBit    = 0x10UL;
+    private const ulong UncachedFlags      = WriteThroughBit | CacheDisableBit; // PCD | PWT (0x18)
+    private const ulong BootPage2MbFlags   = PresentBit | WriteBit | LargePageBit | GlobalBit; // 0x183
+    private const ulong PageAttributeMask  = GlobalBit | UncachedFlags; // 0x118
+    private const ulong LargePage1GbMask   = LargePageBit | PresentBit; // 0x81
+    private const ulong PteFlagMask        = WriteBit | UncachedFlags;  // 0x1A
+
     private const uint MaxPcid = 64;
 
     private struct AddressSpaceInfo
@@ -150,7 +160,7 @@ public static unsafe class PageTables
                 }
 
                 // Present | Writable | 2 MiB Page | Global
-                ((ulong*)pd)[entry] = physAddr | 0x183UL | cacheAttr;
+                ((ulong*)pd)[entry] = physAddr | BootPage2MbFlags | cacheAttr;
             }
         }
 
@@ -414,12 +424,12 @@ public static unsafe class PageTables
                     ulong entry = *pde;
                     if ((entry & PresentBit) == 0)
                     {
-                        *pde = cursor | 0x83UL | 0x18UL;
+                        *pde = cursor | PresentBit | WriteBit | LargePageBit | UncachedFlags;
                         cursor += 0x200000UL;
                         continue;
                     }
 
-                    if ((entry & LargePageBit) != 0 && (entry & 0x18UL) == 0x18UL)
+                    if ((entry & LargePageBit) != 0 && (entry & UncachedFlags) == UncachedFlags)
                     {
                         cursor += 0x200000UL;
                         continue;
@@ -513,7 +523,7 @@ public static unsafe class PageTables
             if ((flags & UserMappingFlags.Write) != 0) pte |= WriteBit;
             if ((flags & UserMappingFlags.Owned) != 0) pte |= OwnedBit;
             if ((flags & UserMappingFlags.Executable) == 0) pte |= NoExecuteBit;
-            if ((flags & UserMappingFlags.Uncached) != 0) pte |= 0x18UL;
+            if ((flags & UserMappingFlags.Uncached) != 0) pte |= UncachedFlags;
 
             ulong index = (virtualAddress.Value >> 12) & 511;
             ulong previous = l1[index];
@@ -629,7 +639,7 @@ public static unsafe class PageTables
 
         ulong index = (virtualAddress.Value >> 12) & 511;
         ulong previous = pt[index];
-        pt[index] = physicalAddress.Value | ((ulong)flags & 0x1AUL) | PresentBit;
+        pt[index] = physicalAddress.Value | ((ulong)flags & PteFlagMask) | PresentBit;
 
         Processor.Invlpg(virtualAddress.Value);
         if ((previous & PresentBit) != 0)
@@ -761,7 +771,7 @@ public static unsafe class PageTables
         if (pdpt == null) return null;
 
         ulong pdptIndex = (addr >> 30) & 511;
-        if ((pdpt[pdptIndex] & 0x81UL) == 0x81UL) return null;
+        if ((pdpt[pdptIndex] & LargePage1GbMask) == LargePage1GbMask) return null;
 
         ulong* pd = GetNextTable(pdpt, pdptIndex, createMissing);
         return pd == null ? null : pd + ((addr >> 21) & 511);
@@ -790,7 +800,7 @@ public static unsafe class PageTables
         if (splitPt == 0) return null;
 
         ulong basePhys = entry & AddressMask2Mb;
-        ulong attributes = entry & 0x118UL; // Preserve PWT / PCD / Global
+        ulong attributes = entry & PageAttributeMask; // Preserve PWT / PCD / Global
         ulong* entries = (ulong*)splitPt;
         for (ulong i = 0; i < 512; i++)
         {
@@ -805,7 +815,7 @@ public static unsafe class PageTables
     private static bool IsAlreadyUncachedIdentity(PhysicalAddress addr) =>
         TryTranslate(KernelPml4, new VirtualAddress(addr.Value), out PhysicalAddress phys, out ulong flags) &&
         phys.AlignDown(PhysicalMemoryAllocator.PageSize) == addr &&
-        (flags & 0x18UL) == 0x18UL;
+        (flags & UncachedFlags) == UncachedFlags;
 
     private static bool IsCacheableRam(EfiMemoryMap map, ulong addr)
     {

@@ -43,15 +43,15 @@ public static unsafe class Clock
             return;
         }
 
-        ulong aperfStart = Processor.Rdmsr(0xE8);
-        ulong mperfStart = Processor.Rdmsr(0xE7);
+        ulong aperfStart = Processor.ReadMsr(Msr.Aperf);
+        ulong mperfStart = Processor.ReadMsr(Msr.Mperf);
         ulong deadline = Processor.Rdtsc() + TscFrequencyKilohertz * 100;
         while (Processor.Rdtsc() < deadline)
         {
         }
 
-        ulong deltaAperf = Processor.Rdmsr(0xE8) - aperfStart;
-        ulong deltaMperf = Processor.Rdmsr(0xE7) - mperfStart;
+        ulong deltaAperf = Processor.ReadMsr(Msr.Aperf) - aperfStart;
+        ulong deltaMperf = Processor.ReadMsr(Msr.Mperf) - mperfStart;
         if (deltaMperf == 0)
         {
             KernelConsole.Write("  MPERF did not move\n");

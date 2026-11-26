@@ -113,9 +113,9 @@ public static unsafe class Processor
     /// <summary>Reads the 64-bit CPU timestamp counter (<c>RDTSC</c>).</summary>
     public static ulong Rdtsc() => ((delegate* unmanaged<ulong>)StubAt(0xA0))();
     /// <summary>Reads a 64-bit model-specific register (<c>RDMSR</c>).</summary>
-    public static ulong Rdmsr(uint msr) => ((delegate* unmanaged<uint, ulong>)StubAt(0xB0))(msr);
+    public static ulong ReadMsr(uint msr) => ((delegate* unmanaged<uint, ulong>)StubAt(0xB0))(msr);
     /// <summary>Writes a 64-bit model-specific register (<c>WRMSR</c>).</summary>
-    public static void Wrmsr(uint msr, ulong value) => ((delegate* unmanaged<uint, ulong, void>)StubAt(0xC0))(msr, value);
+    public static void WriteMsr(uint msr, ulong value) => ((delegate* unmanaged<uint, ulong, void>)StubAt(0xC0))(msr, value);
     /// <summary>Reads a 32-bit doubleword from an x86 I/O port.</summary>
     public static uint ReadPortUInt32(ushort port) => ((delegate* unmanaged<uint, uint>)StubAt(0xD0))(port);
     /// <summary>Writes a 32-bit doubleword to an x86 I/O port.</summary>
@@ -416,8 +416,8 @@ public static unsafe class Processor
         ((delegate* unmanaged<void*, void>)StubAt(0x40))(idtr);
 
         Ltr(0x28);
-        Wrmsr(0xC0000101, (ulong)BootstrapProcessor);
-        Wrmsr(0xC0000102, 0);
+        WriteMsr(Msr.GsBase, (ulong)BootstrapProcessor);
+        WriteMsr(Msr.KernelGsBase, 0);
         IsGsReady = true;
 
         EnableSyscallAndNx();
@@ -431,7 +431,7 @@ public static unsafe class Processor
         ((delegate* unmanaged<void*, void>)StubAt(0x40))((byte*)cpu->Gdt + 0x120);
         Ltr(0x28);
         EnableSyscallAndNx();
-        Wrmsr(0xC0000100, 0);
+        WriteMsr(Msr.FsBase, 0);
         ConfigurePat();
         if (PageTables.IsPcidEnabled)
         {
@@ -441,16 +441,16 @@ public static unsafe class Processor
 
     private static void EnableSyscallAndNx()
     {
-        Wrmsr(0xC0000080, Rdmsr(0xC0000080) | 1UL | (1UL << 11));
-        Wrmsr(0xC0000081, (0x10UL << 48) | (0x08UL << 32));
-        Wrmsr(0xC0000082, (ulong)(s_codePage + Syscall.EntryOffset));
-        Wrmsr(0xC0000084, 0x44700);
+        WriteMsr(Msr.Efer, ReadMsr(Msr.Efer) | 1UL | (1UL << 11));
+        WriteMsr(Msr.Star, (0x10UL << 48) | (0x08UL << 32));
+        WriteMsr(Msr.Lstar, (ulong)(s_codePage + Syscall.EntryOffset));
+        WriteMsr(Msr.Sfmask, 0x44700);
     }
 
     private static void ConfigurePat()
     {
-        ulong pat = Rdmsr(0x277);
-        Wrmsr(0x277, (pat & ~0xFF00UL) | 0x0100UL); // PA1: WT -> WC
+        ulong pat = ReadMsr(Msr.Pat);
+        WriteMsr(Msr.Pat, (pat & ~0xFF00UL) | 0x0100UL); // PA1: WT -> WC
         Wbinvd();
     }
 
