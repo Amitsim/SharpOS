@@ -9,7 +9,7 @@ namespace SharpKernel.Cpu;
 
 internal static unsafe class Syscall
 {
-    public const ulong EntryOffset = 0x680;
+    public const ulong EntryOffset = (ulong)StubOffset.SyscallEntry;
     public const ulong DoorbellNumber = 0x100;
     public const ulong DoorbellWaitNumber = 0x101;
 

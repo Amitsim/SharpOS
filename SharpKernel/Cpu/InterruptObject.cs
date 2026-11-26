@@ -16,7 +16,7 @@ internal unsafe struct InterruptObject
 {
     public const uint FirstVector = 64;
     public const uint VectorCount = 64;     // 0x40..0x7F (< 128 so ISR stubs can use push imm8)
-    public const ulong StubBaseOffset = 0x900;
+    public const ulong StubBaseOffset = (ulong)StubOffset.MsixIsrBase;
 
     private static InterruptObject* s_pool;
     public static ulong StrayCount { get; set; }

@@ -595,7 +595,7 @@ public static unsafe class Scheduler
         ulong deadline = 0;
         if (running->IsIdle == 0 && (cpu->RunQueueLength != 0 || running->IsUser != 0))
         {
-            deadline = Processor.Rdtsc() + SliceMilliseconds * Clock.TscFrequencyKilohertz;
+            deadline = Processor.ReadTsc() + SliceMilliseconds * Clock.TscFrequencyKilohertz;
         }
 
         Thread* earliestSleeper = cpu->TimerHead;
@@ -629,7 +629,7 @@ public static unsafe class Scheduler
         }
 
         ulong flags = SpinLock.Acquire(&cpu->RunQueueLock);
-        ulong now = Processor.Rdtsc();
+        ulong now = Processor.ReadTsc();
 
         while (cpu->TimerHead != null && cpu->TimerHead->WakeTsc <= now)
         {
@@ -726,7 +726,7 @@ public static unsafe class Scheduler
         }
 
         Thread* current = Current;
-        ulong wakeTsc = Processor.Rdtsc() + (ulong)milliseconds * Clock.TscFrequencyKilohertz;
+        ulong wakeTsc = Processor.ReadTsc() + (ulong)milliseconds * Clock.TscFrequencyKilohertz;
         PerCpu* cpu = LockHomeQueue(current, out ulong flags);
         current->WakeTsc = wakeTsc;
         current->State = ThreadState.Sleeping;

@@ -69,66 +69,66 @@ public static unsafe class Perf
 
     private static ulong BenchRdtsc()
     {
-        ulong start = Processor.Rdtsc();
-        for (int i = 0; i < 10000; i++) Processor.Rdtsc();
-        return Processor.Rdtsc() - start;
+        ulong start = Processor.ReadTsc();
+        for (int i = 0; i < 10000; i++) Processor.ReadTsc();
+        return Processor.ReadTsc() - start;
     }
 
     private static ulong BenchYield()
     {
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 1000; i++) Scheduler.Yield();
-        return Processor.Rdtsc() - start;
+        return Processor.ReadTsc() - start;
     }
 
     private static ulong BenchMutex()
     {
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 100000; i++)
         {
             using (Mutex.Enter(s_mutex)) { }
         }
-        return Processor.Rdtsc() - start;
+        return Processor.ReadTsc() - start;
     }
 
     private static ulong BenchHeap()
     {
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 10000; i++)
         {
             void* p = KernelHeap.Allocate(4096);
             KernelHeap.Free(p);
         }
-        return Processor.Rdtsc() - start;
+        return Processor.ReadTsc() - start;
     }
 
     private static ulong BenchSmallCopy()
     {
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 100000; i++) MemoryOperations.Copy(s_bufferB, s_bufferA, 112);
-        return Processor.Rdtsc() - start;
+        return Processor.ReadTsc() - start;
     }
 
     private static ulong BenchLargeCopy()
     {
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 8; i++) MemoryOperations.Copy(s_bufferB, s_bufferA, 1UL << 20);
-        return Processor.Rdtsc() - start;
+        return Processor.ReadTsc() - start;
     }
 
     private static ulong BenchFill()
     {
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 8; i++) MemoryOperations.Fill(s_bufferB, 0x5A, 1UL << 20);
-        return Processor.Rdtsc() - start;
+        return Processor.ReadTsc() - start;
     }
 
     private static ulong BenchZeroPages()
     {
         var addr = new PhysicalAddress((ulong)s_bufferB);
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 8; i++) PhysicalMemoryAllocator.ZeroPages(addr, BufferPages);
-        return Processor.Rdtsc() - start;
+        return Processor.ReadTsc() - start;
     }
 
     private static void RunCpuBenchmarks()
@@ -236,14 +236,14 @@ public static unsafe class Perf
 
             for (int r = 0; r < 5; r++)
             {
-                ulong start = Processor.Rdtsc();
+                ulong start = Processor.ReadTsc();
                 MemoryOperations.Copy(dst, src, bytes);
-                ulong elapsed = Processor.Rdtsc() - start;
+                ulong elapsed = Processor.ReadTsc() - start;
                 if (elapsed < bestRam) bestRam = elapsed;
 
-                start = Processor.Rdtsc();
+                start = Processor.ReadTsc();
                 FramebufferConsole.Blit(0, 0, (int)w, (int)h, src, (uint)w);
-                elapsed = Processor.Rdtsc() - start;
+                elapsed = Processor.ReadTsc() - start;
                 if (elapsed < bestFb) bestFb = elapsed;
             }
 
@@ -269,12 +269,12 @@ public static unsafe class Perf
     private static void RunConsoleBenchmark()
     {
         KernelConsole.Clear();
-        ulong start = Processor.Rdtsc();
+        ulong start = Processor.ReadTsc();
         for (int i = 0; i < 200; i++)
         {
             KernelConsole.Write("0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789 ABCDEFGHIJKLMNOP\n");
         }
-        ulong cycles = Processor.Rdtsc() - start;
+        ulong cycles = Processor.ReadTsc() - start;
         KernelConsole.Clear();
         ReportPerOp("console line (~90 chars)", cycles, 200);
     }

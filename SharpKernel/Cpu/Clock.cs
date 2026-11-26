@@ -18,14 +18,14 @@ public static unsafe class Clock
     /// <summary>Anchors the TSC clock origin to preserve continuity with early PIT/LAPIC ticks.</summary>
     public static void Initialize()
     {
-        TscOrigin = Processor.Rdtsc() - Processor.EarlyTicks * 10 * TscFrequencyKilohertz;
+        TscOrigin = Processor.ReadTsc() - Processor.EarlyTicks * 10 * TscFrequencyKilohertz;
         IsReady = true;
     }
 
     /// <summary>Returns elapsed kernel uptime in milliseconds.</summary>
     public static ulong GetMilliseconds()
     {
-        ulong now = Processor.Rdtsc();
+        ulong now = Processor.ReadTsc();
         return now > TscOrigin ? (now - TscOrigin) / TscFrequencyKilohertz : 0;
     }
 
@@ -45,8 +45,8 @@ public static unsafe class Clock
 
         ulong aperfStart = Processor.ReadMsr(Msr.Aperf);
         ulong mperfStart = Processor.ReadMsr(Msr.Mperf);
-        ulong deadline = Processor.Rdtsc() + TscFrequencyKilohertz * 100;
-        while (Processor.Rdtsc() < deadline)
+        ulong deadline = Processor.ReadTsc() + TscFrequencyKilohertz * 100;
+        while (Processor.ReadTsc() < deadline)
         {
         }
 
@@ -78,11 +78,11 @@ public readonly struct TscDeadline
 
     /// <summary>Creates a deadline that expires after <paramref name="milliseconds"/> ms.</summary>
     public static TscDeadline AfterMilliseconds(ulong milliseconds) =>
-        new(Processor.Rdtsc() + milliseconds * Clock.TscFrequencyKilohertz);
+        new(Processor.ReadTsc() + milliseconds * Clock.TscFrequencyKilohertz);
 
     /// <summary>Creates a deadline that expires after <paramref name="microseconds"/> us.</summary>
     public static TscDeadline AfterMicroseconds(ulong microseconds) =>
-        new(Processor.Rdtsc() + (microseconds * Clock.TscFrequencyKilohertz) / 1000);
+        new(Processor.ReadTsc() + (microseconds * Clock.TscFrequencyKilohertz) / 1000);
 
-    public bool IsExpired => Processor.Rdtsc() >= _deadlineTsc;
+    public bool IsExpired => Processor.ReadTsc() >= _deadlineTsc;
 }

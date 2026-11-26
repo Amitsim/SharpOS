@@ -148,7 +148,7 @@ public static unsafe class LocalApic
         Processor.Cli();
         SetTimerMode();
         IsTickless = true;
-        ArmAt(Processor.Rdtsc());
+        ArmAt(Processor.ReadTsc());
         Processor.RestoreFlags(flags);
         return true;
     }
@@ -163,7 +163,7 @@ public static unsafe class LocalApic
             return;
         }
 
-        ulong now = Processor.Rdtsc();
+        ulong now = Processor.ReadTsc();
         ulong khz = Clock.TscFrequencyKilohertz;
         ulong delta = tsc > now ? tsc - now : 0;
         if (delta > 100 * khz) delta = 100 * khz;
@@ -301,7 +301,7 @@ public static unsafe class LocalApic
         {
             ushort port = (ushort)pmPort;
             uint t0 = Processor.ReadPortUInt32(port) & 0xFFFFFF;
-            ulong startTsc = Processor.Rdtsc();
+            ulong startTsc = Processor.ReadTsc();
             WriteLapic(LapicRegister.InitialCount, 0xFFFFFFFFu);
 
             TscDeadline timeout = TscDeadline.AfterMilliseconds(2000);
@@ -311,7 +311,7 @@ public static unsafe class LocalApic
                 if (timeout.IsExpired) { completed = false; break; }
             }
 
-            ulong endTsc = Processor.Rdtsc();
+            ulong endTsc = Processor.ReadTsc();
             uint current = ReadLapic(LapicRegister.CurrentCount);
             WriteLapic(LapicRegister.InitialCount, 0);
 
@@ -332,7 +332,7 @@ public static unsafe class LocalApic
             }
 
             ulong startTick = Processor.Ticks;
-            ulong startTsc = Processor.Rdtsc();
+            ulong startTsc = Processor.ReadTsc();
             WriteLapic(LapicRegister.InitialCount, 0xFFFFFFFFu);
 
             TscDeadline measureLimit = TscDeadline.AfterMilliseconds(2000);
@@ -341,7 +341,7 @@ public static unsafe class LocalApic
                 if (measureLimit.IsExpired) { WriteLapic(LapicRegister.InitialCount, 0); return false; }
             }
 
-            ulong endTsc = Processor.Rdtsc();
+            ulong endTsc = Processor.ReadTsc();
             uint current = ReadLapic(LapicRegister.CurrentCount);
             WriteLapic(LapicRegister.InitialCount, 0);
             countsPerMs = (0xFFFFFFFFu - current) / 20;

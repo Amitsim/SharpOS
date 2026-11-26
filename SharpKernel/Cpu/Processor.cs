@@ -60,9 +60,9 @@ public static unsafe class Processor
     private static void* StubAt(int offset) => s_codePage + offset;
 
     // Fast per-CPU accessors embedded in machine code stubs
-    internal static PerCpu* Current => ((delegate* unmanaged<PerCpu*>)StubAt(0x440))();
-    public static Thread* CurrentThread => ((delegate* unmanaged<Thread*>)StubAt(0x450))();
-    private static uint ReadIrqDepth() => ((delegate* unmanaged<uint>)StubAt(0x460))();
+    internal static PerCpu* Current => ((delegate* unmanaged<PerCpu*>)StubAt(StubOffset.Current))();
+    public static Thread* CurrentThread => ((delegate* unmanaged<Thread*>)StubAt(StubOffset.CurrentThread))();
+    private static uint ReadIrqDepth() => ((delegate* unmanaged<uint>)StubAt(StubOffset.IrqDepth))();
     internal static void IrqEnter() { if (IsGsReady) Current->IrqDepth++; }
 
     internal static bool IsPml4InUse(ulong pml4)
@@ -85,68 +85,68 @@ public static unsafe class Processor
     // ------------------------------------------------------------ CPU Instruction Wrappers
 
     /// <summary>Clears the interrupt flag (<c>CLI</c>).</summary>
-    public static void Cli() => ((delegate* unmanaged<void>)StubAt(0x50))();
+    public static void Cli() => ((delegate* unmanaged<void>)StubAt(StubOffset.Cli))();
     /// <summary>Sets the interrupt flag (<c>STI</c>).</summary>
-    public static void Sti() => ((delegate* unmanaged<void>)StubAt(0x54))();
+    public static void Sti() => ((delegate* unmanaged<void>)StubAt(StubOffset.Sti))();
     /// <summary>Halts the CPU until the next enabled interrupt (<c>HLT</c>).</summary>
-    public static void Hlt() => ((delegate* unmanaged<void>)StubAt(0x58))();
+    public static void Hlt() => ((delegate* unmanaged<void>)StubAt(StubOffset.Hlt))();
     /// <summary>Triggers a software breakpoint trap (<c>INT 3</c>).</summary>
-    public static void Int3() => ((delegate* unmanaged<void>)StubAt(0x5C))();
+    public static void Int3() => ((delegate* unmanaged<void>)StubAt(StubOffset.Int3))();
     /// <summary>Writes a byte to an x86 I/O port.</summary>
-    public static void WritePortByte(ushort port, byte value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0x60))(port, value);
+    public static void WritePortByte(ushort port, byte value) => ((delegate* unmanaged<uint, uint, void>)StubAt(StubOffset.OutByte))(port, value);
     /// <summary>Reads a byte from an x86 I/O port.</summary>
-    public static byte ReadPortByte(ushort port) => ((delegate* unmanaged<uint, byte>)StubAt(0x70))(port);
+    public static byte ReadPortByte(ushort port) => ((delegate* unmanaged<uint, byte>)StubAt(StubOffset.InByte))(port);
     /// <summary>Reads control register CR0.</summary>
-    public static ulong ReadCr0() => ((delegate* unmanaged<ulong>)StubAt(0x470))();
+    public static ulong ReadCr0() => ((delegate* unmanaged<ulong>)StubAt(StubOffset.ReadCr0))();
     /// <summary>Reads the page-fault linear address in CR2.</summary>
-    public static ulong ReadCr2() => ((delegate* unmanaged<ulong>)StubAt(0x80))();
+    public static ulong ReadCr2() => ((delegate* unmanaged<ulong>)StubAt(StubOffset.ReadCr2))();
     /// <summary>Reads the active PML4 physical base address in CR3.</summary>
-    public static ulong ReadCr3() => ((delegate* unmanaged<ulong>)StubAt(0x88))();
+    public static ulong ReadCr3() => ((delegate* unmanaged<ulong>)StubAt(StubOffset.ReadCr3))();
     /// <summary>Reads control register CR4.</summary>
-    public static ulong ReadCr4() => ((delegate* unmanaged<ulong>)StubAt(0x478))();
+    public static ulong ReadCr4() => ((delegate* unmanaged<ulong>)StubAt(StubOffset.ReadCr4))();
     /// <summary>Writes CR3 to switch page tables or flush non-global TLB entries.</summary>
-    public static void WriteCr3(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(0x90))(value);
+    public static void WriteCr3(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(StubOffset.WriteCr3))(value);
     /// <summary>Writes control register CR4.</summary>
-    public static void WriteCr4(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(0x4F0))(value);
+    public static void WriteCr4(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(StubOffset.WriteCr4))(value);
     /// <summary>Emits a <c>PAUSE</c> spin-loop hint.</summary>
-    public static void Pause() => ((delegate* unmanaged<void>)StubAt(0x98))();
+    public static void Pause() => ((delegate* unmanaged<void>)StubAt(StubOffset.Pause))();
     /// <summary>Reads the 64-bit CPU timestamp counter (<c>RDTSC</c>).</summary>
-    public static ulong Rdtsc() => ((delegate* unmanaged<ulong>)StubAt(0xA0))();
+    public static ulong ReadTsc() => ((delegate* unmanaged<ulong>)StubAt(StubOffset.Rdtsc))();
     /// <summary>Reads a 64-bit model-specific register (<c>RDMSR</c>).</summary>
-    public static ulong ReadMsr(uint msr) => ((delegate* unmanaged<uint, ulong>)StubAt(0xB0))(msr);
+    public static ulong ReadMsr(uint msr) => ((delegate* unmanaged<uint, ulong>)StubAt(StubOffset.Rdmsr))(msr);
     /// <summary>Writes a 64-bit model-specific register (<c>WRMSR</c>).</summary>
-    public static void WriteMsr(uint msr, ulong value) => ((delegate* unmanaged<uint, ulong, void>)StubAt(0xC0))(msr, value);
+    public static void WriteMsr(uint msr, ulong value) => ((delegate* unmanaged<uint, ulong, void>)StubAt(StubOffset.Wrmsr))(msr, value);
     /// <summary>Reads a 32-bit doubleword from an x86 I/O port.</summary>
-    public static uint ReadPortUInt32(ushort port) => ((delegate* unmanaged<uint, uint>)StubAt(0xD0))(port);
+    public static uint ReadPortUInt32(ushort port) => ((delegate* unmanaged<uint, uint>)StubAt(StubOffset.InUInt32))(port);
     /// <summary>Writes a 32-bit doubleword to an x86 I/O port.</summary>
-    public static void WritePortUInt32(ushort port, uint value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0xE0))(port, value);
+    public static void WritePortUInt32(ushort port, uint value) => ((delegate* unmanaged<uint, uint, void>)StubAt(StubOffset.OutUInt32))(port, value);
     /// <summary>Invalidates the TLB entry for <paramref name="address"/> (<c>INVLPG</c>).</summary>
-    public static void Invlpg(ulong address) => ((delegate* unmanaged<ulong, void>)StubAt(0x48))(address);
+    public static void Invlpg(ulong address) => ((delegate* unmanaged<ulong, void>)StubAt(StubOffset.Invlpg))(address);
     /// <summary>Returns the current RFLAGS register value.</summary>
-    public static ulong SaveFlags() => ((delegate* unmanaged<ulong>)StubAt(0x20))();
+    public static ulong SaveFlags() => ((delegate* unmanaged<ulong>)StubAt(StubOffset.SaveFlags))();
     /// <summary>Restores the RFLAGS register value.</summary>
-    public static void RestoreFlags(ulong flags) => ((delegate* unmanaged<ulong, void>)StubAt(0x28))(flags);
+    public static void RestoreFlags(ulong flags) => ((delegate* unmanaged<ulong, void>)StubAt(StubOffset.RestoreFlags))(flags);
     /// <summary>Atomically exchanges <paramref name="value"/> with the 32-bit integer at <paramref name="ptr"/> and returns the previous value.</summary>
-    public static uint Xchg(uint* ptr, uint value) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x30))(ptr, value);
+    public static uint Xchg(uint* ptr, uint value) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(StubOffset.Xchg))(ptr, value);
     /// <summary>Triggers software interrupt 0x30 to enter the scheduler voluntarily.</summary>
-    public static void SoftYield() => ((delegate* unmanaged<void>)StubAt(0x38))();
+    public static void SoftYield() => ((delegate* unmanaged<void>)StubAt(StubOffset.SoftYield))();
     /// <summary>Loads the Task Register with <paramref name="selector"/> (<c>LTR</c>).</summary>
-    public static void Ltr(ushort selector) => ((delegate* unmanaged<uint, void>)StubAt(0x600))(selector);
+    public static void Ltr(ushort selector) => ((delegate* unmanaged<uint, void>)StubAt(StubOffset.Ltr))(selector);
 
     // MS x64 ABI helpers: arguments in rcx, rdx, r8
-    internal static void Memcpy(void* destination, void* source, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(0x480))(destination, source, count);
-    internal static void Memset(void* destination, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(0x490))(destination, value, count);
+    internal static void Memcpy(void* destination, void* source, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(StubOffset.Memcpy))(destination, source, count);
+    internal static void Memset(void* destination, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(StubOffset.Memset))(destination, value, count);
 
     /// <summary>Writes back and invalidates all CPU caches (<c>WBINVD</c>).</summary>
-    public static void Wbinvd() => ((delegate* unmanaged<void>)StubAt(0x4A0))();
+    public static void Wbinvd() => ((delegate* unmanaged<void>)StubAt(StubOffset.Wbinvd))();
     /// <summary>Atomically adds <paramref name="delta"/> to the 64-bit value at <paramref name="ptr"/> and returns the previous value.</summary>
-    public static ulong Xadd(ulong* ptr, ulong delta) => ((delegate* unmanaged<ulong*, ulong, ulong>)StubAt(0x4B0))(ptr, delta);
+    public static ulong Xadd(ulong* ptr, ulong delta) => ((delegate* unmanaged<ulong*, ulong, ulong>)StubAt(StubOffset.Xadd64))(ptr, delta);
     /// <summary>Atomically adds <paramref name="delta"/> to the 32-bit value at <paramref name="ptr"/> and returns the previous value.</summary>
-    public static uint Xadd(uint* ptr, uint delta) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x4C0))(ptr, delta);
+    public static uint Xadd(uint* ptr, uint delta) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(StubOffset.Xadd32))(ptr, delta);
     /// <summary>Executes <c>CPUID</c> for <paramref name="leaf"/> and writes EAX/EBX/ECX/EDX to <paramref name="results"/>.</summary>
-    public static void Cpuid(uint leaf, uint* results) => ((delegate* unmanaged<uint, uint*, void>)StubAt(0x4D0))(leaf, results);
+    public static void Cpuid(uint leaf, uint* results) => ((delegate* unmanaged<uint, uint*, void>)StubAt(StubOffset.Cpuid))(leaf, results);
     /// <summary>Switches RSP to <paramref name="top"/> and invokes <paramref name="entry"/>.</summary>
-    public static void CallOnStack(ulong top, void* entry) => ((delegate* unmanaged<ulong, void*, void>)StubAt(0xF0))(top, entry);
+    public static void CallOnStack(ulong top, void* entry) => ((delegate* unmanaged<ulong, void*, void>)StubAt(StubOffset.CallOnStack))(top, entry);
 
     /// <summary>Flushes all TLB entries, including global pages, by toggling CR4.PGE.</summary>
     public static void FlushGlobalTlb()
@@ -221,37 +221,37 @@ public static unsafe class Processor
         byte* p = s_codePage;
 
         // lgdt helper stub (offset 0x00)
-        EmitBytes(p + 0x00,
+        EmitBytes(p + StubOffset.Lgdt,
             "FA 0F0111 418ED8 418EC0 418ED0 0FB7D2 52 488D0503000000 50 48CB C3");
         // lidt helper stub (offset 0x40)
-        EmitBytes(p + 0x40, "0F0119 C3");
-        EmitBytes(p + 0x50, "FA C3"); // cli
-        EmitBytes(p + 0x54, "FB C3"); // sti
-        EmitBytes(p + 0x58, "F4 C3"); // hlt
-        EmitBytes(p + 0x5C, "CC C3"); // int3
-        EmitBytes(p + 0x60, "89D0 89CA EE C3"); // out
-        EmitBytes(p + 0x70, "89CA 31C0 EC C3"); // in
-        EmitBytes(p + 0x80, "0F20D0 C3"); // mov rax, cr2
-        EmitBytes(p + 0x88, "0F20D8 C3"); // mov rax, cr3
-        EmitBytes(p + 0x90, "0F22D9 C3"); // mov cr3, rcx
-        EmitBytes(p + 0x98, "F390 C3"); // pause
-        EmitBytes(p + 0xA0, "0F31 48C1E220 4809D0 C3"); // rdtsc
-        EmitBytes(p + 0xB0, "0F32 48C1E220 4809D0 C3"); // rdmsr
-        EmitBytes(p + 0xC0, "4889D0 48C1EA20 0F30 C3"); // wrmsr
-        EmitBytes(p + 0xD0, "89CA ED C3"); // in32
-        EmitBytes(p + 0xE0, "89D0 89CA EF C3"); // out32
-        EmitBytes(p + 0xF0, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD"); // CallOnStack
-        EmitBytes(p + 0x48, "0F0139 C3"); // invlpg
-        EmitBytes(p + 0x20, "9C 58 C3"); // SaveFlags
-        EmitBytes(p + 0x28, "51 9D C3"); // RestoreFlags
-        EmitBytes(p + 0x30, "89D0 8701 C3"); // Xchg
-        EmitBytes(p + 0x38, "CD30 C3"); // SoftYield
+        EmitBytes(p + StubOffset.Lidt, "0F0119 C3");
+        EmitBytes(p + StubOffset.Cli, "FA C3"); // cli
+        EmitBytes(p + StubOffset.Sti, "FB C3"); // sti
+        EmitBytes(p + StubOffset.Hlt, "F4 C3"); // hlt
+        EmitBytes(p + StubOffset.Int3, "CC C3"); // int3
+        EmitBytes(p + StubOffset.OutByte, "89D0 89CA EE C3"); // out
+        EmitBytes(p + StubOffset.InByte, "89CA 31C0 EC C3"); // in
+        EmitBytes(p + StubOffset.ReadCr2, "0F20D0 C3"); // mov rax, cr2
+        EmitBytes(p + StubOffset.ReadCr3, "0F20D8 C3"); // mov rax, cr3
+        EmitBytes(p + StubOffset.WriteCr3, "0F22D9 C3"); // mov cr3, rcx
+        EmitBytes(p + StubOffset.Pause, "F390 C3"); // pause
+        EmitBytes(p + StubOffset.Rdtsc, "0F31 48C1E220 4809D0 C3"); // rdtsc
+        EmitBytes(p + StubOffset.Rdmsr, "0F32 48C1E220 4809D0 C3"); // rdmsr
+        EmitBytes(p + StubOffset.Wrmsr, "4889D0 48C1EA20 0F30 C3"); // wrmsr
+        EmitBytes(p + StubOffset.InUInt32, "89CA ED C3"); // in32
+        EmitBytes(p + StubOffset.OutUInt32, "89D0 89CA EF C3"); // out32
+        EmitBytes(p + StubOffset.CallOnStack, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD"); // CallOnStack
+        EmitBytes(p + StubOffset.Invlpg, "0F0139 C3"); // invlpg
+        EmitBytes(p + StubOffset.SaveFlags, "9C 58 C3"); // SaveFlags
+        EmitBytes(p + StubOffset.RestoreFlags, "51 9D C3"); // RestoreFlags
+        EmitBytes(p + StubOffset.Xchg, "89D0 8701 C3"); // Xchg
+        EmitBytes(p + StubOffset.SoftYield, "CD30 C3"); // SoftYield
 
         // 52 static ISR entry stubs, 16 bytes each
-        byte* commonStub = p + 0x500;
+        byte* commonStub = p + StubOffset.CommonIsr;
         for (int v = 0; v < 52; v++)
         {
-            byte* stub = p + 0x100 + v * 16;
+            byte* stub = p + StubOffset.StaticIsrBase + v * 16;
             bool hasErrorCode = v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21 || v == 29 || v == 30;
             stub[0] = hasErrorCode ? (byte)0x90 : (byte)0x6A;
             stub[1] = hasErrorCode ? (byte)0x90 : (byte)0x00;
@@ -295,21 +295,21 @@ public static unsafe class Processor
             "5F 5E 5D 5B 5A 59 58 4883C410 " +
             "F644240803 7403 0F01F8 48CF"); // swapgs if returning to ring 3, then iretq
 
-        EmitBytes(p + 0x600, "0F00D9 C3"); // ltr helper
+        EmitBytes(p + StubOffset.Ltr, "0F00D9 C3"); // ltr helper
 
         // Per-CPU and utility accessor stubs
-        EmitBytes(p + 0x440, "65488B042510000000 C3"); // Current (gs:[0x10])
-        EmitBytes(p + 0x450, "65488B042518000000 C3"); // CurrentThread (gs:[0x18])
-        EmitBytes(p + 0x460, "658B042538000000 C3"); // IrqDepth (gs:[0x38])
-        EmitBytes(p + 0x470, "0F20C0 C3"); // ReadCr0
-        EmitBytes(p + 0x478, "0F20E0 C3"); // ReadCr4
-        EmitBytes(p + 0x480, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3"); // Memcpy
-        EmitBytes(p + 0x490, "57 88D0 4889CF 4C89C1 F3AA 5F C3"); // Memset
-        EmitBytes(p + 0x4A0, "0F09 C3"); // Wbinvd
-        EmitBytes(p + 0x4B0, "F0 480FC1 11 4889D0 C3"); // Xadd 64-bit
-        EmitBytes(p + 0x4C0, "F0 0FC1 11 89D0 C3"); // Xadd 32-bit
-        EmitBytes(p + 0x4D0, "53 4989D0 89C8 31C9 0FA2 418900 41895804 41894808 4189500C 5B C3"); // Cpuid
-        EmitBytes(p + 0x4F0, "0F22E1 C3"); // WriteCr4
+        EmitBytes(p + StubOffset.Current, "65488B042510000000 C3"); // Current (gs:[0x10])
+        EmitBytes(p + StubOffset.CurrentThread, "65488B042518000000 C3"); // CurrentThread (gs:[0x18])
+        EmitBytes(p + StubOffset.IrqDepth, "658B042538000000 C3"); // IrqDepth (gs:[0x38])
+        EmitBytes(p + StubOffset.ReadCr0, "0F20C0 C3"); // ReadCr0
+        EmitBytes(p + StubOffset.ReadCr4, "0F20E0 C3"); // ReadCr4
+        EmitBytes(p + StubOffset.Memcpy, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3"); // Memcpy
+        EmitBytes(p + StubOffset.Memset, "57 88D0 4889CF 4C89C1 F3AA 5F C3"); // Memset
+        EmitBytes(p + StubOffset.Wbinvd, "0F09 C3"); // Wbinvd
+        EmitBytes(p + StubOffset.Xadd64, "F0 480FC1 11 4889D0 C3"); // Xadd 64-bit
+        EmitBytes(p + StubOffset.Xadd32, "F0 0FC1 11 89D0 C3"); // Xadd 32-bit
+        EmitBytes(p + StubOffset.Cpuid, "53 4989D0 89C8 31C9 0FA2 418900 41895804 41894808 4189500C 5B C3"); // Cpuid
+        EmitBytes(p + StubOffset.WriteCr4, "0F22E1 C3"); // WriteCr4
 
         Syscall.Emit(s_codePage);
 
@@ -398,11 +398,11 @@ public static unsafe class Processor
         byte* gdtr = (byte*)s_gdtPage + 0x100;
         *(ushort*)gdtr = 7 * 8 - 1;
         *(ulong*)(gdtr + 2) = s_gdtPage;
-        ((delegate* unmanaged<void*, ushort, ushort, void>)StubAt(0x00))(gdtr, 0x08, 0x10);
+        ((delegate* unmanaged<void*, ushort, ushort, void>)StubAt(StubOffset.Lgdt))(gdtr, 0x08, 0x10);
 
         for (int v = 0; v < 52; v++)
         {
-            SetIdtGate(v, (ulong)(s_codePage + 0x100 + v * 16));
+            SetIdtGate(v, (ulong)(s_codePage + StubOffset.StaticIsrBase + v * 16));
         }
 
         for (uint v = InterruptObject.FirstVector; v < InterruptObject.FirstVector + InterruptObject.VectorCount; v++)
@@ -413,7 +413,7 @@ public static unsafe class Processor
         byte* idtr = (byte*)s_gdtPage + 0x120;
         *(ushort*)idtr = 4095;
         *(ulong*)(idtr + 2) = s_idtPage;
-        ((delegate* unmanaged<void*, void>)StubAt(0x40))(idtr);
+        ((delegate* unmanaged<void*, void>)StubAt(StubOffset.Lidt))(idtr);
 
         Ltr(0x28);
         WriteMsr(Msr.GsBase, (ulong)BootstrapProcessor);
@@ -427,8 +427,8 @@ public static unsafe class Processor
 
     internal static void InitializeAp(PerCpu* cpu)
     {
-        ((delegate* unmanaged<void*, ushort, ushort, void>)StubAt(0x00))((byte*)cpu->Gdt + 0x100, 0x08, 0x10);
-        ((delegate* unmanaged<void*, void>)StubAt(0x40))((byte*)cpu->Gdt + 0x120);
+        ((delegate* unmanaged<void*, ushort, ushort, void>)StubAt(StubOffset.Lgdt))((byte*)cpu->Gdt + 0x100, 0x08, 0x10);
+        ((delegate* unmanaged<void*, void>)StubAt(StubOffset.Lidt))((byte*)cpu->Gdt + 0x120);
         Ltr(0x28);
         EnableSyscallAndNx();
         WriteMsr(Msr.FsBase, 0);
