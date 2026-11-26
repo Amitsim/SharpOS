@@ -8,6 +8,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Devices;
 
+/// <summary>Routes keyboard events to the focused user-space input channel and handles Ctrl+C termination.</summary>
 public static unsafe class InputRouter
 {
     public const uint EventKeyDown = 1;
@@ -16,6 +17,7 @@ public static unsafe class InputRouter
     public static Channel* FocusChannel { get; private set; }
     public static bool IsActive { get; private set; }
 
+    /// <summary>Transfers keyboard input focus to <paramref name="channel"/> and closes the previous focused channel if any.</summary>
     public static void SetFocus(Channel* channel)
     {
         using (Locks.Input.Enter())
@@ -32,6 +34,7 @@ public static unsafe class InputRouter
         }
     }
 
+    /// <summary>Clears the active keyboard focus channel and flushes buffered events.</summary>
     public static void ClearFocus()
     {
         using (Locks.Input.Enter())

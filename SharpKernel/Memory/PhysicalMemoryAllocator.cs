@@ -9,6 +9,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Memory;
 
+/// <summary>Physical 4 KiB page-frame bitmap allocator.</summary>
 public static unsafe class PhysicalMemoryAllocator
 {
     public const ulong PageSize = 4096;
@@ -204,8 +205,8 @@ public static unsafe class PhysicalMemoryAllocator
     /// <summary>
     /// Zeros out the specified number of pages.
     /// </summary>
-    /// <param name="address"></param>
-    /// <param name="pageCount"></param>
+    /// <param name="address">Base physical address to zero.</param>
+    /// <param name="pageCount">Number of 4 KiB pages to zero.</param>
     public static void ZeroPages(PhysicalAddress address, ulong pageCount)
     {
         if (pageCount == 0)

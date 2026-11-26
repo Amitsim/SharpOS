@@ -15,6 +15,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Processes;
 
+/// <summary>Failure codes produced while validating or loading a static ELF64 executable.</summary>
 public enum ElfError : uint
 {
     None = 0,
@@ -37,8 +38,10 @@ public enum ElfError : uint
     TlsSegmentInvalid = 17,
 }
 
+/// <summary>Formatting helpers for <see cref="ElfError"/>.</summary>
 public static class ElfErrorExtensions
 {
+    /// <summary>Returns a human-readable description for <paramref name="error"/>.</summary>
     public static string GetDescription(this ElfError error) => error switch
     {
         ElfError.None => "ok",

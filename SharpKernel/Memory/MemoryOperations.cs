@@ -8,8 +8,10 @@ namespace SharpKernel.Memory;
 /// </summary>
 public static unsafe class MemoryOperations
 {
+    /// <summary>Fills <paramref name="byteCount"/> bytes at <paramref name="destination"/> with zeros.</summary>
     public static void Zero(void* destination, ulong byteCount) => Fill(destination, 0, byteCount);
 
+    /// <summary>Fills <paramref name="byteCount"/> bytes at <paramref name="destination"/> with <paramref name="value"/>.</summary>
     public static void Fill(void* destination, byte value, ulong byteCount)
     {
         if (byteCount == 0)
@@ -30,6 +32,7 @@ public static unsafe class MemoryOperations
         }
     }
 
+    /// <summary>Copies <paramref name="byteCount"/> non-overlapping bytes from <paramref name="source"/> to <paramref name="destination"/>.</summary>
     public static void Copy(void* destination, void* source, ulong byteCount)
     {
         if (byteCount == 0)

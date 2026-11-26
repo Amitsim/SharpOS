@@ -6,6 +6,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Console;
 
+/// <summary>UEFI GOP linear framebuffer text console with 8x16 bitmap glyphs, dirty-line tracking, and RAM shadow buffering.</summary>
 public static unsafe class FramebufferConsole
 {
     public const int CellWidth = 8;
@@ -31,6 +32,7 @@ public static unsafe class FramebufferConsole
     public static uint ForegroundColor { get; set; }
     public static uint BackgroundColor { get; set; }
 
+    /// <summary>Initializes the framebuffer console from the UEFI Graphics Output Protocol mode info and clears the screen.</summary>
     public static bool Initialize(EfiGraphicsOutput* gop)
     {
         if (gop == null || gop->Mode == null || gop->Mode->Info == null)
@@ -63,6 +65,7 @@ public static unsafe class FramebufferConsole
         return true;
     }
 
+    /// <summary>Packs 8-bit RGB channels into a 32-bit pixel value matching the active framebuffer pixel format.</summary>
     public static uint PackColor(byte r, byte g, byte b)
     {
         if (PixelFormat == EfiPixelFormat.RedGreenBlueReserved8)
@@ -73,6 +76,7 @@ public static unsafe class FramebufferConsole
         return (uint)b | ((uint)g << 8) | ((uint)r << 16);
     }
 
+    /// <summary>Allocates a write-back RAM shadow buffer for the framebuffer to accelerate scrolling and text rendering.</summary>
     public static bool InitializeShadowBuffer()
     {
         if (!IsEnabled || s_shadowBuffer != s_framebuffer)
@@ -98,6 +102,7 @@ public static unsafe class FramebufferConsole
         return true;
     }
 
+    /// <summary>Copies a 32-bit pixel rectangle from <paramref name="source"/> to screen coordinates (<paramref name="x"/>, <paramref name="y"/>).</summary>
     public static void Blit(int x, int y, int width, int height, uint* source, uint sourceStride)
     {
         if (!IsEnabled || width <= 0 || height <= 0) return;
@@ -140,6 +145,7 @@ public static unsafe class FramebufferConsole
         }
     }
 
+    /// <summary>Fills the framebuffer with <see cref="BackgroundColor"/> and resets the cursor to (0, 0).</summary>
     public static void Clear()
     {
         s_cursorVisible = false;
@@ -150,6 +156,7 @@ public static unsafe class FramebufferConsole
         FlushDirtyRect();
     }
 
+    /// <summary>Writes a null-terminated UTF-16 string to the framebuffer console.</summary>
     public static void WriteRaw(char* utf16NullTerminated)
     {
         SetCursorVisibility(false);
@@ -162,6 +169,7 @@ public static unsafe class FramebufferConsole
         FlushDirtyRect();
     }
 
+    /// <summary>Draws an 8-color diagnostic test bar across the current text row.</summary>
     public static void DrawColorBars()
     {
         SetCursorVisibility(false);

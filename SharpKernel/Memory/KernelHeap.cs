@@ -10,6 +10,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Memory;
 
+/// <summary>First-fit boundary-tag kernel heap allocator backed by contiguous physical pages.</summary>
 public static unsafe class KernelHeap
 {
     private const ulong HeaderSize = 16;
@@ -25,6 +26,7 @@ public static unsafe class KernelHeap
     public static ulong InvalidFreeCount { get; private set; }
     public static ulong BlockCount { get; private set; }
 
+    /// <summary>Allocates the heap backing arena (halving down to 16 pages if needed) and initializes the free list.</summary>
     public static bool Initialize(ulong requestedPages)
     {
         PhysicalAddress arena = PhysicalAddress.Zero;
@@ -59,6 +61,7 @@ public static unsafe class KernelHeap
         return true;
     }
 
+    /// <summary>Allocates at least <paramref name="size"/> bytes from the kernel heap, or returns <c>null</c> if exhausted.</summary>
     public static void* Allocate(ulong size)
     {
         using (Locks.Heap.Enter())
@@ -67,6 +70,7 @@ public static unsafe class KernelHeap
         }
     }
 
+    /// <summary>Allocates <paramref name="size"/> zero-initialized bytes from the kernel heap, or returns <c>null</c>.</summary>
     public static void* AllocateZeroed(ulong size)
     {
         void* ptr = Allocate(size);
@@ -77,8 +81,10 @@ public static unsafe class KernelHeap
         return ptr;
     }
 
+    /// <summary>Allocates storage for a single <typeparamref name="T"/> element.</summary>
     public static T* Allocate<T>() where T : unmanaged => (T*)Allocate((ulong)sizeof(T));
 
+    /// <summary>Allocates an array of <paramref name="count"/> <typeparamref name="T"/> elements with overflow checking.</summary>
     public static T* Allocate<T>(ulong count) where T : unmanaged
     {
         ulong elementSize = (ulong)sizeof(T);
@@ -89,8 +95,10 @@ public static unsafe class KernelHeap
         return (T*)Allocate(count * elementSize);
     }
 
+    /// <summary>Allocates zero-initialized storage for a single <typeparamref name="T"/> element.</summary>
     public static T* AllocateZeroed<T>() where T : unmanaged => (T*)AllocateZeroed((ulong)sizeof(T));
 
+    /// <summary>Allocates a zero-initialized array of <paramref name="count"/> <typeparamref name="T"/> elements.</summary>
     public static T* AllocateZeroed<T>(ulong count) where T : unmanaged
     {
         ulong elementSize = (ulong)sizeof(T);
@@ -101,30 +109,35 @@ public static unsafe class KernelHeap
         return (T*)AllocateZeroed(count * elementSize);
     }
 
+    /// <summary>Attempts to allocate a single <typeparamref name="T"/> element.</summary>
     public static bool TryAllocate<T>(out T* ptr) where T : unmanaged
     {
         ptr = Allocate<T>();
         return ptr != null;
     }
 
+    /// <summary>Attempts to allocate <paramref name="count"/> <typeparamref name="T"/> elements.</summary>
     public static bool TryAllocate<T>(ulong count, out T* ptr) where T : unmanaged
     {
         ptr = Allocate<T>(count);
         return ptr != null;
     }
 
+    /// <summary>Attempts to allocate a zero-initialized <typeparamref name="T"/> element.</summary>
     public static bool TryAllocateZeroed<T>(out T* ptr) where T : unmanaged
     {
         ptr = AllocateZeroed<T>();
         return ptr != null;
     }
 
+    /// <summary>Attempts to allocate <paramref name="count"/> zero-initialized <typeparamref name="T"/> elements.</summary>
     public static bool TryAllocateZeroed<T>(ulong count, out T* ptr) where T : unmanaged
     {
         ptr = AllocateZeroed<T>(count);
         return ptr != null;
     }
 
+    /// <summary>Frees a heap allocation and coalesces adjacent free blocks.</summary>
     public static void Free(void* ptr)
     {
         if (ptr == null)
@@ -186,12 +199,14 @@ public static unsafe class KernelHeap
         }
     }
 
+    /// <summary>Returns the usable payload byte capacity of the heap block containing <paramref name="ptr"/>.</summary>
     public static ulong GetPayloadSize(void* ptr)
     {
         ulong* header = (ulong*)((byte*)ptr - HeaderSize);
         return (header[0] & ~1UL) - HeaderSize;
     }
 
+    /// <summary>Resizes a heap allocation to at least <paramref name="newSize"/> bytes, copying existing data if relocated.</summary>
     public static void* Reallocate(void* ptr, ulong newSize)
     {
         if (ptr == null)
@@ -216,6 +231,7 @@ public static unsafe class KernelHeap
         return replacement;
     }
 
+    /// <summary>Returns the largest contiguous payload size currently available in the heap.</summary>
     public static ulong GetLargestFreeBlockSize()
     {
         using (Locks.Heap.Enter())

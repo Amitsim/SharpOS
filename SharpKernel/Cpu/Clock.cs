@@ -4,6 +4,7 @@ using SharpKernel.Console;
 
 namespace SharpKernel.Cpu;
 
+/// <summary>Monotonic kernel timekeeping backed by the invariant TSC.</summary>
 public static unsafe class Clock
 {
     private const ulong DefaultTscFrequencyKilohertz = 2_000_000UL;
@@ -14,20 +15,24 @@ public static unsafe class Clock
     public static ulong TscFrequencyKilohertz =>
         LocalApic.TscFrequencyKilohertz != 0 ? LocalApic.TscFrequencyKilohertz : DefaultTscFrequencyKilohertz;
 
+    /// <summary>Anchors the TSC clock origin to preserve continuity with early PIT/LAPIC ticks.</summary>
     public static void Initialize()
     {
         TscOrigin = Processor.Rdtsc() - Processor.EarlyTicks * 10 * TscFrequencyKilohertz;
         IsReady = true;
     }
 
+    /// <summary>Returns elapsed kernel uptime in milliseconds.</summary>
     public static ulong GetMilliseconds()
     {
         ulong now = Processor.Rdtsc();
         return now > TscOrigin ? (now - TscOrigin) / TscFrequencyKilohertz : 0;
     }
 
+    /// <summary>Returns elapsed kernel uptime in 10 ms ticks.</summary>
     public static ulong GetTicks() => GetMilliseconds() / 10;
 
+    /// <summary>Measures and prints the current CPU effective frequency using APERF/MPERF MSRs if supported.</summary>
     public static void MeasureEffectiveFrequency()
     {
         uint* regs = stackalloc uint[4];
@@ -64,15 +69,18 @@ public static unsafe class Clock
     }
 }
 
+/// <summary>Lightweight polling deadline measured against the CPU timestamp counter.</summary>
 public readonly struct TscDeadline
 {
     private readonly ulong _deadlineTsc;
 
     private TscDeadline(ulong deadlineTsc) => _deadlineTsc = deadlineTsc;
 
+    /// <summary>Creates a deadline that expires after <paramref name="milliseconds"/> ms.</summary>
     public static TscDeadline AfterMilliseconds(ulong milliseconds) =>
         new(Processor.Rdtsc() + milliseconds * Clock.TscFrequencyKilohertz);
 
+    /// <summary>Creates a deadline that expires after <paramref name="microseconds"/> us.</summary>
     public static TscDeadline AfterMicroseconds(ulong microseconds) =>
         new(Processor.Rdtsc() + (microseconds * Clock.TscFrequencyKilohertz) / 1000);
 

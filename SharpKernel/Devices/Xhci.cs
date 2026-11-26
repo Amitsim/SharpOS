@@ -6,6 +6,7 @@ using SharpKernel.Memory;
 
 namespace SharpKernel.Devices;
 
+/// <summary>Failure codes reported by the kernel xHCI host controller driver.</summary>
 public enum XhciError : uint
 {
     None = 0,
@@ -39,6 +40,7 @@ public enum XhciError : uint
     SetConfigurationFailed = 30,
 }
 
+/// <summary>Kernel xHCI host controller driver supporting polled USB HID boot keyboards.</summary>
 public static unsafe class Xhci
 {
     private const uint RingTrbs = 256; // One 4 KiB page per ring; last slot is Link TRB
@@ -105,6 +107,7 @@ public static unsafe class Xhci
     public static ushort DeviceProductId { get; private set; }
     public static byte DeviceClass { get; private set; }
 
+    /// <summary>Returns a human-readable message for <paramref name="error"/>.</summary>
     public static string GetErrorText(XhciError error) => error switch
     {
         XhciError.PagingNotActive => "own page tables not active",
@@ -167,6 +170,7 @@ public static unsafe class Xhci
 
     // ------------------------------------------------------------ Init / Reset / Start
 
+    /// <summary>Maps BAR0 MMIO registers and reads xHCI capability parameters for <paramref name="address"/>.</summary>
     public static bool Initialize(PciAddress address)
     {
         IsReady = false;
@@ -243,6 +247,7 @@ public static unsafe class Xhci
         return true;
     }
 
+    /// <summary>Claims BIOS ownership, halts the controller, and performs a host controller reset (HCRST).</summary>
     public static bool Reset()
     {
         if (!IsReady) return Fail(XhciError.NotInitialized);
@@ -267,6 +272,7 @@ public static unsafe class Xhci
         return true;
     }
 
+    /// <summary>Allocates DCBAA, command/event rings, and scratchpads, then starts the controller.</summary>
     public static bool Start()
     {
         if (!IsReady || !IsResetDone) return Fail(XhciError.ResetRequired);
@@ -355,6 +361,7 @@ public static unsafe class Xhci
 
     // ------------------------------------------------------------ Commands & Events
 
+    /// <summary>Submits a command TRB to the xHCI command ring and waits for its completion event.</summary>
     public static bool RunCommand(ulong parameter, uint status, uint control)
     {
         if (!IsRunning) return Fail(XhciError.ControllerNotRunning);
@@ -381,8 +388,10 @@ public static unsafe class Xhci
         return WaitForEvent(wantType: 33, trbAddr);
     }
 
+    /// <summary>Executes an xHCI No-Op command to verify command/event ring operation.</summary>
     public static bool SendNoOp() => RunCommand(0, 0, 23u << 10);
 
+    /// <summary>Consumes all pending events from the xHCI event ring and returns the count drained.</summary>
     public static uint DrainEvents()
     {
         uint count = 0;
@@ -440,6 +449,7 @@ public static unsafe class Xhci
 
     // ------------------------------------------------------------ USB Keyboard Setup & Polling
 
+    /// <summary>Probes all xHCI controllers and activates the first connected USB HID boot keyboard.</summary>
     public static void AutoStart()
     {
         PciBus.Scan();
@@ -458,6 +468,7 @@ public static unsafe class Xhci
         KernelConsole.Write(IsKeyboardActive ? "  USB keyboard: ACTIVE\n" : "  USB keyboard: none\n");
     }
 
+    /// <summary>Drains pending xHCI transfer events and dispatches USB HID keyboard reports.</summary>
     public static void Poll()
     {
         if (!IsKeyboardActive || !IsRunning)
@@ -490,6 +501,7 @@ public static unsafe class Xhci
         }
     }
 
+    /// <summary>Enumerates xHCI root hub ports and prints connected device speeds to the console.</summary>
     public static void ScanPorts()
     {
         DelayMilliseconds(100);
@@ -527,6 +539,7 @@ public static unsafe class Xhci
         }
     }
 
+    /// <summary>Prints xHCI capability register parameters to the console.</summary>
     public static void DumpCaps()
     {
         KernelConsole.Write("  bar0      : "); KernelConsole.WriteHex(BarAddress.Value);
@@ -549,6 +562,7 @@ public static unsafe class Xhci
         KernelConsole.Write(IsRegisterRangeValid ? "yes\n" : "NO\n");
     }
 
+    /// <summary>Prints xHCI operational register status to the console.</summary>
     public static void DumpOp()
     {
         KernelConsole.Write("  usbcmd    : "); KernelConsole.WriteHex(Mmio.ReadUInt32(OpRegs, 0)); KernelConsole.Write("\n");
@@ -562,6 +576,7 @@ public static unsafe class Xhci
         KernelConsole.Write("\n");
     }
 
+    /// <summary>Prints DCBAA and command/event ring physical addresses to the console.</summary>
     public static void DumpRings()
     {
         KernelConsole.Write("  dcbaa "); KernelConsole.WriteHex(Dcbaa);

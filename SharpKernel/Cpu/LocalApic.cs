@@ -6,6 +6,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Cpu;
 
+/// <summary>Local APIC, I/O APIC routing, tickless LAPIC/TSC-deadline timer, and IPI controller.</summary>
 public static unsafe class LocalApic
 {
     private const byte KeyboardVector = 33;
@@ -41,6 +42,7 @@ public static unsafe class LocalApic
         *(uint*)(ioapic + 0x10) = value;
     }
 
+    /// <summary>Enables the BSP Local APIC, calibrates the timer, masks legacy 8259 PIC, and routes keyboard IRQ1.</summary>
     public static bool Initialize()
     {
         if (!Acpi.IsReady || Acpi.Madt == null || Acpi.IoApicCount == 0)
@@ -130,6 +132,7 @@ public static unsafe class LocalApic
         WriteLapic(0x380, (uint)(TimerCountsPerMs * 10));
     }
 
+    /// <summary>Switches the LAPIC timer from periodic 100 Hz mode into tickless one-shot or TSC-deadline mode.</summary>
     public static bool StartTickless()
     {
         if (!IsActive || TscFrequencyKilohertz == 0)
@@ -178,6 +181,7 @@ public static unsafe class LocalApic
         else WriteLapic(0x380, 0);
     }
 
+    /// <summary>Sends a fixed inter-processor interrupt with <paramref name="vector"/> to <paramref name="apicId"/>.</summary>
     public static void SendIpi(uint apicId, byte vector)
     {
         if (!IsActive) return;
@@ -189,6 +193,7 @@ public static unsafe class LocalApic
         }
     }
 
+    /// <summary>Sends a self-targeted IPI with <paramref name="vector"/>.</summary>
     public static void SendToSelf(byte vector)
     {
         if (!IsActive) return;
@@ -199,6 +204,7 @@ public static unsafe class LocalApic
         }
     }
 
+    /// <summary>Broadcasts a fixed IPI with <paramref name="vector"/> to all other online processors.</summary>
     public static void SendToAllExceptSelf(byte vector)
     {
         if (!IsActive) return;
@@ -225,6 +231,7 @@ public static unsafe class LocalApic
         WriteLapic(0x300, 0xC0000u | 0x4000u | 0x400u);
     }
 
+    /// <summary>Busy-waits for <paramref name="microseconds"/> using the calibrated TSC.</summary>
     public static void DelayMicroseconds(uint microseconds)
     {
         TscDeadline deadline = TscDeadline.AfterMicroseconds(microseconds);
@@ -289,7 +296,7 @@ public static unsafe class LocalApic
         WriteLapic(0x320, 0x10000u | TimerVector);
         ulong countsPerMs = 0;
 
-        uint pmPort = Acpi.PmTimerPort;
+        uint pmPort = Acpi.PowerManagementTimerPort;
         if (pmPort != 0 && pmPort < 0x10000)
         {
             ushort port = (ushort)pmPort;

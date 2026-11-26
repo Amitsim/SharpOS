@@ -276,8 +276,8 @@ public unsafe struct Channel
     /// <summary>
     /// Creates a new channel and allocates a pair of handles in the calling process's handle table.
     /// </summary>
-    /// <param name="process"></param>
-    /// <returns></returns>
+    /// <param name="process">The calling process.</param>
+    /// <returns>Packed handle slots <c>slot0 | (slot1 &lt;&lt; 16)</c>, or a negative <see cref="KernelResult"/>.</returns>
     internal static int Create(Process* process)
     {
         if (!process->Handles.TryAllocatePair(out int slot0, out int slot1))
@@ -293,6 +293,9 @@ public unsafe struct Channel
         return slot0 | (slot1 << 16);
     }
 
+    /// <summary>
+    /// Validates and enqueues a user-space IPC message onto a channel endpoint.
+    /// </summary>
     internal static KernelResult Send(Process* process, in SubmissionQueueEntry entry)
     {
         if (!process->Handles.TryGet(
@@ -379,6 +382,10 @@ public unsafe struct Channel
         }
     }
 
+    /// <summary>
+    /// Dequeues the next pending message from the peer endpoint and copies it into <paramref name="userRecordAddress"/>.
+    /// </summary>
+    /// <returns><c>1</c> if a message was received, <c>0</c> if empty and peer is open, or a negative <see cref="KernelResult"/>.</returns>
     internal static int Receive(Process* process, ulong slot, VirtualAddress userRecordAddress)
     {
         if (!process->Handles.TryGet(
@@ -430,6 +437,10 @@ public unsafe struct Channel
         }
     }
 
+    /// <summary>
+    /// Arms the calling process to wait for an incoming message or peer closure on <paramref name="slot"/>.
+    /// </summary>
+    /// <returns><c>1</c> if parked, <c>0</c> if already readable/closed, or a negative <see cref="KernelResult"/>.</returns>
     internal static int Wait(Process* process, ulong slot)
     {
         if (process->WaitSet != 0)

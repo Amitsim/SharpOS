@@ -27,6 +27,7 @@ public readonly unsafe struct EfiMemoryMap
 
     public bool IsValid => Entries != null && Count != 0 && DescriptorSize != 0;
 
+    /// <summary>Returns a pointer to the descriptor at <paramref name="index"/> using the firmware stride.</summary>
     public EfiMemoryDescriptor* GetDescriptor(ulong index) =>
         (EfiMemoryDescriptor*)((byte*)Entries + index * DescriptorSize);
 }
@@ -86,6 +87,7 @@ public static unsafe class BootHandoff
         return false;
     }
 
+    /// <summary>Releases all <c>Conventional</c> memory regions above 1 MiB into the physical allocator and returns the number of frames freed.</summary>
     public static ulong ClaimConventionalMemory() =>
         FreeRegionsByType(EfiMemoryType.Conventional);
 

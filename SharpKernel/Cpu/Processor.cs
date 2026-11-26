@@ -30,6 +30,7 @@ internal struct InterruptFrame
     public ulong Rip, Cs, Rflags, Rsp, Ss;
 }
 
+/// <summary>Low-level x86-64 CPU instruction wrappers, descriptor tables, stub code page, and interrupt dispatch.</summary>
 public static unsafe class Processor
 {
     public const uint RescheduleVector = 49;
@@ -83,41 +84,69 @@ public static unsafe class Processor
 
     // ------------------------------------------------------------ CPU Instruction Wrappers
 
+    /// <summary>Clears the interrupt flag (<c>CLI</c>).</summary>
     public static void Cli() => ((delegate* unmanaged<void>)StubAt(0x50))();
+    /// <summary>Sets the interrupt flag (<c>STI</c>).</summary>
     public static void Sti() => ((delegate* unmanaged<void>)StubAt(0x54))();
+    /// <summary>Halts the CPU until the next enabled interrupt (<c>HLT</c>).</summary>
     public static void Hlt() => ((delegate* unmanaged<void>)StubAt(0x58))();
+    /// <summary>Triggers a software breakpoint trap (<c>INT 3</c>).</summary>
     public static void Int3() => ((delegate* unmanaged<void>)StubAt(0x5C))();
     public static void Out(ushort port, byte value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0x60))(port, value);
+    /// <summary>Reads a byte from an x86 I/O port.</summary>
     public static byte In(ushort port) => ((delegate* unmanaged<uint, byte>)StubAt(0x70))(port);
+    /// <summary>Reads control register CR0.</summary>
     public static ulong ReadCr0() => ((delegate* unmanaged<ulong>)StubAt(0x470))();
     public static ulong ReadCr2() => ((delegate* unmanaged<ulong>)StubAt(0x80))();
+    /// <summary>Reads the active PML4 physical base address in CR3.</summary>
     public static ulong ReadCr3() => ((delegate* unmanaged<ulong>)StubAt(0x88))();
+    /// <summary>Reads control register CR4.</summary>
     public static ulong ReadCr4() => ((delegate* unmanaged<ulong>)StubAt(0x478))();
+    /// <summary>Writes CR3 to switch page tables or flush non-global TLB entries.</summary>
     public static void WriteCr3(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(0x90))(value);
+    /// <summary>Writes control register CR4.</summary>
     public static void WriteCr4(ulong value) => ((delegate* unmanaged<ulong, void>)StubAt(0x4F0))(value);
+    /// <summary>Emits a <c>PAUSE</c> spin-loop hint.</summary>
     public static void Pause() => ((delegate* unmanaged<void>)StubAt(0x98))();
+    /// <summary>Reads the 64-bit CPU timestamp counter (<c>RDTSC</c>).</summary>
     public static ulong Rdtsc() => ((delegate* unmanaged<ulong>)StubAt(0xA0))();
+    /// <summary>Reads a 64-bit model-specific register (<c>RDMSR</c>).</summary>
     public static ulong Rdmsr(uint msr) => ((delegate* unmanaged<uint, ulong>)StubAt(0xB0))(msr);
+    /// <summary>Writes a 64-bit model-specific register (<c>WRMSR</c>).</summary>
     public static void Wrmsr(uint msr, ulong value) => ((delegate* unmanaged<uint, ulong, void>)StubAt(0xC0))(msr, value);
+    /// <summary>Reads a 32-bit doubleword from an x86 I/O port.</summary>
     public static uint In32(ushort port) => ((delegate* unmanaged<uint, uint>)StubAt(0xD0))(port);
+    /// <summary>Writes a 32-bit doubleword to an x86 I/O port.</summary>
     public static void Out32(ushort port, uint value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0xE0))(port, value);
+    /// <summary>Invalidates the TLB entry for <paramref name="address"/> (<c>INVLPG</c>).</summary>
     public static void Invlpg(ulong address) => ((delegate* unmanaged<ulong, void>)StubAt(0x48))(address);
+    /// <summary>Returns the current RFLAGS register value.</summary>
     public static ulong SaveFlags() => ((delegate* unmanaged<ulong>)StubAt(0x20))();
+    /// <summary>Restores the RFLAGS register value.</summary>
     public static void RestoreFlags(ulong flags) => ((delegate* unmanaged<ulong, void>)StubAt(0x28))(flags);
+    /// <summary>Atomically exchanges <paramref name="value"/> with the 32-bit integer at <paramref name="ptr"/> and returns the previous value.</summary>
     public static uint Xchg(uint* ptr, uint value) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x30))(ptr, value);
+    /// <summary>Triggers software interrupt 0x30 to enter the scheduler voluntarily.</summary>
     public static void SoftYield() => ((delegate* unmanaged<void>)StubAt(0x38))();
+    /// <summary>Loads the Task Register with <paramref name="selector"/> (<c>LTR</c>).</summary>
     public static void Ltr(ushort selector) => ((delegate* unmanaged<uint, void>)StubAt(0x600))(selector);
 
     // MS x64 ABI helpers: arguments in rcx, rdx, r8
     internal static void Memcpy(void* destination, void* source, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(0x480))(destination, source, count);
     internal static void Memset(void* destination, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(0x490))(destination, value, count);
 
+    /// <summary>Writes back and invalidates all CPU caches (<c>WBINVD</c>).</summary>
     public static void Wbinvd() => ((delegate* unmanaged<void>)StubAt(0x4A0))();
+    /// <summary>Atomically adds <paramref name="delta"/> to the 64-bit value at <paramref name="ptr"/> and returns the previous value.</summary>
     public static ulong Xadd(ulong* ptr, ulong delta) => ((delegate* unmanaged<ulong*, ulong, ulong>)StubAt(0x4B0))(ptr, delta);
+    /// <summary>Atomically adds <paramref name="delta"/> to the 32-bit value at <paramref name="ptr"/> and returns the previous value.</summary>
     public static uint Xadd(uint* ptr, uint delta) => ((delegate* unmanaged<uint*, uint, uint>)StubAt(0x4C0))(ptr, delta);
+    /// <summary>Executes <c>CPUID</c> for <paramref name="leaf"/> and writes EAX/EBX/ECX/EDX to <paramref name="results"/>.</summary>
     public static void Cpuid(uint leaf, uint* results) => ((delegate* unmanaged<uint, uint*, void>)StubAt(0x4D0))(leaf, results);
+    /// <summary>Switches RSP to <paramref name="top"/> and invokes <paramref name="entry"/>.</summary>
     public static void CallOnStack(ulong top, void* entry) => ((delegate* unmanaged<ulong, void*, void>)StubAt(0xF0))(top, entry);
 
+    /// <summary>Flushes all TLB entries, including global pages, by toggling CR4.PGE.</summary>
     public static void FlushGlobalTlb()
     {
         ulong cr4 = ReadCr4();
@@ -125,6 +154,7 @@ public static unsafe class Processor
         WriteCr4(cr4);
     }
 
+    /// <summary>Updates the current CPU syscall kernel stack pointer and TSS RSP0.</summary>
     public static void SetKernelStack(ulong top)
     {
         PerCpu* cpu = Current;
@@ -132,6 +162,7 @@ public static unsafe class Processor
         *(ulong*)(cpu->Tss + 4) = top;
     }
 
+    /// <summary>Verifies that timer interrupts are incrementing <see cref="Ticks"/> within 750 ms.</summary>
     public static bool CheckTimer()
     {
         ulong startTick = Ticks;
@@ -345,6 +376,7 @@ public static unsafe class Processor
         return true;
     }
 
+    /// <summary>Installs the BSP GDT, IDT, TSS, GS_BASE, SYSCALL MSRs, remapped PIC, and 100 Hz PIT.</summary>
     public static void InstallBsp()
     {
         Cli();

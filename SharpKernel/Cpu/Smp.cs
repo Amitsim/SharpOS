@@ -6,6 +6,7 @@ using SharpKernel.Memory;
 
 namespace SharpKernel.Cpu;
 
+/// <summary>Symmetric multiprocessing (SMP) application-processor startup via INIT-SIPI-SIPI trampoline.</summary>
 public static unsafe class Smp
 {
     public const uint MaxCpus = 16;
@@ -21,6 +22,7 @@ public static unsafe class Smp
     public static ulong TrampolineAddress { get; private set; }
     public static uint FailedCount { get; private set; }
 
+    /// <summary>Reserves two contiguous 4 KiB pages below 1 MiB from UEFI boot services for the AP real-mode trampoline.</summary>
     public static void ReserveTrampoline(EfiBootServices* bootServices)
     {
         for (ulong addr = 0x9E000; addr >= 0x2000; addr -= 0x1000)
@@ -34,6 +36,7 @@ public static unsafe class Smp
         }
     }
 
+    /// <summary>Brings all secondary processors online using ACPI MADT entries and the AP trampoline.</summary>
     public static void Start()
     {
         if (TrampolineAddress == 0)

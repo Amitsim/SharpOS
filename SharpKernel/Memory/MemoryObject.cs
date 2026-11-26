@@ -12,6 +12,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Memory;
 
+/// <summary>Reference-counted physical frame collection used for shared memory, DMA buffers, BAR mappings, and surfaces.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct MemoryObject
 {
@@ -213,6 +214,7 @@ public unsafe struct MemoryObject
         return true;
     }
 
+    /// <summary>Unmaps all pages of this object from <paramref name="process"/> starting at <paramref name="baseAddress"/>.</summary>
     public void UnmapFrom(Process* process, VirtualAddress baseAddress)
     {
         for (ulong i = 0; i < PageCount; i++)
@@ -223,6 +225,7 @@ public unsafe struct MemoryObject
 
     // ------------------------------------------------------------ Ring Operations
 
+    /// <summary>Allocates a new memory object and installs a handle in <paramref name="process"/>.</summary>
     public static int Create(Process* process, ulong pageCount, ulong flags)
     {
         if (!process->Handles.IsInitialized || flags > 1)
@@ -247,6 +250,7 @@ public unsafe struct MemoryObject
         return slot;
     }
 
+    /// <summary>Maps a memory handle into the user address space of <paramref name="process"/> at <paramref name="address"/>.</summary>
     public static KernelResult Map(Process* process, ulong slot, VirtualAddress address, ulong flags)
     {
         if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelResult error))
@@ -299,6 +303,7 @@ public unsafe struct MemoryObject
         return KernelResult.Ok;
     }
 
+    /// <summary>Unmaps a previously mapped memory handle from <paramref name="process"/>.</summary>
     public static KernelResult Unmap(Process* process, ulong slot)
     {
         if (!process->Handles.TryGet(slot, HandleKind.Memory, out Handle* handle, out KernelResult error))

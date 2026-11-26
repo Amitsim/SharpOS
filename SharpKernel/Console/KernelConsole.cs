@@ -21,6 +21,7 @@ public static unsafe class KernelConsole
         set => FramebufferConsole.ForegroundColor = value;
     }
 
+    /// <summary>Associates the UEFI system table for pre-exit <c>ConOut</c> and <c>ConIn</c> console I/O.</summary>
     public static void InitializeBootServices(EfiSystemTable* systemTable)
     {
         SystemTable = systemTable;
@@ -31,6 +32,7 @@ public static unsafe class KernelConsole
             ? Locks.Console.Enter()
             : default;
 
+    /// <summary>Writes a null-terminated UTF-16 string to the active console under the console spinlock.</summary>
     public static void WriteRaw(char* utf16NullTerminated)
     {
         using (EnterLockIfReady())
@@ -46,6 +48,7 @@ public static unsafe class KernelConsole
         }
     }
 
+    /// <summary>Clears the active text or framebuffer console.</summary>
     public static void Clear()
     {
         using (EnterLockIfReady())
@@ -61,6 +64,7 @@ public static unsafe class KernelConsole
         }
     }
 
+    /// <summary>Writes a managed string to the console, expanding LF to CRLF for UEFI <c>ConOut</c> compatibility.</summary>
     public static void Write(string text)
     {
         char* buffer = stackalloc char[256];
@@ -79,12 +83,14 @@ public static unsafe class KernelConsole
         WriteRaw(buffer);
     }
 
+    /// <summary>Writes a managed string followed by a newline to the console.</summary>
     public static void WriteLine(string text)
     {
         Write(text);
         Write("\n");
     }
 
+    /// <summary>Writes <paramref name="value"/> as a <c>0x</c>-prefixed hexadecimal value.</summary>
     public static void WriteHex(ulong value, int digits = 16)
     {
         char* buffer = stackalloc char[19];
@@ -92,6 +98,7 @@ public static unsafe class KernelConsole
         WriteRaw(buffer);
     }
 
+    /// <summary>Writes <paramref name="value"/> in unsigned decimal.</summary>
     public static void WriteDecimal(uint value)
     {
         char* buffer = stackalloc char[12];
@@ -99,6 +106,7 @@ public static unsafe class KernelConsole
         WriteRaw(formatted);
     }
 
+    /// <summary>Writes <paramref name="label"/>, the UEFI <paramref name="status"/> code in hex, and an OK/ERROR indicator.</summary>
     public static void WriteStatus(string label, ulong status)
     {
         Write(label);
@@ -131,6 +139,7 @@ public static unsafe class KernelConsole
         }
     }
 
+    /// <summary>Halts the calling CPU indefinitely in a low-power <c>HLT</c> loop.</summary>
     public static void HaltForever()
     {
         while (true)

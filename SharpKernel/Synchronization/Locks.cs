@@ -8,6 +8,7 @@ using SharpKernel.Memory;
 
 namespace SharpKernel.Synchronization;
 
+/// <summary>Typed wrapper around a global kernel <see cref="Mutex"/> slot.</summary>
 public readonly unsafe struct MutexHandle
 {
     private readonly Mutex* _mutex;
@@ -15,13 +16,16 @@ public readonly unsafe struct MutexHandle
     public MutexHandle(Mutex* mutex) => _mutex = mutex;
 
     public Mutex* Pointer => _mutex;
+    /// <summary>Acquires the mutex and returns a disposable scope that releases it.</summary>
     public MutexScope Enter() => Mutex.Enter(_mutex);
+    /// <summary>Acquires the underlying mutex.</summary>
     public void Acquire() => Mutex.Acquire(_mutex);
     public void Release() => Mutex.Release(_mutex);
 
     public static implicit operator Mutex*(MutexHandle handle) => handle._mutex;
 }
 
+/// <summary>Typed wrapper around a global kernel <see cref="SpinLock"/> slot.</summary>
 public readonly unsafe struct SpinLockHandle
 {
     private readonly SpinLock* _spinLock;
@@ -29,19 +33,23 @@ public readonly unsafe struct SpinLockHandle
     public SpinLockHandle(SpinLock* spinLock) => _spinLock = spinLock;
 
     public SpinLock* Pointer => _spinLock;
+    /// <summary>Acquires the spinlock and returns a disposable scope that releases it and restores interrupts.</summary>
     public SpinLockScope Enter() => SpinLock.Enter(_spinLock);
+    /// <summary>Disables interrupts, acquires the spinlock, and returns saved RFLAGS.</summary>
     public ulong Acquire() => SpinLock.Acquire(_spinLock);
     public void Release(ulong savedFlags) => SpinLock.Release(_spinLock, savedFlags);
 
     public static implicit operator SpinLock*(SpinLockHandle handle) => handle._spinLock;
 }
 
+/// <summary>Global kernel synchronization locks packed into a single boot-allocated page.</summary>
 public static unsafe class Locks
 {
     private static byte* s_lockPage;
 
     public static bool IsReady { get; private set; }
 
+    /// <summary>Allocates and zeroes the global lock page.</summary>
     public static bool Initialize()
     {
         PhysicalAddress page = PhysicalMemoryAllocator.AllocatePage();

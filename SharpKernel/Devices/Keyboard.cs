@@ -31,6 +31,7 @@ public struct KeyEvent
         _reserved1 = 0;
     }
 }
+/// <summary>PS/2 i8042 keyboard driver, scan-code translator, and unified PS/2 + USB HID event buffer.</summary>
 public static unsafe class Keyboard
 {
     private const string LowerKeyMap = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -57,6 +58,7 @@ public static unsafe class Keyboard
     public static uint PollByteCount { get; private set; }
     public static byte LastScanCode { get; private set; }
 
+    /// <summary>Allocates the character and event ring buffers for keyboard input.</summary>
     public static bool Initialize()
     {
         PhysicalAddress p1 = PhysicalMemoryAllocator.AllocatePage();
@@ -68,6 +70,7 @@ public static unsafe class Keyboard
         return true;
     }
 
+    /// <summary>Probes, resets, and configures the PS/2 i8042 keyboard controller.</summary>
     public static bool InitializeHardware()
     {
         if (Processor.In(0x64) == 0xFF) return false;
@@ -101,6 +104,7 @@ public static unsafe class Keyboard
         return true;
     }
 
+    /// <summary>Enables or disables PS/2 controller IRQ1 generation.</summary>
     public static void SetIrqEnabled(bool enabled)
     {
         int cfg = ReadConfig();
@@ -109,6 +113,7 @@ public static unsafe class Keyboard
         IsIrqMode = enabled;
     }
 
+    /// <summary>Polls the PS/2 keyboard for <paramref name="ticks"/> ticks during early boot testing.</summary>
     public static void LiveTest(uint ticks)
     {
         ulong t0 = Processor.Ticks;
@@ -183,6 +188,7 @@ public static unsafe class Keyboard
         }
     }
 
+    /// <summary>Blocks until a translated ASCII key byte is available and returns it.</summary>
     public static int ReadBlocking()
     {
         while (true)

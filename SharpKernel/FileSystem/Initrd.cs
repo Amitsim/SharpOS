@@ -5,6 +5,7 @@ using SharpKernel.Processes;
 
 namespace SharpKernel.FileSystem;
 
+/// <summary>UEFI Simple File System Protocol interface.</summary>
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 public unsafe struct EfiSimpleFileSystem
 {
@@ -12,6 +13,7 @@ public unsafe struct EfiSimpleFileSystem
     public delegate* unmanaged<EfiSimpleFileSystem*, EfiFile**, ulong> OpenVolume;
 }
 
+/// <summary>UEFI <c>EFI_FILE_PROTOCOL</c> handle interface.</summary>
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 public unsafe struct EfiFile
 {
@@ -25,6 +27,7 @@ public unsafe struct EfiFile
     public delegate* unmanaged<EfiFile*, ulong, ulong> SetPosition;
 }
 
+/// <summary>Read-only in-memory initial RAM disk archive loaded from <c>\initrd.bin</c> via UEFI.</summary>
 public static unsafe class Initrd
 {
     public const uint RamGeneration = 0xFFFFFFFFu;
@@ -35,6 +38,7 @@ public static unsafe class Initrd
     public static uint FileCount { get; private set; }
     public static ulong TotalSize { get; private set; }
 
+    /// <summary>Searches UEFI simple file systems for <c>\initrd.bin</c> and loads it into memory.</summary>
     public static bool Load(EfiBootServices* bootServices)
     {
         var guid = new EfiGuid(0x964E5B22, 0x6459, 0x11D2, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B);
@@ -56,6 +60,7 @@ public static unsafe class Initrd
         return loaded;
     }
 
+    /// <summary>Populates <paramref name="handle"/> as a directory capability referencing the initrd root.</summary>
     public static void InitializeRootHandle(Handle* handle)
     {
         *handle = default;
@@ -64,6 +69,7 @@ public static unsafe class Initrd
         handle->Generation = RamGeneration;
     }
 
+    /// <summary>Opens a file in the initrd archive by exact name and outputs a read-only file handle.</summary>
     public static bool TryOpenByName(string name, out Handle handle)
     {
         handle = default;
@@ -84,6 +90,7 @@ public static unsafe class Initrd
         return true;
     }
 
+    /// <summary>Resolves <paramref name="path"/> relative to the initrd root and populates <paramref name="handle"/>.</summary>
     public static KernelResult OpenAt(char* path, int length, Handle* handle, HandleRights allowedRights)
     {
         while (length > 0 && (path[0] == '/' || path[0] == '\\'))
@@ -116,6 +123,7 @@ public static unsafe class Initrd
         return KernelResult.Ok;
     }
 
+    /// <summary>Copies up to <paramref name="count"/> bytes from an initrd file slice into <paramref name="destination"/>.</summary>
     public static int ReadBytes(uint fileStart, uint fileSize, uint position, byte* destination, uint count)
     {
         if (position >= fileSize || count == 0) return 0;
@@ -126,6 +134,7 @@ public static unsafe class Initrd
         return (int)count;
     }
 
+    /// <summary>Reads the next initrd directory entry for <paramref name="handle"/> into <paramref name="record"/>; returns 1 on success or 0 at end.</summary>
     public static int ReadDirectoryEntry(Handle* handle, DirectoryEntryRecord* record)
     {
         uint index = handle->Position;

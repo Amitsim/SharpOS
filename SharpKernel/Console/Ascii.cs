@@ -5,6 +5,7 @@ namespace SharpKernel.Text;
 /// </summary>
 public static unsafe class Ascii
 {
+    /// <summary>Formats <paramref name="value"/> as a null-terminated <c>0x</c>-prefixed uppercase hex string into <paramref name="destination"/>.</summary>
     public static void FormatHex(ulong value, char* destination, int digits = 16)
     {
         destination[0] = '0';
@@ -17,6 +18,7 @@ public static unsafe class Ascii
         destination[2 + digits] = '\0';
     }
 
+    /// <summary>Formats the lowest <paramref name="digits"/> hex nibbles of <paramref name="value"/> into <paramref name="destination"/> with a trailing null.</summary>
     public static void FormatHexDigits(uint value, char* destination, int digits)
     {
         for (int i = 0; i < digits; i++)
@@ -27,6 +29,7 @@ public static unsafe class Ascii
         destination[digits] = '\0';
     }
 
+    /// <summary>Formats <paramref name="value"/> in decimal at the tail of <paramref name="buffer"/> and returns a pointer to the first digit.</summary>
     public static char* FormatUInt32(uint value, char* buffer, int bufferLength)
     {
         int pos = bufferLength - 1;
@@ -46,6 +49,7 @@ public static unsafe class Ascii
         return buffer + pos;
     }
 
+    /// <summary>Copies up to <paramref name="maxBytes"/> - 1 ASCII characters from <paramref name="source"/> into <paramref name="destination"/>, null-terminates, and returns the byte count.</summary>
     public static int CopyToBytes(string source, byte* destination, int maxBytes)
     {
         int count = source.Length < maxBytes - 1 ? source.Length : maxBytes - 1;

@@ -25,6 +25,7 @@ public readonly struct IrqRoute
     /// <summary>Gets whether the interrupt trigger mode is level-triggered.</summary>
     public bool IsLevelTriggered => ((Flags >> 2) & 3) == 3;
 }
+/// <summary>ACPI table discovery and parser (RSDP, XSDT/RSDT, FADT, MADT, MCFG, and HPET).</summary>
 public static unsafe class Acpi
 {
     public static bool IsReady { get; private set; }
@@ -41,7 +42,7 @@ public static unsafe class Acpi
 
     public static bool HasBootArch { get; private set; }
     public static ushort IapcBootArch { get; private set; }
-    public static uint PmTimerPort { get; private set; }
+    public static uint PowerManagementTimerPort { get; private set; }
 
     public static ulong LapicAddress { get; private set; }
     public static uint CpuCount { get; private set; }
@@ -101,6 +102,7 @@ public static unsafe class Acpi
         return fallbackV1;
     }
 
+    /// <summary>Returns the physical pointer to the ACPI description table at <paramref name="index"/>, or <c>null</c> if out of range.</summary>
     public static byte* GetTable(uint index)
     {
         if (!IsReady || index >= TableCount) return null;
@@ -109,6 +111,7 @@ public static unsafe class Acpi
             : (byte*)(ulong)(*(uint*)(Root + 36 + index * 4));
     }
 
+    /// <summary>Locates the ACPI RSDP in UEFI configuration tables and parses FADT, MADT, MCFG, and HPET.</summary>
     public static bool Initialize(EfiSystemTable* systemTable)
     {
         byte* rsdp = FindRsdp(systemTable);
@@ -170,7 +173,7 @@ public static unsafe class Acpi
     private static void ParseFadt()
     {
         uint len = *(uint*)(Fadt + 4);
-        if (len >= 80) PmTimerPort = *(uint*)(Fadt + 76);
+        if (len >= 80) PowerManagementTimerPort = *(uint*)(Fadt + 76);
         if (Fadt[8] >= 2 && len >= 111)
         {
             IapcBootArch = *(ushort*)(Fadt + 109);
@@ -212,6 +215,7 @@ public static unsafe class Acpi
         EcamEndBus = entry[11];
     }
 
+    /// <summary>Returns the <paramref name="index"/>-th MADT subtable entry matching <paramref name="type"/>, or <c>null</c> if none exists.</summary>
     public static byte* GetMadtEntry(byte type, uint index)
     {
         if (Madt == null) return null;
@@ -233,8 +237,11 @@ public static unsafe class Acpi
         return null;
     }
 
+    /// <summary>Returns the MMIO physical base address of the I/O APIC at <paramref name="index"/>.</summary>
     public static ulong GetIOApicAddress(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 4); }
+    /// <summary>Returns the Global System Interrupt base of the I/O APIC at <paramref name="index"/>.</summary>
     public static uint GetIOApicGsiBase(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 8); }
+    /// <summary>Returns the hardware APIC ID of the I/O APIC at <paramref name="index"/>.</summary>
     public static byte GetIOApicId(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? (byte)0 : p[2]; }
 
     /// <summary>
@@ -270,6 +277,7 @@ public static unsafe class Acpi
 
     private static string YesNo(bool value) => value ? "yes" : "NO";
 
+    /// <summary>Prints a summary of discovered ACPI tables to the kernel console.</summary>
     public static void Dump()
     {
         if (!IsReady) { KernelConsole.Write("  no ACPI tables found\n"); return; }
@@ -292,7 +300,7 @@ public static unsafe class Acpi
         if (Fadt != null)
         {
             KernelConsole.Write("  FADT  : rev "); KernelConsole.WriteDecimal(Fadt[8]);
-            KernelConsole.Write(", PM timer port "); KernelConsole.WriteHex(PmTimerPort); KernelConsole.Write("\n");
+            KernelConsole.Write(", PM timer port "); KernelConsole.WriteHex(PowerManagementTimerPort); KernelConsole.Write("\n");
             if (HasBootArch)
             {
                 KernelConsole.Write("  boot arch "); KernelConsole.WriteHex(IapcBootArch);
@@ -331,6 +339,7 @@ public static unsafe class Acpi
         KernelConsole.Write("\n");
     }
 
+    /// <summary>Prints MADT CPUs, I/O APICs, interrupt overrides, and NMIs to the kernel console.</summary>
     public static void DumpMadt()
     {
         if (Madt == null) { KernelConsole.Write("  no MADT\n"); return; }

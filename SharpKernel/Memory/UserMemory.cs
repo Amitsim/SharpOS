@@ -6,12 +6,15 @@ namespace SharpKernel.Memory;
 /// </summary>
 public static unsafe class UserMemory
 {
+    /// <summary>Validates that the entire user range is within user space and mapped readable.</summary>
     public static bool IsReadable(PhysicalAddress pml4, VirtualAddress address, ulong byteLength) =>
         IsRangeValid(pml4, address, byteLength, requireWrite: false);
 
+    /// <summary>Validates that the entire user range is within user space and mapped user-writable.</summary>
     public static bool IsWritable(PhysicalAddress pml4, VirtualAddress address, ulong byteLength) =>
         IsRangeValid(pml4, address, byteLength, requireWrite: true);
 
+    /// <summary>Copies <paramref name="byteLength"/> bytes from user virtual memory into a kernel buffer.</summary>
     public static bool CopyFromUser(
         PhysicalAddress pml4,
         VirtualAddress userSource,
@@ -19,6 +22,7 @@ public static unsafe class UserMemory
         ulong byteLength) =>
         CopyPages(pml4, userSource, (byte*)kernelDestination, byteLength, copyToUser: false);
 
+    /// <summary>Copies <paramref name="byteLength"/> bytes from a kernel buffer into writable user virtual memory.</summary>
     public static bool CopyToUser(
         PhysicalAddress pml4,
         VirtualAddress userDestination,

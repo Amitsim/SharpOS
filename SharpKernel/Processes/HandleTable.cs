@@ -22,15 +22,19 @@ public unsafe struct HandleTable
     public readonly ref Handle this[int slot] => ref _slots[slot];
     public readonly ref Handle this[uint slot] => ref _slots[slot];
 
+    /// <summary>Returns a direct pointer to handle slot <paramref name="slot"/>.</summary>
     public readonly Handle* GetPointer(int slot) => _slots + slot;
+    /// <summary>Returns a direct pointer to handle slot <paramref name="slot"/>.</summary>
     public readonly Handle* GetPointer(uint slot) => _slots + slot;
 
+    /// <summary>Allocates and zeroes the handle slot array on the kernel heap.</summary>
     public bool Initialize()
     {
         _slots = KernelHeap.AllocateZeroed<Handle>(MaxHandles);
         return _slots != null;
     }
 
+    /// <summary>Frees the handle slot array back to the kernel heap.</summary>
     public void Dispose()
     {
         if (_slots != null)
@@ -40,9 +44,11 @@ public unsafe struct HandleTable
         }
     }
 
+    /// <summary>Looks up an active handle at <paramref name="slot"/>.</summary>
     public readonly bool TryGet(ulong slot, out Handle* handle) =>
         TryGet(slot, out handle, out _);
 
+    /// <summary>Looks up an active handle at <paramref name="slot"/>, returning <see cref="KernelResult.BadObject"/> on failure.</summary>
     public readonly bool TryGet(ulong slot, out Handle* handle, out KernelResult error)
     {
         if (_slots == null || slot >= MaxHandles)
@@ -65,6 +71,7 @@ public unsafe struct HandleTable
         return true;
     }
 
+    /// <summary>Looks up an active handle at <paramref name="slot"/> and verifies <paramref name="requiredRights"/>.</summary>
     public readonly bool TryGet(ulong slot, HandleRights requiredRights, out Handle* handle, out KernelResult error)
     {
         if (!TryGet(slot, out handle, out error))
@@ -82,6 +89,7 @@ public unsafe struct HandleTable
         return true;
     }
 
+    /// <summary>Looks up an active handle at <paramref name="slot"/> and verifies <paramref name="expectedKind"/>.</summary>
     public readonly bool TryGet(ulong slot, HandleKind expectedKind, out Handle* handle, out KernelResult error)
     {
         if (!TryGet(slot, out handle, out error))
@@ -99,6 +107,7 @@ public unsafe struct HandleTable
         return true;
     }
 
+    /// <summary>Looks up an active handle at <paramref name="slot"/> and verifies both kind and rights.</summary>
     public readonly bool TryGet(
         ulong slot,
         HandleKind expectedKind,
@@ -121,6 +130,7 @@ public unsafe struct HandleTable
         return true;
     }
 
+    /// <summary>Finds the lowest unused handle slot.</summary>
     public readonly bool TryAllocateSlot(out int slot)
     {
         if (_slots != null)
@@ -139,6 +149,7 @@ public unsafe struct HandleTable
         return false;
     }
 
+    /// <summary>Finds two distinct unused handle slots.</summary>
     public readonly bool TryAllocatePair(out int slot0, out int slot1)
     {
         slot0 = -1;
@@ -170,6 +181,7 @@ public unsafe struct HandleTable
         return false;
     }
 
+    /// <summary>Returns whether any open slot in this table references <paramref name="channel"/>.</summary>
     public readonly bool ContainsChannel(Channel* channel)
     {
         if (_slots == null)

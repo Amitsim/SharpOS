@@ -11,6 +11,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Cpu;
 
+/// <summary>Execution lifecycle states of a kernel or user thread.</summary>
 public enum ThreadState : uint
 {
     Ready,
@@ -20,6 +21,7 @@ public enum ThreadState : uint
     Dead,
 }
 
+/// <summary>Kernel or user execution thread control block.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct Thread
 {
@@ -53,6 +55,7 @@ public unsafe struct Thread
     public uint Queued, InTimer, Pad2;
 }
 
+/// <summary>Preemptive SMP-safe thread scheduler with per-CPU run queues, sleeper lists, and work stealing.</summary>
 public static unsafe class Scheduler
 {
     public const ulong StackPages = 8;
@@ -178,6 +181,7 @@ public static unsafe class Scheduler
 
     // ------------------------------------------------------------ Creation & Teardown
 
+    /// <summary>Initializes the scheduler on the bootstrap processor and creates the idle thread.</summary>
     public static bool Initialize()
     {
         if (IsReady) return true;
@@ -222,6 +226,7 @@ public static unsafe class Scheduler
         return true;
     }
 
+    /// <summary>Spawns and schedules a new kernel thread running <paramref name="entry"/> with <paramref name="arg"/>.</summary>
     public static Thread* Create(void* entry, ulong arg)
     {
         if (!IsReady) return null;
@@ -235,6 +240,7 @@ public static unsafe class Scheduler
         return t;
     }
 
+    /// <summary>Spawns and schedules the initial ring-3 thread inside <paramref name="process"/>.</summary>
     public static Thread* CreateUserIn(Process* process, ulong rip, ulong userRsp, ulong arg, ulong fsBase)
     {
         if (!IsReady) return null;
@@ -272,6 +278,7 @@ public static unsafe class Scheduler
         return t;
     }
 
+    /// <summary>Marks the current non-boot thread as dead and yields forever until reaped.</summary>
     public static void Exit()
     {
         Thread* current = Current;
@@ -284,6 +291,7 @@ public static unsafe class Scheduler
         while (true) Yield();
     }
 
+    /// <summary>Frees dead threads that are no longer running or queued; returns <c>true</c> if any dead threads remain pending.</summary>
     public static bool Reap()
     {
         if (!IsReady) return false;
@@ -688,6 +696,7 @@ public static unsafe class Scheduler
         return next->Rsp;
     }
 
+    /// <summary>Voluntarily yields the remainder of the current thread time slice.</summary>
     public static void Yield()
     {
         if (IsReady) Processor.SoftYield();
@@ -695,6 +704,7 @@ public static unsafe class Scheduler
 
     // ------------------------------------------------------------ Sleep, Wait & Kill
 
+    /// <summary>Blocks the current thread for at least the requested duration in milliseconds.</summary>
     public static void Sleep(uint ms)
     {
         if (!IsReady)
@@ -725,6 +735,7 @@ public static unsafe class Scheduler
         Yield();
     }
 
+    /// <summary>Enqueues the current thread onto <paramref name="queue"/>, releases <c>queue-&gt;Guard</c> with <paramref name="savedFlags"/>, and yields.</summary>
     public static void Wait(WaitQueue* queue, ulong savedFlags)
     {
         if (Processor.IrqDepth != 0 || (savedFlags & 0x200) == 0)
@@ -808,6 +819,7 @@ public static unsafe class Scheduler
         }
     }
 
+    /// <summary>Requests termination of <paramref name="target"/> and unparks it from <paramref name="parkQueue"/> if blocked.</summary>
     public static void Kill(WaitQueue* parkQueue, Thread* target)
     {
         uint kickCpu = 0xFFFFFFFFu;
@@ -870,6 +882,7 @@ public static unsafe class Scheduler
         return killed;
     }
 
+    /// <summary>Retrieves the ID and state of the thread at enumeration <paramref name="index"/>.</summary>
     public static bool TryGetInfo(uint index, out ulong id, out ThreadState state)
     {
         id = 0;
@@ -901,6 +914,7 @@ public static unsafe class Scheduler
         }
     }
 
+    /// <summary>Halts all processors, displays a kernel panic message, and stops execution forever.</summary>
     public static void Panic(string message)
     {
         Processor.Cli();

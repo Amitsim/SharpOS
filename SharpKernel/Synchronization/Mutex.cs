@@ -16,6 +16,7 @@ public unsafe struct Mutex
     public WaitQueue Queue;
     public Thread* Owner;
 
+    /// <summary>Acquires <paramref name="mutex"/>, spinning briefly on SMP before sleeping on its wait queue.</summary>
     public static void Acquire(Mutex* mutex)
     {
         if (!Scheduler.IsReady || Processor.IrqDepth != 0)
@@ -58,6 +59,7 @@ public unsafe struct Mutex
         }
     }
 
+    /// <summary>Releases <paramref name="mutex"/> and wakes one waiting thread if present.</summary>
     public static void Release(Mutex* mutex)
     {
         if (!Scheduler.IsReady || Processor.IrqDepth != 0)
@@ -98,6 +100,7 @@ public readonly unsafe ref struct MutexScope
         }
     }
 
+    /// <summary>Releases the guarded <see cref="Mutex"/> if non-null.</summary>
     public void Dispose()
     {
         if (_mutex != null)

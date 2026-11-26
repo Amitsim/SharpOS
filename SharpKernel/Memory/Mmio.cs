@@ -8,11 +8,13 @@ namespace SharpKernel.Memory;
 /// </summary>
 public static unsafe class Mmio
 {
+    /// <summary>Prevents the compiler from reordering memory accesses across the call site.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void CompilerBarrier()
     {
     }
 
+    /// <summary>Reads a 32-bit register at <paramref name="baseAddress"/> + <paramref name="offset"/> with compiler barriers.</summary>
     public static uint ReadUInt32(byte* baseAddress, uint offset)
     {
         CompilerBarrier();
@@ -21,6 +23,7 @@ public static unsafe class Mmio
         return value;
     }
 
+    /// <summary>Writes a 32-bit register at <paramref name="baseAddress"/> + <paramref name="offset"/> with compiler barriers.</summary>
     public static void WriteUInt32(byte* baseAddress, uint offset, uint value)
     {
         CompilerBarrier();
@@ -28,6 +31,7 @@ public static unsafe class Mmio
         CompilerBarrier();
     }
 
+    /// <summary>Reads a 32-bit MMIO register pointer with compiler barriers.</summary>
     public static uint ReadUInt32(uint* register)
     {
         CompilerBarrier();
@@ -36,6 +40,7 @@ public static unsafe class Mmio
         return value;
     }
 
+    /// <summary>Writes a 32-bit MMIO register pointer with compiler barriers.</summary>
     public static void WriteUInt32(uint* register, uint value)
     {
         CompilerBarrier();
@@ -43,6 +48,7 @@ public static unsafe class Mmio
         CompilerBarrier();
     }
 
+    /// <summary>Writes a 64-bit MMIO register as two 32-bit writes (low dword then high dword).</summary>
     public static void WriteUInt64(byte* baseAddress, uint offset, ulong value)
     {
         WriteUInt32(baseAddress, offset, (uint)value);

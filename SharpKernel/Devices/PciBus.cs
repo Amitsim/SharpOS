@@ -8,6 +8,7 @@ using SharpKernel.Text;
 
 namespace SharpKernel.Devices;
 
+/// <summary>Standard Type 0/1 PCI configuration space dword register offsets.</summary>
 public enum PciConfigRegister : uint
 {
     VendorDeviceId = 0x00,
@@ -37,15 +38,19 @@ public readonly struct PciAddress
 
     public uint Packed => ((uint)Bus << 16) | ((uint)Device << 8) | Function;
 
+    /// <summary>Reads a 32-bit PCI configuration register.</summary>
     public uint ReadConfig32(PciConfigRegister register) =>
         PciBus.Read32(Bus, Device, Function, (uint)register);
 
+    /// <summary>Reads a 32-bit PCI configuration dword at byte <paramref name="offset"/>.</summary>
     public uint ReadConfig32(uint offset) =>
         PciBus.Read32(Bus, Device, Function, offset);
 
+    /// <summary>Writes a 32-bit PCI configuration register.</summary>
     public void WriteConfig32(PciConfigRegister register, uint value) =>
         PciBus.Write32(Bus, Device, Function, (uint)register, value);
 
+    /// <summary>Writes a 32-bit PCI configuration dword at byte <paramref name="offset"/>.</summary>
     public void WriteConfig32(uint offset, uint value) =>
         PciBus.Write32(Bus, Device, Function, offset, value);
 
@@ -125,6 +130,7 @@ public readonly struct PciAddress
         return false;
     }
 
+    /// <summary>Returns whether this address refers to the same bus, device, and function as <paramref name="other"/>.</summary>
     public bool Equals(PciAddress other) =>
         Bus == other.Bus && Device == other.Device && Function == other.Function;
 
@@ -142,8 +148,10 @@ public ref struct PciFunctionEnumerator
 
     public PciAddress Current { get; private set; }
 
+    /// <summary>Returns this enumerator instance for <c>foreach</c> iteration.</summary>
     public PciFunctionEnumerator GetEnumerator() => this;
 
+    /// <summary>Advances to the next present PCI function.</summary>
     public bool MoveNext()
     {
         while (_bus < 256)
@@ -187,6 +195,7 @@ public ref struct PciFunctionEnumerator
     }
 }
 
+/// <summary>PCI configuration space bus enumeration and ECAM/legacy I/O access.</summary>
 public static unsafe class PciBus
 {
     private const uint XhciClassCode = 0x0C0330;
@@ -200,13 +209,16 @@ public static unsafe class PciBus
     public static bool HasXhciController { get; private set; }
     public static PciAddress FirstXhciAddress { get; private set; }
 
+    /// <summary>Detects whether ACPI MCFG ECAM configuration access is available.</summary>
     public static void Initialize()
     {
         UsesEcam = Acpi.IsReady && Acpi.Mcfg != null && Acpi.McfgCount > 0;
     }
 
+    /// <summary>Returns an allocation-free enumerator over all present PCI functions.</summary>
     public static PciFunctionEnumerator EnumerateFunctions() => default;
 
+    /// <summary>Reads a 32-bit dword from PCI configuration space.</summary>
     public static uint Read32(uint bus, uint dev, uint fn, uint offset)
     {
         if (UsesEcam)
@@ -224,6 +236,7 @@ public static unsafe class PciBus
         return Processor.In32(0xCFC);
     }
 
+    /// <summary>Writes a 32-bit dword to PCI configuration space.</summary>
     public static void Write32(uint bus, uint dev, uint fn, uint offset, uint value)
     {
         if (UsesEcam)
@@ -240,12 +253,14 @@ public static unsafe class PciBus
         Processor.Out32(0xCFC, value);
     }
 
+    /// <summary>Scans all PCI buses, updates controller counts, and returns the total function count.</summary>
     public static uint Scan()
     {
         Walk(usbOnly: false, print: false, pause: false);
         return FunctionCount;
     }
 
+    /// <summary>Prints all discovered PCI functions to the kernel console.</summary>
     public static void Dump()
     {
         KernelConsole.Write("  config access: ");
@@ -260,6 +275,7 @@ public static unsafe class PciBus
         KernelConsole.Write(" xHCI)\n");
     }
 
+    /// <summary>Prints detailed BAR and capability information for discovered USB host controllers.</summary>
     public static void DumpUsb()
     {
         Walk(usbOnly: true, print: true, pause: !BootHandoff.HasBootServicesExited);
@@ -269,6 +285,7 @@ public static unsafe class PciBus
         }
     }
 
+    /// <summary>Finds the <paramref name="index"/>-th xHCI USB 3.0 controller on the PCI bus.</summary>
     public static bool TryFindXhci(uint index, out PciAddress address)
     {
         uint seen = 0;

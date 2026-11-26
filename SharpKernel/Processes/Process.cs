@@ -51,6 +51,7 @@ public unsafe struct Process
     public ulong ParentProcessId;
     public ulong ReservedQuotaForParent;
 
+    /// <summary>Returns whether this process is currently waiting on handle <paramref name="slot"/>.</summary>
     public readonly bool IsWaitingOnSlot(ulong slot) => ((WaitSet >> (int)slot) & 1UL) != 0;
 
     internal static bool InitializeSubsystem()
@@ -64,6 +65,7 @@ public unsafe struct Process
         return s_exitRecords != null;
     }
 
+    /// <summary>Allocates a new process, initializes its handle table, address space, and ring buffers.</summary>
     public static Process* Create()
     {
         if (!KernelHeap.TryAllocateZeroed(out Process* process))
@@ -109,6 +111,7 @@ public unsafe struct Process
         return process;
     }
 
+    /// <summary>Unregisters the process, frees its address space and handle table, records exit state, and frees the struct.</summary>
     public void Destroy()
     {
         fixed (Process* self = &this)
@@ -236,6 +239,7 @@ public unsafe struct Process
     internal static Process* FindRegistered(ulong processId) =>
         RingDispatcher.FindProcess(processId);
 
+    /// <summary>Consumes and returns the recorded exit state for <paramref name="processId"/>, or <see cref="ProcessExitKind.Running"/> if still live.</summary>
     public static ProcessExitKind TakeExitRecord(ulong processId, out ulong exitCode)
     {
         exitCode = 0;

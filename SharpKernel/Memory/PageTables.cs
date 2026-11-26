@@ -11,6 +11,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Memory;
 
+/// <summary>Result codes returned by page-table mapping and unmapping operations.</summary>
 public enum PageResult
 {
     Ok,
@@ -21,6 +22,8 @@ public enum PageResult
     NotMapped,
 }
 
+/// <summary>Hardware cache and write flags for kernel page-table mappings.</summary>
+/// <remarks>Bitflag enum; values may be combined with bitwise OR.</remarks>
 public enum PageTableFlags : ulong
 {
     None = 0,
@@ -31,6 +34,8 @@ public enum PageTableFlags : ulong
     Mmio = Write | WriteThrough | CacheDisable,
 }
 
+/// <summary>Permission, ownership, and caching flags for user-mode page mappings.</summary>
+/// <remarks>Bitflag enum; values may be combined with bitwise OR.</remarks>
 public enum UserMappingFlags : uint
 {
     None = 0,
@@ -155,6 +160,7 @@ public static unsafe class PageTables
         return true;
     }
 
+    /// <summary>Enables CR4.PCIDE and allocates PCID tracking tables if supported by the CPU.</summary>
     public static bool EnablePcid()
     {
         uint* cpuid = stackalloc uint[4];
@@ -205,6 +211,7 @@ public static unsafe class PageTables
         seen[1] = tlbGen;
     }
 
+    /// <summary>Creates a new user PML4 sharing kernel slot 0 and assigns a PCID when enabled.</summary>
     public static PhysicalAddress CreateAddressSpace()
     {
         using (Locks.PageTable.Enter())
@@ -288,9 +295,11 @@ public static unsafe class PageTables
 
     // ------------------------------------------------------------ Translation & Mapping
 
+    /// <summary>Translates a kernel virtual address to its mapped physical address and hardware flags.</summary>
     public static bool TryTranslate(VirtualAddress virtualAddress, out PhysicalAddress physicalAddress, out ulong flags) =>
         TryTranslate(KernelPml4, virtualAddress, out physicalAddress, out flags);
 
+    /// <summary>Translates <paramref name="virtualAddress"/> within <paramref name="pml4"/> to its physical address and PTE/PDE flags.</summary>
     public static bool TryTranslate(
         PhysicalAddress pml4,
         VirtualAddress virtualAddress,
@@ -330,18 +339,23 @@ public static unsafe class PageTables
         return true;
     }
 
+    /// <summary>Returns whether <paramref name="virtualAddress"/> is mapped in the kernel page tables.</summary>
     public static bool IsMapped(VirtualAddress virtualAddress) =>
         TryTranslate(KernelPml4, virtualAddress, out _, out _);
 
+    /// <summary>Returns whether <paramref name="virtualAddress"/> is mapped in <paramref name="pml4"/>.</summary>
     public static bool IsMapped(PhysicalAddress pml4, VirtualAddress virtualAddress) =>
         TryTranslate(pml4, virtualAddress, out _, out _);
 
+    /// <summary>Maps a 4 KiB identity-mapped kernel page.</summary>
     public static PageResult MapKernelPage(PhysicalAddress virtualIdentityAddress, PhysicalAddress physicalAddress, PageTableFlags flags) =>
         Map(KernelPml4, new VirtualAddress(virtualIdentityAddress.Value), physicalAddress, flags);
 
+    /// <summary>Unmaps a 4 KiB page from the kernel page tables (used for guard pages).</summary>
     public static PageResult UnmapKernelPage(PhysicalAddress virtualIdentityAddress) =>
         Unmap(KernelPml4, new VirtualAddress(virtualIdentityAddress.Value));
 
+    /// <summary>Maps a 4 KiB page in <paramref name="pml4"/> and issues a TLB shootdown if overwriting a present entry.</summary>
     public static PageResult Map(PhysicalAddress pml4, VirtualAddress virtualAddress, PhysicalAddress physicalAddress, PageTableFlags flags)
     {
         using (Locks.PageTable.Enter())
@@ -350,6 +364,7 @@ public static unsafe class PageTables
         }
     }
 
+    /// <summary>Unmaps a 4 KiB page from <paramref name="pml4"/> and performs a cross-CPU TLB shootdown.</summary>
     public static PageResult Unmap(PhysicalAddress pml4, VirtualAddress virtualAddress)
     {
         using (Locks.PageTable.Enter())
@@ -368,6 +383,7 @@ public static unsafe class PageTables
         }
     }
 
+    /// <summary>Identity-maps an MMIO physical range as uncached (PCD | PWT) in the kernel page tables.</summary>
     public static PageResult MapMmio(PhysicalAddress physicalAddress, ulong size)
     {
         using (Locks.PageTable.Enter())
@@ -460,6 +476,7 @@ public static unsafe class PageTables
         }
     }
 
+    /// <summary>Maps a 4 KiB user-space page in <paramref name="pml4"/> with the specified <paramref name="flags"/>.</summary>
     public static PageResult MapUser(
         PhysicalAddress pml4,
         VirtualAddress virtualAddress,
@@ -530,6 +547,7 @@ public static unsafe class PageTables
         Processor.Xchg(&Processor.Current->TlbAck, 1);
     }
 
+    /// <summary>Counts 2 MiB large pages, 4 KiB page tables, and 4 KiB pages in the kernel page tables.</summary>
     public static void GetStats(out ulong largePages, out ulong pageTables, out ulong smallPages)
     {
         largePages = 0;
@@ -576,6 +594,7 @@ public static unsafe class PageTables
         }
     }
 
+    /// <summary>Walks the kernel page tables for <paramref name="virtualAddress"/> and prints each level entry.</summary>
     public static void DumpWalk(VirtualAddress virtualAddress)
     {
         ulong v = virtualAddress.Value;

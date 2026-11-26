@@ -11,6 +11,7 @@ public unsafe struct SpinLock
 {
     public uint Locked;
 
+    /// <summary>Disables interrupts, spins until <paramref name="spinLock"/> is acquired, and returns the prior RFLAGS.</summary>
     public static ulong Acquire(SpinLock* spinLock)
     {
         ulong flags = Processor.SaveFlags();
@@ -22,12 +23,14 @@ public unsafe struct SpinLock
         return flags;
     }
 
+    /// <summary>Releases <paramref name="spinLock"/> and restores <paramref name="savedFlags"/>.</summary>
     public static void Release(SpinLock* spinLock, ulong savedFlags)
     {
         spinLock->Locked = 0;
         Processor.RestoreFlags(savedFlags);
     }
 
+    /// <summary>Attempts to acquire <paramref name="spinLock"/> without spinning; restores interrupts on failure.</summary>
     public static bool TryAcquire(SpinLock* spinLock, out ulong savedFlags)
     {
         ulong flags = Processor.SaveFlags();
@@ -64,6 +67,7 @@ public readonly unsafe ref struct SpinLockScope
         _savedFlags = spinLock != null ? SpinLock.Acquire(spinLock) : 0;
     }
 
+    /// <summary>Releases the guarded <see cref="SpinLock"/> and restores saved interrupt flags.</summary>
     public void Dispose()
     {
         if (_spinLock != null)
