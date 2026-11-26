@@ -305,6 +305,8 @@ internal static unsafe class RingDispatcher
             RingOperation.WaitAny => WaitAny.Wait(process, sqe.Arg0),
             RingOperation.BindInterrupt => PciDevices.BindIrq(process, sqe.Arg0, sqe.Arg1),
             RingOperation.AcknowledgeInterrupt => InterruptObject.Acknowledge(process, sqe.Arg0),
+            RingOperation.OpenInputSink => InputRouter.OpenSink(process),
+            RingOperation.PostInputEvent => (int)InputRouter.Post(process, in sqe),
             _ => (int)KernelResult.Invalid,
         };
     }

@@ -195,7 +195,6 @@ internal static unsafe class Keyboard
         {
             if (!Scheduler.IsReady)
             {
-                Xhci.Poll();
                 Poll();
 
                 using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
@@ -231,10 +230,9 @@ internal static unsafe class Keyboard
         while (true)
         {
             Scheduler.Reap();
-            bool poll = Xhci.IsKeyboardActive || (IsPresent && (!IsIrqMode || IrqByteCount == 0));
+            bool poll = IsPresent && (!IsIrqMode || IrqByteCount == 0);
             if (poll)
             {
-                Xhci.Poll();
                 Poll();
             }
 

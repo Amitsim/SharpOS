@@ -621,9 +621,39 @@ internal static unsafe class Program
         WaitAndReportExit(pid);
     }
 
+    private const uint XhciClassCode = 0x0C0330;
+
+    private static void LaunchUsbDrivers()
+    {
+        int sink = Syscall.OpenInputSink();
+        if (sink < 0)
+        {
+            Syscall.Print("init: input sink unavailable, no USB keyboard\n");
+            return;
+        }
+
+        for (uint n = 0; n < 4; n++)
+        {
+            int dev = Syscall.OpenDevice(XhciClassCode, n);
+            if (dev < 0) break;
+
+            int pid = SpawnWithHandles("xhcid.elf", dev, sink); // sink is copied; device is moved
+            if (pid < 0)
+            {
+                Syscall.Close(dev);
+                continue;
+            }
+
+            Syscall.Close(pid); // fire and forget; the process keeps running
+        }
+
+        Syscall.Close(sink);
+    }
+
     private static void Main()
     {
         Syscall.Print("init: online, type help for available commands\n");
+        LaunchUsbDrivers();
         byte* lineBuffer = stackalloc byte[128];
 
         while (true)

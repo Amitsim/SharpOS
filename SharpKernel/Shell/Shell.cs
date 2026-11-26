@@ -113,8 +113,6 @@ public static unsafe partial class Shell
         else if (Equals(cmd, n, "apic")) PrintApicInfo();
         else if (Equals(cmd, n, "pci")) PciBus.Dump();
         else if (Equals(cmd, n, "pciusb")) PciBus.DumpUsb();
-        else if (Equals(cmd, n, "xhci")) RunXhciInit();
-        else if (Equals(cmd, n, "xhcirun")) RunXhciStart();
         else if (Equals(cmd, n, "stack")) PrintStackInfo();
         else if (Equals(cmd, n, "paging")) PrintPagingInfo();
         else if (Equals(cmd, n, "pagetest")) RunPagingTest();
@@ -156,7 +154,7 @@ public static unsafe partial class Shell
     {
         KernelConsole.Write("  help       clear     mem       memmap    pmm       pmmtest   gop\n");
         KernelConsole.Write("  scan       reboot    shutdown  heap      heaptest  acpi      madt\n");
-        KernelConsole.Write("  apic       pci       pciusb    xhci      xhcirun   stack     paging\n");
+        KernelConsole.Write("  apic       pci       pciusb    stack     paging\n");
         KernelConsole.Write("  pagetest   ps        ipitest   smp       tlbtest   freq      ticktest\n");
         KernelConsole.Write("  pcidtest   stress    burn      storm     killall   faulttest panictest\n");
         KernelConsole.Write("  threadtest ring3test ring3crash ring3two ring3kill ring3io   ring3rings\n");
@@ -228,113 +226,6 @@ public static unsafe partial class Shell
         KernelConsole.Write("  tsc     : "); KernelConsole.WriteDecimal((uint)(LocalApic.TscFrequencyKilohertz / 1000)); KernelConsole.Write(" MHz\n");
         KernelConsole.Write("  kbd irq : "); KernelConsole.Write(LocalApic.IsKeyboardIrqActive ? "via IOAPIC, on\n" : "off (polling)\n");
         KernelConsole.Write("  ticks   : "); KernelConsole.WriteDecimal((uint)Processor.Ticks); KernelConsole.Write("\n");
-    }
-
-    private static void RunXhciInit()
-    {
-        if (Xhci.IsKeyboardActive)
-        {
-            KernelConsole.Write("  (xHCI is running the USB keyboard; reboot to rerun)\n");
-            return;
-        }
-
-        if (!BootHandoff.HasBootServicesExited)
-        {
-            KernelConsole.Write("  (boot normally, not via Esc: needs our page tables)\n");
-            return;
-        }
-
-        PciBus.Scan();
-        if (!PciBus.HasXhciController)
-        {
-            KernelConsole.Write("  no xHCI controller\n");
-            return;
-        }
-
-        if (!Xhci.IsReady && !Xhci.Initialize(PciBus.FirstXhciAddress))
-        {
-            KernelConsole.Write("  init failed: ");
-            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
-            return;
-        }
-
-        Xhci.DumpCapabilities();
-        if (Xhci.Reset())
-        {
-            KernelConsole.Write("  reset ok\n");
-        }
-        else
-        {
-            KernelConsole.Write("  reset FAILED: ");
-            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
-        }
-        Xhci.DumpOperational();
-    }
-
-    private static void RunXhciStart()
-    {
-        if (Xhci.IsKeyboardActive)
-        {
-            KernelConsole.Write("  (xHCI is running the USB keyboard; reboot to rerun)\n");
-            return;
-        }
-
-        if (!BootHandoff.HasBootServicesExited)
-        {
-            KernelConsole.Write("  (boot normally, not via Esc)\n");
-            return;
-        }
-
-        PciBus.Scan();
-        if (!PciBus.HasXhciController)
-        {
-            KernelConsole.Write("  no xHCI controller\n");
-            return;
-        }
-
-        if (!Xhci.IsReady && !Xhci.Initialize(PciBus.FirstXhciAddress))
-        {
-            KernelConsole.Write("  init failed: ");
-            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
-            return;
-        }
-
-        if (!Xhci.IsResetDone && !Xhci.Reset())
-        {
-            KernelConsole.Write("  reset failed: ");
-            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
-            return;
-        }
-
-        if (!Xhci.Start())
-        {
-            KernelConsole.Write("  start failed: ");
-            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
-            return;
-        }
-
-        KernelConsole.Write("  controller running\n");
-        Xhci.DumpRings();
-
-        if (Xhci.SendNoOp())
-        {
-            KernelConsole.Write("  No-Op completed, code ");
-            KernelConsole.WriteDecimal(Xhci.LastCompletionCode);
-            KernelConsole.Write(Xhci.LastCompletionCode == 1 ? " (success)\n" : " (unexpected)\n");
-        }
-        else
-        {
-            KernelConsole.Write("  No-Op FAILED: ");
-            KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
-            return;
-        }
-
-        Xhci.ScanPorts();
-        KernelConsole.Write("  events skipped/drained: ");
-        KernelConsole.WriteDecimal(Xhci.SkippedEventCount);
-        KernelConsole.Write("/");
-        KernelConsole.WriteDecimal(Xhci.DrainEvents());
-        KernelConsole.Write("\n");
     }
 
     private static void PrintStackInfo()

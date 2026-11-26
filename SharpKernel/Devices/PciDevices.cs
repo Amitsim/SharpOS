@@ -55,7 +55,7 @@ internal unsafe struct PciDevice
     public bool IsPoisoned;
     public uint RefCount;
 
-    public VirtualAddress NvmeResetAlias;
+    public VirtualAddress ResetAlias;
     public fixed ulong BarPhysicalAddresses[BarCount];
     public fixed ulong BarSizes[BarCount];
 
@@ -140,6 +140,7 @@ internal static unsafe class PciDevices
     private const uint PciClassBridge            = 0x06;
     private const uint PciClassDisplay           = 0x03;
     private const uint PciClassNvme              = 0x010802;
+    private const uint PciClassXhci              = 0x0C0330;
     private const uint PciHeaderEndpointTypeMask = 0x7F;
     private const uint PciConfigHeaderWords      = 16;
     private const uint MaxMsixTableIndex         = 2047;
@@ -204,11 +205,6 @@ internal static unsafe class PciDevices
     private static bool IsOwnedByKernel(PciDevice* device)
     {
         if ((device->ClassCode >> 16) == PciClassDisplay)
-        {
-            return true;
-        }
-
-        if (Xhci.IsKeyboardActive && device->Address.Equals(Xhci.Address))
         {
             return true;
         }
@@ -326,14 +322,14 @@ internal static unsafe class PciDevices
             return false;
         }
 
-        if (device->NvmeResetAlias.IsZero)
+        if (device->ResetAlias.IsZero)
         {
-            device->NvmeResetAlias = PageTables.MapMmioAlias(
+            device->ResetAlias = PageTables.MapMmioAlias(
                 new PhysicalAddress(device->BarPhysicalAddresses[0]),
                 device->BarSizes[0]);
         }
 
-        if (device->NvmeResetAlias.IsZero)
+        if (device->ResetAlias.IsZero)
         {
             return false;
         }
@@ -341,7 +337,7 @@ internal static unsafe class PciDevices
         uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
         device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
 
-        byte* registers = device->NvmeResetAlias.ToPointer<byte>();
+        byte* registers = device->ResetAlias.ToPointer<byte>();
         uint capLow = Mmio.ReadUInt32(registers, 0);
         bool resetCompleted = false;
 
@@ -371,6 +367,71 @@ internal static unsafe class PciDevices
         return resetCompleted;
     }
 
+    private static bool WaitXhciBits(byte* regs, uint offset, uint mask, uint expected, TscDeadline deadline)
+    {
+        while ((Mmio.ReadUInt32(regs, offset) & mask) != expected)
+        {
+            if (deadline.IsExpired)
+            {
+                return false;
+            }
+            Processor.Pause();
+        }
+        return true;
+    }
+
+    private static bool ResetXhciControllerLocked(PciDevice* device)
+    {
+        if (device->BarPhysicalAddresses[0] == 0 || device->BarSizes[0] < 0x1000)
+        {
+            return false;
+        }
+
+        if (device->ResetAlias.IsZero)
+        {
+            device->ResetAlias = PageTables.MapMmioAlias(
+                new PhysicalAddress(device->BarPhysicalAddresses[0]),
+                device->BarSizes[0]);
+        }
+
+        if (device->ResetAlias.IsZero)
+        {
+            return false;
+        }
+
+        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
+
+        byte* regs = device->ResetAlias.ToPointer<byte>();
+        uint cap0 = Mmio.ReadUInt32(regs, 0);
+        bool resetCompleted = false;
+
+        if (cap0 != 0xFFFFFFFFu && (cap0 & 0xFF) >= 0x20)
+        {
+            uint op = cap0 & 0xFF;
+            TscDeadline deadline = TscDeadline.AfterMilliseconds(2000);
+
+            Mmio.WriteUInt32(regs, op, Mmio.ReadUInt32(regs, op) & ~1u);            // USBCMD.R/S = 0
+            resetCompleted =
+                WaitXhciBits(regs, op + 4, 1, 1, deadline) &&                       // USBSTS.HCH
+                Write(regs, op, 2) &&                                               // USBCMD.HCRST
+                WaitXhciBits(regs, op, 2, 0, deadline) &&
+                WaitXhciBits(regs, op + 4, 1u << 11, 0, deadline);                  // USBSTS.CNR
+        }
+
+        device->Address.WriteConfiguration32(
+            PciConfigurationRegister.CommandStatus,
+            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
+
+        return resetCompleted;
+
+        static bool Write(byte* r, uint offset, uint value)
+        {
+            Mmio.WriteUInt32(r, offset, value);
+            return true;
+        }
+    }
+
     private static bool QuiesceLocked(PciDevice* device)
     {
         uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
@@ -383,7 +444,9 @@ internal static unsafe class PciDevices
             return true;
         }
 
-        return device->ClassCode == PciClassNvme && ResetNvmeControllerLocked(device);
+        if (device->ClassCode == PciClassNvme) return ResetNvmeControllerLocked(device);
+        if (device->ClassCode == PciClassXhci) return ResetXhciControllerLocked(device);
+        return false;
     }
 
     private static void ReleaseRefCountLocked(PciDevice* device)

@@ -13,6 +13,7 @@ public enum HandleKind : uint
     Process = 5,
     Device = 6,
     Irq = 7,
+    InputSink = 8,
 }
 public enum HandleRights : uint
 {

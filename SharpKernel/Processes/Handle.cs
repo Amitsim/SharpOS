@@ -79,4 +79,10 @@ internal unsafe struct Handle
         Generation = generation,
         _object = irq,
     };
+
+    public static Handle CreateInputSink(HandleRights rights) => new()
+    {
+        Kind = HandleKind.InputSink,
+        Rights = rights,
+    };
 }

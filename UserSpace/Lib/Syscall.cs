@@ -180,6 +180,12 @@ internal static unsafe class Syscall
     public static int OpenInput() =>
         Call(RingOperation.OpenInput);
 
+    public static int OpenInputSink() =>
+        Call(RingOperation.OpenInputSink);
+
+    public static int PostInputEvent(int sinkHandle, uint type, uint key, uint modifiers) =>
+        Call(RingOperation.PostInputEvent, (ulong)sinkHandle, type, key, modifiers);
+
     public static int ClearConsole() =>
         Call(RingOperation.ClearConsole);
 

@@ -83,6 +83,39 @@ internal static unsafe class InputRouter
         return slot;
     }
 
+    internal static int OpenSink(Process* process)
+    {
+        if (!process->IsTrusted)
+        {
+            return (int)KernelResult.NoCapability;
+        }
+
+        if (!process->Handles.TryAllocateSlot(out int slot))
+        {
+            return (int)KernelResult.Busy;
+        }
+
+        process->Handles[slot] = Handle.CreateInputSink(HandleRights.Send | HandleRights.Transfer);
+        return slot;
+    }
+
+    internal static KernelResult Post(Process* process, in SubmissionQueueEntry entry)
+    {
+        if (!process->Handles.TryGet(entry.Arg0, HandleKind.InputSink, HandleRights.Send, out _, out KernelResult error))
+        {
+            return error;
+        }
+
+        if ((entry.Arg1 != InputEventType.KeyDown && entry.Arg1 != InputEventType.KeyUp) ||
+            entry.Arg2 == 0 || entry.Arg2 > 0x1FF || entry.Arg3 > 7)
+        {
+            return KernelResult.Invalid;
+        }
+
+        Keyboard.RecordEvent(entry.Arg1 == InputEventType.KeyDown, (uint)entry.Arg2, (uint)entry.Arg3);
+        return KernelResult.Ok;
+    }
+
     internal static void Pump()
     {
         if (!IsActive) return;

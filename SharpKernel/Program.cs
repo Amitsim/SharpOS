@@ -229,8 +229,6 @@ unsafe class Program
             KernelConsole.Write("apic init failed, staying on PIC\n");
         }
 
-        Xhci.AutoStart();
-
         if (!Scheduler.Initialize())
         {
             KernelConsole.Write("scheduler initialization FAILED\n");
@@ -274,10 +272,7 @@ unsafe class Program
         KernelConsole.Write(PageTables.IsPcidEnabled ? "tlb: PGE + PCID\n" : "tlb: PGE\n");
         Smp.Start();
 
-        if (!Xhci.IsKeyboardActive)
-        {
-            Keyboard.LiveTest(10);
-        }
+        Keyboard.LiveTest(10);
 
         InitLauncher.Run();
         Shell.Run();
