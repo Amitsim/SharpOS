@@ -18,7 +18,7 @@ public static unsafe class LocalApic
     public static bool IsActive { get; private set; }
     public static ulong BaseAddress { get; private set; }
     public static uint BootstrapApicId { get; private set; }
-    public static ulong TimerCountsPerMs { get; private set; }
+    public static ulong TimerCountsPerMillisecond { get; private set; }
     public static ulong TscFrequencyKilohertz { get; private set; }
     public static bool IsKeyboardIrqActive { get; private set; }
     internal static bool IsTickless { get; private set; }
@@ -64,7 +64,7 @@ public static unsafe class LocalApic
         WriteLapic(0x80, 0);
         WriteLapic(0xF0, 0x100u | SpuriousVector);
         BootstrapApicId = ReadLapic(0x20) >> 24;
-        Processor.Bsp->ApicId = BootstrapApicId;
+        Processor.BootstrapProcessor->ApicId = BootstrapApicId;
 
         if (!CalibrateTimer())
         {
@@ -86,14 +86,14 @@ public static unsafe class LocalApic
 
         bool kbdRouted = RouteIsaIrq(1, KeyboardVector);
 
-        Processor.Out(0xA1, 0xFF);
-        Processor.Out(0x21, 0xFF); // Disable legacy 8259 PIC
+        Processor.WritePortByte(0xA1, 0xFF);
+        Processor.WritePortByte(0x21, 0xFF); // Disable legacy 8259 PIC
         WriteLapic(0x350, 0x10000);
         WriteLapic(0x360, 0x10000);
 
         WriteLapic(0x3E0, 3);
         WriteLapic(0x320, 0x20000u | TimerVector);
-        WriteLapic(0x380, (uint)(TimerCountsPerMs * 10));
+        WriteLapic(0x380, (uint)(TimerCountsPerMillisecond * 10));
 
         IsActive = true;
         if (kbdRouted)
@@ -129,7 +129,7 @@ public static unsafe class LocalApic
 
         WriteLapic(0x3E0, 3);
         WriteLapic(0x320, 0x20000u | TimerVector);
-        WriteLapic(0x380, (uint)(TimerCountsPerMs * 10));
+        WriteLapic(0x380, (uint)(TimerCountsPerMillisecond * 10));
     }
 
     /// <summary>Switches the LAPIC timer from periodic 100 Hz mode into tickless one-shot or TSC-deadline mode.</summary>
@@ -168,7 +168,7 @@ public static unsafe class LocalApic
         ulong delta = tsc > now ? tsc - now : 0;
         if (delta > 100 * khz) delta = 100 * khz;
 
-        ulong counts = delta * TimerCountsPerMs / khz;
+        ulong counts = delta * TimerCountsPerMillisecond / khz;
         if (counts < 1) counts = 1;
         if (counts > 0xFFFFFFFFu) counts = 0xFFFFFFFFu;
         WriteLapic(0x380, (uint)counts);
@@ -194,7 +194,7 @@ public static unsafe class LocalApic
     }
 
     /// <summary>Sends a self-targeted IPI with <paramref name="vector"/>.</summary>
-    public static void SendToSelf(byte vector)
+    public static void SendIpiToSelf(byte vector)
     {
         if (!IsActive) return;
         using (Locks.Ipi.Enter())
@@ -205,7 +205,7 @@ public static unsafe class LocalApic
     }
 
     /// <summary>Broadcasts a fixed IPI with <paramref name="vector"/> to all other online processors.</summary>
-    public static void SendToAllExceptSelf(byte vector)
+    public static void SendIpiToAllExceptSelf(byte vector)
     {
         if (!IsActive) return;
         using (Locks.Ipi.Enter())
@@ -215,7 +215,7 @@ public static unsafe class LocalApic
         }
     }
 
-    internal static void SendRaw(uint apicId, uint icrLow)
+    internal static void SendRawIpi(uint apicId, uint icrLow)
     {
         using (Locks.Ipi.Enter())
         {
@@ -225,7 +225,7 @@ public static unsafe class LocalApic
         }
     }
 
-    internal static void SendNmiToAllOthers()
+    internal static void SendNmiToOtherProcessors()
     {
         WaitIcrIdle();
         WriteLapic(0x300, 0xC0000u | 0x4000u | 0x400u);
@@ -300,13 +300,13 @@ public static unsafe class LocalApic
         if (pmPort != 0 && pmPort < 0x10000)
         {
             ushort port = (ushort)pmPort;
-            uint t0 = Processor.In32(port) & 0xFFFFFF;
+            uint t0 = Processor.ReadPortUInt32(port) & 0xFFFFFF;
             ulong startTsc = Processor.Rdtsc();
             WriteLapic(0x380, 0xFFFFFFFFu);
 
             TscDeadline timeout = TscDeadline.AfterMilliseconds(2000);
             bool completed = true;
-            while ((((Processor.In32(port) & 0xFFFFFF) - t0) & 0xFFFFFF) < 71590) // 20 ms at 3.579545 MHz
+            while ((((Processor.ReadPortUInt32(port) & 0xFFFFFF) - t0) & 0xFFFFFF) < 71590) // 20 ms at 3.579545 MHz
             {
                 if (timeout.IsExpired) { completed = false; break; }
             }
@@ -348,7 +348,7 @@ public static unsafe class LocalApic
             TscFrequencyKilohertz = (endTsc - startTsc) / 20;
         }
 
-        TimerCountsPerMs = countsPerMs;
+        TimerCountsPerMillisecond = countsPerMs;
         return countsPerMs > 100;
     }
 }

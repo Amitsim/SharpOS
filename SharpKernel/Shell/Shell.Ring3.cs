@@ -76,7 +76,7 @@ public static unsafe partial class Shell
         c[18] = 0x0F; c[19] = 0x05;
         c[20] = 0xEB; c[21] = 0xFE;
 
-        Thread* t = Scheduler.CreateUserIn(null, codeVa.Value, stackVa.Value + 4096 - 8, 0, 0);
+        Thread* t = Scheduler.CreateUserThread(null, codeVa.Value, stackVa.Value + 4096 - 8, 0, 0);
         if (t == null)
         {
             KernelConsole.Write("  thread create failed\n");
@@ -116,17 +116,17 @@ public static unsafe partial class Shell
             }
 
             byte* c = s_crashCode.ToPointer<byte>();
-            Processor.PutBytes(c + 0x00, "31C0 C60001 EBFE");
-            Processor.PutBytes(c + 0x20, "FA EBFE");
-            Processor.PutBytes(c + 0x40, "F4 EBFE");
-            Processor.PutBytes(c + 0x60, "66BAF803 EC EBFE");
-            Processor.PutBytes(c + 0x80, "66BA8000 B000 EE EBFE");
-            Processor.PutBytes(c + 0xA0, "488B0425 00001000 EBFE");
+            Processor.EmitBytes(c + 0x00, "31C0 C60001 EBFE");
+            Processor.EmitBytes(c + 0x20, "FA EBFE");
+            Processor.EmitBytes(c + 0x40, "F4 EBFE");
+            Processor.EmitBytes(c + 0x60, "66BAF803 EC EBFE");
+            Processor.EmitBytes(c + 0x80, "66BA8000 B000 EE EBFE");
+            Processor.EmitBytes(c + 0xA0, "488B0425 00001000 EBFE");
         }
 
         for (int i = 0; i < 6; i++)
         {
-            if (Scheduler.CreateUserIn(null, codeVa.Value + (ulong)i * 0x20, stackVa.Value + 4096 - 8, 0, 0) == null)
+            if (Scheduler.CreateUserThread(null, codeVa.Value + (ulong)i * 0x20, stackVa.Value + 4096 - 8, 0, 0) == null)
             {
                 KernelConsole.Write("  thread create failed\n");
                 return;
@@ -162,8 +162,8 @@ public static unsafe partial class Shell
                 return;
             }
 
-            Processor.PutBytes(code.ToPointer<byte>(), (killSecond && i == 1) ? Dies : Checker);
-            Thread* t = Scheduler.CreateUserIn(p, CodeVa, StackVa + 4096 - 8, 0x1111 * (i + 1), 0);
+            Processor.EmitBytes(code.ToPointer<byte>(), (killSecond && i == 1) ? Dies : Checker);
+            Thread* t = Scheduler.CreateUserThread(p, CodeVa, StackVa + 4096 - 8, 0x1111 * (i + 1), 0);
             if (t == null)
             {
                 p->Destroy();
@@ -197,14 +197,14 @@ public static unsafe partial class Shell
             return null;
         }
 
-        Processor.PutBytes(code.ToPointer<byte>(), programHex);
+        Processor.EmitBytes(code.ToPointer<byte>(), programHex);
         msgFrame = msg;
         return p;
     }
 
     private static bool StartRingTestProcess(Process* p)
     {
-        Thread* t = Scheduler.CreateUserIn(p, Ring3CodeVa, Ring3StackVa + 4096 - 8, 0, 0);
+        Thread* t = Scheduler.CreateUserThread(p, Ring3CodeVa, Ring3StackVa + 4096 - 8, 0, 0);
         if (t == null)
         {
             p->Destroy();

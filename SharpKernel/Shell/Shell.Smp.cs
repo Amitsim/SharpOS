@@ -180,8 +180,8 @@ public static unsafe partial class Shell
 
         ulong r0 = Processor.RescheduleIpis;
         ulong t0 = Processor.TlbIpis;
-        LocalApic.SendToSelf((byte)Processor.RescheduleVector);
-        LocalApic.SendToSelf((byte)Processor.TlbShootdownVector);
+        LocalApic.SendIpiToSelf((byte)Processor.RescheduleVector);
+        LocalApic.SendIpiToSelf((byte)Processor.TlbShootdownVector);
 
         for (int i = 0; i < 4_000_000 && (Processor.RescheduleIpis == r0 || Processor.TlbIpis == t0); i++)
         {
@@ -430,7 +430,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        Processor.PutBytes(c1.ToPointer<byte>(),
+        Processor.EmitBytes(c1.ToPointer<byte>(),
             "488B81 00200000 " +
             "483B81 10300000 " +
             "75 0F " +
@@ -442,7 +442,7 @@ public static unsafe partial class Shell
             "48C781 08300000 01000000 " +
             "31C0 0F05 EBFE");
 
-        Processor.PutBytes(c2.ToPointer<byte>(), "31C0 0F05 EBFE");
+        Processor.EmitBytes(c2.ToPointer<byte>(), "31C0 0F05 EBFE");
 
         ulong* fp = flg.ToPointer<ulong>();
         fp[0] = 0; fp[1] = 0;
@@ -452,7 +452,7 @@ public static unsafe partial class Shell
         ulong id1 = p1->Id, id2 = p2->Id;
         PhysicalAddress pml1 = p1->PageMapAddress;
 
-        if (Scheduler.CreateUserIn(p1, CodeVa, StackVa + 4096, CodeVa, 0) == null)
+        if (Scheduler.CreateUserThread(p1, CodeVa, StackVa + 4096, CodeVa, 0) == null)
         {
             KernelConsole.Write("  thread1 failed\n");
             return;
@@ -460,7 +460,7 @@ public static unsafe partial class Shell
 
         for (int wait = 0; wait < 100 && fp[0] == 0; wait++) Scheduler.Sleep(5);
 
-        if (Scheduler.CreateUserIn(p2, CodeVa, StackVa + 4096, 0, 0) != null)
+        if (Scheduler.CreateUserThread(p2, CodeVa, StackVa + 4096, 0, 0) != null)
         {
             for (int wait = 0; wait < 100 && Process.TakeExitRecord(id2, out _) == ProcessExitKind.Running; wait++)
             {

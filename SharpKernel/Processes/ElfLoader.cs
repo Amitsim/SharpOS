@@ -397,7 +397,7 @@ internal static unsafe class ElfLoader
             }
         }
 
-        Thread* mainThread = Scheduler.CreateUserIn(process, entryPoint, entryRsp, 0, threadPointer);
+        Thread* mainThread = Scheduler.CreateUserThread(process, entryPoint, entryRsp, 0, threadPointer);
         if (mainThread == null)
         {
             error = ElfError.ThreadCreateFailed;

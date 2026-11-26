@@ -50,7 +50,7 @@ public static unsafe class Processor
     internal static ulong RescheduleIpis { get; set; }
     internal static ulong TlbIpis { get; set; }
 
-    internal static PerCpu* Bsp { get; set; }
+    internal static PerCpu* BootstrapProcessor { get; set; }
     internal static PerCpu** Table { get; set; }
     public static uint Count { get; set; }
 
@@ -78,7 +78,7 @@ public static unsafe class Processor
     {
         if (Count > 1 && LocalApic.IsActive)
         {
-            LocalApic.SendNmiToAllOthers();
+            LocalApic.SendNmiToOtherProcessors();
         }
     }
 
@@ -92,11 +92,13 @@ public static unsafe class Processor
     public static void Hlt() => ((delegate* unmanaged<void>)StubAt(0x58))();
     /// <summary>Triggers a software breakpoint trap (<c>INT 3</c>).</summary>
     public static void Int3() => ((delegate* unmanaged<void>)StubAt(0x5C))();
-    public static void Out(ushort port, byte value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0x60))(port, value);
+    /// <summary>Writes a byte to an x86 I/O port.</summary>
+    public static void WritePortByte(ushort port, byte value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0x60))(port, value);
     /// <summary>Reads a byte from an x86 I/O port.</summary>
-    public static byte In(ushort port) => ((delegate* unmanaged<uint, byte>)StubAt(0x70))(port);
+    public static byte ReadPortByte(ushort port) => ((delegate* unmanaged<uint, byte>)StubAt(0x70))(port);
     /// <summary>Reads control register CR0.</summary>
     public static ulong ReadCr0() => ((delegate* unmanaged<ulong>)StubAt(0x470))();
+    /// <summary>Reads the page-fault linear address in CR2.</summary>
     public static ulong ReadCr2() => ((delegate* unmanaged<ulong>)StubAt(0x80))();
     /// <summary>Reads the active PML4 physical base address in CR3.</summary>
     public static ulong ReadCr3() => ((delegate* unmanaged<ulong>)StubAt(0x88))();
@@ -115,9 +117,9 @@ public static unsafe class Processor
     /// <summary>Writes a 64-bit model-specific register (<c>WRMSR</c>).</summary>
     public static void Wrmsr(uint msr, ulong value) => ((delegate* unmanaged<uint, ulong, void>)StubAt(0xC0))(msr, value);
     /// <summary>Reads a 32-bit doubleword from an x86 I/O port.</summary>
-    public static uint In32(ushort port) => ((delegate* unmanaged<uint, uint>)StubAt(0xD0))(port);
+    public static uint ReadPortUInt32(ushort port) => ((delegate* unmanaged<uint, uint>)StubAt(0xD0))(port);
     /// <summary>Writes a 32-bit doubleword to an x86 I/O port.</summary>
-    public static void Out32(ushort port, uint value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0xE0))(port, value);
+    public static void WritePortUInt32(ushort port, uint value) => ((delegate* unmanaged<uint, uint, void>)StubAt(0xE0))(port, value);
     /// <summary>Invalidates the TLB entry for <paramref name="address"/> (<c>INVLPG</c>).</summary>
     public static void Invlpg(ulong address) => ((delegate* unmanaged<ulong, void>)StubAt(0x48))(address);
     /// <summary>Returns the current RFLAGS register value.</summary>
@@ -182,7 +184,7 @@ public static unsafe class Processor
 
     private static int ParseHexNibble(char c) => c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
 
-    internal static byte* PutBytes(byte* destination, string hex)
+    internal static byte* EmitBytes(byte* destination, string hex)
     {
         int high = -1;
         for (int i = 0; i < hex.Length; i++)
@@ -219,31 +221,31 @@ public static unsafe class Processor
         byte* p = s_codePage;
 
         // lgdt helper stub (offset 0x00)
-        PutBytes(p + 0x00,
+        EmitBytes(p + 0x00,
             "FA 0F0111 418ED8 418EC0 418ED0 0FB7D2 52 488D0503000000 50 48CB C3");
         // lidt helper stub (offset 0x40)
-        PutBytes(p + 0x40, "0F0119 C3");
-        PutBytes(p + 0x50, "FA C3"); // cli
-        PutBytes(p + 0x54, "FB C3"); // sti
-        PutBytes(p + 0x58, "F4 C3"); // hlt
-        PutBytes(p + 0x5C, "CC C3"); // int3
-        PutBytes(p + 0x60, "89D0 89CA EE C3"); // out
-        PutBytes(p + 0x70, "89CA 31C0 EC C3"); // in
-        PutBytes(p + 0x80, "0F20D0 C3"); // mov rax, cr2
-        PutBytes(p + 0x88, "0F20D8 C3"); // mov rax, cr3
-        PutBytes(p + 0x90, "0F22D9 C3"); // mov cr3, rcx
-        PutBytes(p + 0x98, "F390 C3"); // pause
-        PutBytes(p + 0xA0, "0F31 48C1E220 4809D0 C3"); // rdtsc
-        PutBytes(p + 0xB0, "0F32 48C1E220 4809D0 C3"); // rdmsr
-        PutBytes(p + 0xC0, "4889D0 48C1EA20 0F30 C3"); // wrmsr
-        PutBytes(p + 0xD0, "89CA ED C3"); // in32
-        PutBytes(p + 0xE0, "89D0 89CA EF C3"); // out32
-        PutBytes(p + 0xF0, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD"); // CallOnStack
-        PutBytes(p + 0x48, "0F0139 C3"); // invlpg
-        PutBytes(p + 0x20, "9C 58 C3"); // SaveFlags
-        PutBytes(p + 0x28, "51 9D C3"); // RestoreFlags
-        PutBytes(p + 0x30, "89D0 8701 C3"); // Xchg
-        PutBytes(p + 0x38, "CD30 C3"); // SoftYield
+        EmitBytes(p + 0x40, "0F0119 C3");
+        EmitBytes(p + 0x50, "FA C3"); // cli
+        EmitBytes(p + 0x54, "FB C3"); // sti
+        EmitBytes(p + 0x58, "F4 C3"); // hlt
+        EmitBytes(p + 0x5C, "CC C3"); // int3
+        EmitBytes(p + 0x60, "89D0 89CA EE C3"); // out
+        EmitBytes(p + 0x70, "89CA 31C0 EC C3"); // in
+        EmitBytes(p + 0x80, "0F20D0 C3"); // mov rax, cr2
+        EmitBytes(p + 0x88, "0F20D8 C3"); // mov rax, cr3
+        EmitBytes(p + 0x90, "0F22D9 C3"); // mov cr3, rcx
+        EmitBytes(p + 0x98, "F390 C3"); // pause
+        EmitBytes(p + 0xA0, "0F31 48C1E220 4809D0 C3"); // rdtsc
+        EmitBytes(p + 0xB0, "0F32 48C1E220 4809D0 C3"); // rdmsr
+        EmitBytes(p + 0xC0, "4889D0 48C1EA20 0F30 C3"); // wrmsr
+        EmitBytes(p + 0xD0, "89CA ED C3"); // in32
+        EmitBytes(p + 0xE0, "89D0 89CA EF C3"); // out32
+        EmitBytes(p + 0xF0, "4889CC 4831ED 4883EC20 FFD2 F4 EBFD"); // CallOnStack
+        EmitBytes(p + 0x48, "0F0139 C3"); // invlpg
+        EmitBytes(p + 0x20, "9C 58 C3"); // SaveFlags
+        EmitBytes(p + 0x28, "51 9D C3"); // RestoreFlags
+        EmitBytes(p + 0x30, "89D0 8701 C3"); // Xchg
+        EmitBytes(p + 0x38, "CD30 C3"); // SoftYield
 
         // 52 static ISR entry stubs, 16 bytes each
         byte* commonStub = p + 0x500;
@@ -275,7 +277,7 @@ public static unsafe class Processor
 
         // Common ISR path: save GPRs + FPU/SSE state, call DispatchInterrupt(frame)
         void* dispatchHandler = (void*)(delegate*<InterruptFrame*, ulong>)&DispatchInterrupt;
-        byte* q = PutBytes(commonStub,
+        byte* q = EmitBytes(commonStub,
             "F644241803 7403 0F01F8 " + // test byte [rsp+24], 3; jz +3; swapgs (if came from ring 3)
             "FC " + // cld
             "50 51 52 53 55 56 57 " +
@@ -284,7 +286,7 @@ public static unsafe class Processor
         *(ulong*)q = (ulong)dispatchHandler;
         q += 8;
 
-        PutBytes(q,
+        EmitBytes(q,
             "FFD0 " + // call DispatchInterrupt
             "488DA000FEFFFF 4883E4F0 0FAE0C24 4889C4 " +
             "65488B0C2558000000 4885C9 7413 " +
@@ -293,21 +295,21 @@ public static unsafe class Processor
             "5F 5E 5D 5B 5A 59 58 4883C410 " +
             "F644240803 7403 0F01F8 48CF"); // swapgs if returning to ring 3, then iretq
 
-        PutBytes(p + 0x600, "0F00D9 C3"); // ltr helper
+        EmitBytes(p + 0x600, "0F00D9 C3"); // ltr helper
 
         // Per-CPU and utility accessor stubs
-        PutBytes(p + 0x440, "65488B042510000000 C3"); // Current (gs:[0x10])
-        PutBytes(p + 0x450, "65488B042518000000 C3"); // CurrentThread (gs:[0x18])
-        PutBytes(p + 0x460, "658B042538000000 C3"); // IrqDepth (gs:[0x38])
-        PutBytes(p + 0x470, "0F20C0 C3"); // ReadCr0
-        PutBytes(p + 0x478, "0F20E0 C3"); // ReadCr4
-        PutBytes(p + 0x480, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3"); // Memcpy
-        PutBytes(p + 0x490, "57 88D0 4889CF 4C89C1 F3AA 5F C3"); // Memset
-        PutBytes(p + 0x4A0, "0F09 C3"); // Wbinvd
-        PutBytes(p + 0x4B0, "F0 480FC1 11 4889D0 C3"); // Xadd 64-bit
-        PutBytes(p + 0x4C0, "F0 0FC1 11 89D0 C3"); // Xadd 32-bit
-        PutBytes(p + 0x4D0, "53 4989D0 89C8 31C9 0FA2 418900 41895804 41894808 4189500C 5B C3"); // Cpuid
-        PutBytes(p + 0x4F0, "0F22E1 C3"); // WriteCr4
+        EmitBytes(p + 0x440, "65488B042510000000 C3"); // Current (gs:[0x10])
+        EmitBytes(p + 0x450, "65488B042518000000 C3"); // CurrentThread (gs:[0x18])
+        EmitBytes(p + 0x460, "658B042538000000 C3"); // IrqDepth (gs:[0x38])
+        EmitBytes(p + 0x470, "0F20C0 C3"); // ReadCr0
+        EmitBytes(p + 0x478, "0F20E0 C3"); // ReadCr4
+        EmitBytes(p + 0x480, "57 56 4889CF 4889D6 4C89C1 F3A4 5E 5F C3"); // Memcpy
+        EmitBytes(p + 0x490, "57 88D0 4889CF 4C89C1 F3AA 5F C3"); // Memset
+        EmitBytes(p + 0x4A0, "0F09 C3"); // Wbinvd
+        EmitBytes(p + 0x4B0, "F0 480FC1 11 4889D0 C3"); // Xadd 64-bit
+        EmitBytes(p + 0x4C0, "F0 0FC1 11 89D0 C3"); // Xadd 32-bit
+        EmitBytes(p + 0x4D0, "53 4989D0 89C8 31C9 0FA2 418900 41895804 41894808 4189500C 5B C3"); // Cpuid
+        EmitBytes(p + 0x4F0, "0F22E1 C3"); // WriteCr4
 
         Syscall.Emit(s_codePage);
 
@@ -326,13 +328,13 @@ public static unsafe class Processor
         PhysicalMemoryAllocator.ZeroPages(new PhysicalAddress(pcPage), 1);
         PhysicalMemoryAllocator.ZeroPages(new PhysicalAddress(tablePage), 1);
 
-        Bsp = (PerCpu*)pcPage;
+        BootstrapProcessor = (PerCpu*)pcPage;
         Table = (PerCpu**)tablePage;
-        Bsp->Self = Bsp;
-        Bsp->Id = 0;
-        Bsp->Tss = s_tssPage;
-        Bsp->Gdt = s_gdtPage;
-        Table[0] = Bsp;
+        BootstrapProcessor->Self = BootstrapProcessor;
+        BootstrapProcessor->Id = 0;
+        BootstrapProcessor->Tss = s_tssPage;
+        BootstrapProcessor->Gdt = s_gdtPage;
+        Table[0] = BootstrapProcessor;
         Count = 1;
 
         Smp.ReserveTrampoline(bootServices);
@@ -340,7 +342,7 @@ public static unsafe class Processor
         return true;
     }
 
-    internal static bool BuildApTables(PerCpu* cpu)
+    internal static bool BuildApplicationProcessorTables(PerCpu* cpu)
     {
         PhysicalAddress gdt = PhysicalMemoryAllocator.AllocatePage();
         PhysicalAddress tss = PhysicalMemoryAllocator.AllocatePage();
@@ -414,7 +416,7 @@ public static unsafe class Processor
         ((delegate* unmanaged<void*, void>)StubAt(0x40))(idtr);
 
         Ltr(0x28);
-        Wrmsr(0xC0000101, (ulong)Bsp);
+        Wrmsr(0xC0000101, (ulong)BootstrapProcessor);
         Wrmsr(0xC0000102, 0);
         IsGsReady = true;
 
@@ -464,24 +466,24 @@ public static unsafe class Processor
         *(uint*)(entry + 12) = 0;
     }
 
-    private static void IoWait() => Out(0x80, 0);
+    private static void IoWait() => WritePortByte(0x80, 0);
 
     private static void RemapLegacyPic()
     {
-        Out(0x20, 0x11); IoWait(); Out(0xA0, 0x11); IoWait();
-        Out(0x21, 0x20); IoWait(); Out(0xA1, 0x28); IoWait();
-        Out(0x21, 0x04); IoWait(); Out(0xA1, 0x02); IoWait();
-        Out(0x21, 0x01); IoWait(); Out(0xA1, 0x01); IoWait();
-        Out(0x21, 0xFC);
-        Out(0xA1, 0xFF);
+        WritePortByte(0x20, 0x11); IoWait(); WritePortByte(0xA0, 0x11); IoWait();
+        WritePortByte(0x21, 0x20); IoWait(); WritePortByte(0xA1, 0x28); IoWait();
+        WritePortByte(0x21, 0x04); IoWait(); WritePortByte(0xA1, 0x02); IoWait();
+        WritePortByte(0x21, 0x01); IoWait(); WritePortByte(0xA1, 0x01); IoWait();
+        WritePortByte(0x21, 0xFC);
+        WritePortByte(0xA1, 0xFF);
     }
 
     private static void StartPit(uint hz)
     {
         uint divisor = 1193182 / hz;
-        Out(0x43, 0x36);
-        Out(0x40, (byte)(divisor & 0xFF));
-        Out(0x40, (byte)(divisor >> 8));
+        WritePortByte(0x43, 0x36);
+        WritePortByte(0x40, (byte)(divisor & 0xFF));
+        WritePortByte(0x40, (byte)(divisor >> 8));
     }
 
     // ------------------------------------------------------------ Interrupt Dispatch
@@ -555,8 +557,8 @@ public static unsafe class Processor
             if (vector == 32) { EarlyTicks++; SystemInfoPage.Update(); tick = true; }
             else if (vector == 33) Keyboard.OnIrq();
 
-            if (vector >= 40) Out(0xA0, 0x20);
-            Out(0x20, 0x20);
+            if (vector >= 40) WritePortByte(0xA0, 0x20);
+            WritePortByte(0x20, 0x20);
         }
 
         cpu->IrqDepth--;

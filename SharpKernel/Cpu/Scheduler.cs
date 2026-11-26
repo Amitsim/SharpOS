@@ -1,6 +1,6 @@
 // Preemptive SMP-safe scheduler with per-CPU run queues, sorted sleeper lists, work stealing, and tickless arming.
 //
-// Lock order: WaitQueue.Guard -> PerCpu.RqLock. IpiLock and Console are leaves.
+// Lock order: WaitQueue.Guard -> PerCpu.RunQueueLock. IpiLock and Console are leaves.
 
 using System.Runtime.InteropServices;
 using SharpKernel.Console;
@@ -34,7 +34,7 @@ public unsafe struct Thread
     public ulong StackGuard;
     public ulong StackPages;
     public void* Entry;
-    public ulong Arg;
+    public ulong Argument;
     public ulong KernelStackTop;
     public uint IsUser;
     public ulong Pml4;
@@ -47,10 +47,10 @@ public unsafe struct Thread
     public uint InKernel;
     public uint KillPending;
 
-    // Guarded by RqLock of Home CPU
+    // Guarded by RunQueueLock of Home CPU
     public ulong WakeTsc;
-    public Thread* QNext, QPrev;
-    public Thread* TNext;
+    public Thread* RunQueueNext, RunQueuePrevious;
+    public Thread* TimerNext;
     public uint Home;
     public uint Queued, InTimer, Pad2;
 }
@@ -67,7 +67,7 @@ public static unsafe class Scheduler
 
     public static bool IsReady { get; private set; }
     public static Thread* Current => Processor.CurrentThread;
-    public static bool NeedResched => Processor.Current->NeedsReschedule != 0;
+    public static bool NeedsReschedule => Processor.Current->NeedsReschedule != 0;
     public static ulong CreatedCount { get; private set; }
     internal static uint ServicePending;
 
@@ -92,30 +92,30 @@ public static unsafe class Scheduler
     private static void ThreadTrampoline()
     {
         Thread* current = Current;
-        ((delegate*<ulong, void>)current->Entry)(current->Arg);
+        ((delegate*<ulong, void>)current->Entry)(current->Argument);
         Exit();
     }
 
-    // ------------------------------------------------------------ Queue Helpers (Home RqLock held)
+    // ------------------------------------------------------------ Queue Helpers (Home RunQueueLock held)
 
     private static void PushRunQueue(PerCpu* cpu, Thread* t)
     {
-        t->QNext = null;
-        t->QPrev = cpu->RqTail;
-        if (cpu->RqTail != null) cpu->RqTail->QNext = t;
-        else cpu->RqHead = t;
-        cpu->RqTail = t;
-        cpu->RqLen++;
+        t->RunQueueNext = null;
+        t->RunQueuePrevious = cpu->RunQueueTail;
+        if (cpu->RunQueueTail != null) cpu->RunQueueTail->RunQueueNext = t;
+        else cpu->RunQueueHead = t;
+        cpu->RunQueueTail = t;
+        cpu->RunQueueLength++;
         t->Queued = 1;
     }
 
     private static void RemoveFromRunQueue(PerCpu* cpu, Thread* t)
     {
-        if (t->QPrev != null) t->QPrev->QNext = t->QNext; else cpu->RqHead = t->QNext;
-        if (t->QNext != null) t->QNext->QPrev = t->QPrev; else cpu->RqTail = t->QPrev;
-        t->QNext = null;
-        t->QPrev = null;
-        cpu->RqLen--;
+        if (t->RunQueuePrevious != null) t->RunQueuePrevious->RunQueueNext = t->RunQueueNext; else cpu->RunQueueHead = t->RunQueueNext;
+        if (t->RunQueueNext != null) t->RunQueueNext->RunQueuePrevious = t->RunQueuePrevious; else cpu->RunQueueTail = t->RunQueuePrevious;
+        t->RunQueueNext = null;
+        t->RunQueuePrevious = null;
+        cpu->RunQueueLength--;
         t->Queued = 0;
     }
 
@@ -124,9 +124,9 @@ public static unsafe class Scheduler
         Thread** cursor = &cpu->TimerHead;
         while (*cursor != null && (*cursor)->WakeTsc <= t->WakeTsc)
         {
-            cursor = &(*cursor)->TNext;
+            cursor = &(*cursor)->TimerNext;
         }
-        t->TNext = *cursor;
+        t->TimerNext = *cursor;
         *cursor = t;
         t->InTimer = 1;
     }
@@ -138,12 +138,12 @@ public static unsafe class Scheduler
         {
             if (*cursor == t)
             {
-                *cursor = t->TNext;
+                *cursor = t->TimerNext;
                 break;
             }
-            cursor = &(*cursor)->TNext;
+            cursor = &(*cursor)->TimerNext;
         }
-        t->TNext = null;
+        t->TimerNext = null;
         t->InTimer = 0;
     }
 
@@ -162,13 +162,13 @@ public static unsafe class Scheduler
         {
             uint home = t->Home;
             PerCpu* cpu = Processor.Table[home];
-            ulong flags = SpinLock.Acquire(&cpu->RqLock);
+            ulong flags = SpinLock.Acquire(&cpu->RunQueueLock);
             if (t->Home == home)
             {
                 savedFlags = flags;
                 return cpu;
             }
-            SpinLock.Release(&cpu->RqLock, flags);
+            SpinLock.Release(&cpu->RunQueueLock, flags);
         }
     }
 
@@ -176,7 +176,7 @@ public static unsafe class Scheduler
     {
         PerCpu* cpu = LockHomeQueue(t, out ulong flags);
         t->State = state;
-        SpinLock.Release(&cpu->RqLock, flags);
+        SpinLock.Release(&cpu->RunQueueLock, flags);
     }
 
     // ------------------------------------------------------------ Creation & Teardown
@@ -186,7 +186,7 @@ public static unsafe class Scheduler
     {
         if (IsReady) return true;
 
-        PerCpu* bsp = Processor.Bsp;
+        PerCpu* bsp = Processor.BootstrapProcessor;
         if (!KernelHeap.TryAllocateZeroed(out Thread* boot))
             return false;
 
@@ -241,7 +241,7 @@ public static unsafe class Scheduler
     }
 
     /// <summary>Spawns and schedules the initial ring-3 thread inside <paramref name="process"/>.</summary>
-    public static Thread* CreateUserIn(Process* process, ulong rip, ulong userRsp, ulong arg, ulong fsBase)
+    public static Thread* CreateUserThread(Process* process, ulong rip, ulong userRsp, ulong arg, ulong fsBase)
     {
         if (!IsReady) return null;
         Reap();
@@ -259,7 +259,7 @@ public static unsafe class Scheduler
         return t;
     }
 
-    internal static Thread* MakeApIdle(PhysicalAddress guard, PhysicalAddress top)
+    internal static Thread* CreateApplicationProcessorIdleThread(PhysicalAddress guard, PhysicalAddress top)
     {
         if (!KernelHeap.TryAllocateZeroed(out Thread* t)) return null;
 
@@ -371,7 +371,7 @@ public static unsafe class Scheduler
         t->StackGuard = guard.Value;
         t->StackPages = StackPages;
         t->Entry = entry;
-        t->Arg = arg;
+        t->Argument = arg;
         t->KernelStackTop = top.Value;
         t->Pml4 = PageTables.KernelPml4.Value;
         return t;
@@ -430,7 +430,7 @@ public static unsafe class Scheduler
         for (uint i = 0; i < Processor.Count; i++)
         {
             PerCpu* cpu = Processor.Table[i];
-            uint load = cpu->RqLen + (cpu->Idling != 0 ? 0u : 1u);
+            uint load = cpu->RunQueueLength + (cpu->Idling != 0 ? 0u : 1u);
             if (load < bestLoad)
             {
                 bestLoad = load;
@@ -446,7 +446,7 @@ public static unsafe class Scheduler
         PerCpu* cpu = LockHomeQueue(t, out ulong flags);
         uint home = t->Home;
         MakeReadyLocked(cpu, t);
-        SpinLock.Release(&cpu->RqLock, flags);
+        SpinLock.Release(&cpu->RunQueueLock, flags);
         PokeCpu(home);
     }
 
@@ -532,16 +532,16 @@ public static unsafe class Scheduler
             MakeReadyLocked(cpu, t);
             woke = true;
         }
-        SpinLock.Release(&cpu->RqLock, flags);
+        SpinLock.Release(&cpu->RunQueueLock, flags);
         if (woke) PokeCpu(home);
     }
 
     private static Thread* PopLocal(PerCpu* cpu, Thread* current)
     {
-        Thread* t = cpu->RqHead;
+        Thread* t = cpu->RunQueueHead;
         while (t != null)
         {
-            Thread* next = t->QNext;
+            Thread* next = t->RunQueueNext;
             if (t->State != ThreadState.Ready)
             {
                 RemoveFromRunQueue(cpu, t);
@@ -566,11 +566,11 @@ public static unsafe class Scheduler
         for (uint k = 1; k < count; k++)
         {
             PerCpu* victim = Processor.Table[(self->Id + k) % count];
-            if (victim->RqLen == 0) continue;
-            if (!SpinLock.TryAcquire(&victim->RqLock, out ulong flags)) continue;
+            if (victim->RunQueueLength == 0) continue;
+            if (!SpinLock.TryAcquire(&victim->RunQueueLock, out ulong flags)) continue;
 
             Thread* stolen = null;
-            for (Thread* t = victim->RqTail; t != null; t = t->QPrev)
+            for (Thread* t = victim->RunQueueTail; t != null; t = t->RunQueuePrevious)
             {
                 if (t->State != ThreadState.Ready || t->OnCpu != 0) continue;
                 RemoveFromRunQueue(victim, t);
@@ -582,7 +582,7 @@ public static unsafe class Scheduler
                 break;
             }
 
-            SpinLock.Release(&victim->RqLock, flags);
+            SpinLock.Release(&victim->RunQueueLock, flags);
             if (stolen != null) return stolen;
         }
         return null;
@@ -593,7 +593,7 @@ public static unsafe class Scheduler
         if (!LocalApic.IsTickless) return;
 
         ulong deadline = 0;
-        if (running->IsIdle == 0 && (cpu->RqLen != 0 || running->IsUser != 0))
+        if (running->IsIdle == 0 && (cpu->RunQueueLength != 0 || running->IsUser != 0))
         {
             deadline = Processor.Rdtsc() + SliceMilliseconds * Clock.TscFrequencyKilohertz;
         }
@@ -611,7 +611,7 @@ public static unsafe class Scheduler
 
     private static void ArmSelf(PerCpu* cpu, Thread* running)
     {
-        using (SpinLock.Enter(&cpu->RqLock))
+        using (SpinLock.Enter(&cpu->RunQueueLock))
         {
             ArmTimerLocked(cpu, running);
         }
@@ -628,14 +628,14 @@ public static unsafe class Scheduler
             NotifyService();
         }
 
-        ulong flags = SpinLock.Acquire(&cpu->RqLock);
+        ulong flags = SpinLock.Acquire(&cpu->RunQueueLock);
         ulong now = Processor.Rdtsc();
 
         while (cpu->TimerHead != null && cpu->TimerHead->WakeTsc <= now)
         {
             Thread* sleeper = cpu->TimerHead;
-            cpu->TimerHead = sleeper->TNext;
-            sleeper->TNext = null;
+            cpu->TimerHead = sleeper->TimerNext;
+            sleeper->TimerNext = null;
             sleeper->InTimer = 0;
             if (sleeper->State == ThreadState.Sleeping)
             {
@@ -653,7 +653,7 @@ public static unsafe class Scheduler
         }
 
         Thread* next = PopLocal(cpu, current);
-        SpinLock.Release(&cpu->RqLock, flags);
+        SpinLock.Release(&cpu->RunQueueLock, flags);
 
         if (next == null) next = StealWork(cpu);
         if (next == null)
@@ -678,10 +678,10 @@ public static unsafe class Scheduler
             PageTables.LoadAddressSpace(cpu, new PhysicalAddress(next->Pml4));
         }
 
-        if (next->FsBase != cpu->CurFs)
+        if (next->FsBase != cpu->CurrentFsBase)
         {
             Processor.Wrmsr(0xC0000100, next->FsBase);
-            cpu->CurFs = next->FsBase;
+            cpu->CurrentFsBase = next->FsBase;
         }
 
         Processor.SetKernelStack(next->KernelStackTop);
@@ -705,11 +705,11 @@ public static unsafe class Scheduler
     // ------------------------------------------------------------ Sleep, Wait & Kill
 
     /// <summary>Blocks the current thread for at least the requested duration in milliseconds.</summary>
-    public static void Sleep(uint ms)
+    public static void Sleep(uint milliseconds)
     {
         if (!IsReady)
         {
-            TscDeadline delay = TscDeadline.AfterMilliseconds(ms);
+            TscDeadline delay = TscDeadline.AfterMilliseconds(milliseconds);
             while (!delay.IsExpired) { }
             return;
         }
@@ -719,19 +719,19 @@ public static unsafe class Scheduler
             Panic("sleep with interrupts off");
         }
 
-        if (ms == 0)
+        if (milliseconds == 0)
         {
             Yield();
             return;
         }
 
         Thread* current = Current;
-        ulong wakeTsc = Processor.Rdtsc() + (ulong)ms * Clock.TscFrequencyKilohertz;
+        ulong wakeTsc = Processor.Rdtsc() + (ulong)milliseconds * Clock.TscFrequencyKilohertz;
         PerCpu* cpu = LockHomeQueue(current, out ulong flags);
         current->WakeTsc = wakeTsc;
         current->State = ThreadState.Sleeping;
         InsertSleeper(cpu, current);
-        SpinLock.Release(&cpu->RqLock, flags);
+        SpinLock.Release(&cpu->RunQueueLock, flags);
         Yield();
     }
 
@@ -855,7 +855,7 @@ public static unsafe class Scheduler
                 }
             }
 
-            SpinLock.Release(&cpu->RqLock, rqFlags);
+            SpinLock.Release(&cpu->RunQueueLock, rqFlags);
         }
 
         if (kickCpu != 0xFFFFFFFFu) KickCpu(kickCpu);
@@ -863,22 +863,22 @@ public static unsafe class Scheduler
         if (diedNow) NotifyService();
     }
 
-    internal static bool BeginKernelOp(Thread* t)
+    internal static bool BeginKernelOperation(Thread* t)
     {
         PerCpu* cpu = LockHomeQueue(t, out ulong flags);
         bool alive = t->State != ThreadState.Dead;
         if (alive) t->InKernel = 1;
-        SpinLock.Release(&cpu->RqLock, flags);
+        SpinLock.Release(&cpu->RunQueueLock, flags);
         return alive;
     }
 
-    internal static bool EndKernelOp(Thread* t)
+    internal static bool EndKernelOperation(Thread* t)
     {
         PerCpu* cpu = LockHomeQueue(t, out ulong flags);
         t->InKernel = 0;
         bool killed = t->KillPending != 0;
         if (killed) t->State = ThreadState.Dead;
-        SpinLock.Release(&cpu->RqLock, flags);
+        SpinLock.Release(&cpu->RunQueueLock, flags);
         return killed;
     }
 
@@ -904,7 +904,7 @@ public static unsafe class Scheduler
 
             if (found == null && currentIdx == index)
             {
-                found = Processor.Bsp->Idle;
+                found = Processor.BootstrapProcessor->Idle;
             }
 
             if (found == null) return false;

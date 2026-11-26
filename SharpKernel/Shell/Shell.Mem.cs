@@ -332,7 +332,7 @@ public static unsafe partial class Shell
 
     private static void PrintPagingInfo()
     {
-        PageTables.GetStats(out ulong large, out ulong pts, out ulong small);
+        PageTables.GetStatistics(out ulong large, out ulong pts, out ulong small);
         KernelConsole.Write("  cr3         : "); KernelConsole.WriteHex(Processor.ReadCr3()); KernelConsole.Write("\n");
         KernelConsole.Write("  2 MiB pages : "); KernelConsole.WriteDecimal((uint)large); KernelConsole.Write("\n");
         KernelConsole.Write("  4 KiB tables: "); KernelConsole.WriteDecimal((uint)pts);

@@ -173,13 +173,13 @@ internal static unsafe class PciDevices
         s_deviceCount = 0;
         foreach (PciAddress address in PciBus.EnumerateFunctions())
         {
-            uint headerType = (address.ReadConfig32(PciConfigRegister.HeaderType) >> 16) & PciHeaderEndpointTypeMask;
+            uint headerType = (address.ReadConfiguration32(PciConfigurationRegister.HeaderType) >> 16) & PciHeaderEndpointTypeMask;
             if (headerType != 0)
             {
                 continue;
             }
 
-            uint classCode = address.ReadConfig32(PciConfigRegister.ClassRevision) >> 8;
+            uint classCode = address.ReadConfiguration32(PciConfigurationRegister.ClassRevision) >> 8;
             if ((classCode >> 16) == PciClassBridge)
             {
                 continue;
@@ -193,7 +193,7 @@ internal static unsafe class PciDevices
             PciDevice* device = s_devices + s_deviceCount++;
             device->Address = address;
             device->ClassCode = classCode;
-            device->VendorDeviceId = address.ReadConfig32(PciConfigRegister.VendorDeviceId);
+            device->VendorDeviceId = address.ReadConfiguration32(PciConfigurationRegister.VendorDeviceId);
         }
 
         return true;
@@ -228,8 +228,8 @@ internal static unsafe class PciDevices
 
     private static void ProbeBarsAndMsixLocked(PciDevice* device)
     {
-        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
-        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command & ~(uint)PciCommandFlags.DecodeMask);
+        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command & ~(uint)PciCommandFlags.DecodeMask);
 
         for (uint barIndex = 0; barIndex < PciDevice.BarCount; barIndex++)
         {
@@ -248,8 +248,8 @@ internal static unsafe class PciDevices
             }
         }
 
-        device->Address.WriteConfig32(
-            PciConfigRegister.CommandStatus,
+        device->Address.WriteConfiguration32(
+            PciConfigurationRegister.CommandStatus,
             (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
 
         ParseMsixCapabilityLocked(device);
@@ -265,7 +265,7 @@ internal static unsafe class PciDevices
             return false;
         }
 
-        uint devCaps = device->Address.ReadConfig32(pcieCap + 0x04);
+        uint devCaps = device->Address.ReadConfiguration32(pcieCap + 0x04);
         if ((devCaps & PcieDevCapFlrSupported) == 0)
         {
             return false;
@@ -274,27 +274,27 @@ internal static unsafe class PciDevices
         uint* savedHeader = stackalloc uint[(int)PciConfigHeaderWords];
         for (uint word = 0; word < PciConfigHeaderWords; word++)
         {
-            savedHeader[word] = device->Address.ReadConfig32(word * 4);
+            savedHeader[word] = device->Address.ReadConfiguration32(word * 4);
         }
 
-        uint deviceControl = device->Address.ReadConfig32(pcieCap + 0x08) & 0xFFFF;
+        uint deviceControl = device->Address.ReadConfiguration32(pcieCap + 0x08) & 0xFFFF;
 
         for (int attempt = 0; attempt < 10; attempt++)
         {
-            if ((device->Address.ReadConfig32(pcieCap + 0x08) & PcieDevStatusPending) == 0)
+            if ((device->Address.ReadConfiguration32(pcieCap + 0x08) & PcieDevStatusPending) == 0)
             {
                 break;
             }
             Scheduler.Sleep(10);
         }
 
-        device->Address.WriteConfig32(pcieCap + 0x08, deviceControl | PcieDevCtlInitiateFlr);
+        device->Address.WriteConfiguration32(pcieCap + 0x08, deviceControl | PcieDevCtlInitiateFlr);
         Scheduler.Sleep(100);
 
         bool cameBack = false;
         for (int attempt = 0; attempt < 100; attempt++)
         {
-            if (device->Address.ReadConfig32(PciConfigRegister.VendorDeviceId) == savedHeader[0])
+            if (device->Address.ReadConfiguration32(PciConfigurationRegister.VendorDeviceId) == savedHeader[0])
             {
                 cameBack = true;
                 break;
@@ -309,13 +309,13 @@ internal static unsafe class PciDevices
 
         for (uint word = 4; word < 10; word++)
         {
-            device->Address.WriteConfig32(word * 4, savedHeader[word]);
+            device->Address.WriteConfiguration32(word * 4, savedHeader[word]);
         }
 
-        device->Address.WriteConfig32(0x30, savedHeader[12]); // Expansion ROM BAR
-        device->Address.WriteConfig32(0x3C, savedHeader[15]); // Interrupt line / pin
-        device->Address.WriteConfig32(pcieCap + 0x08, deviceControl);
-        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, (uint)PciCommandFlags.InterruptDisable);
+        device->Address.WriteConfiguration32(0x30, savedHeader[12]); // Expansion ROM BAR
+        device->Address.WriteConfiguration32(0x3C, savedHeader[15]); // Interrupt line / pin
+        device->Address.WriteConfiguration32(pcieCap + 0x08, deviceControl);
+        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, (uint)PciCommandFlags.InterruptDisable);
         return true;
     }
 
@@ -338,8 +338,8 @@ internal static unsafe class PciDevices
             return false;
         }
 
-        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
-        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
+        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
 
         byte* registers = device->NvmeResetAlias.ToPointer<byte>();
         uint capLow = Mmio.ReadUInt32(registers, 0);
@@ -364,8 +364,8 @@ internal static unsafe class PciDevices
             }
         }
 
-        device->Address.WriteConfig32(
-            PciConfigRegister.CommandStatus,
+        device->Address.WriteConfiguration32(
+            PciConfigurationRegister.CommandStatus,
             (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
 
         return resetCompleted;
@@ -373,9 +373,9 @@ internal static unsafe class PciDevices
 
     private static bool QuiesceLocked(PciDevice* device)
     {
-        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
-        device->Address.WriteConfig32(
-            PciConfigRegister.CommandStatus,
+        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfiguration32(
+            PciConfigurationRegister.CommandStatus,
             (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
 
         if (FunctionLevelResetLocked(device))
@@ -453,9 +453,9 @@ internal static unsafe class PciDevices
             return;
         }
 
-        uint vectorCount = ((device->Address.ReadConfig32(capOffset) >> 16) & MsixControlSizeMask) + 1;
-        uint tableInfo = device->Address.ReadConfig32(capOffset + 0x04);
-        uint pbaInfo = device->Address.ReadConfig32(capOffset + 0x08);
+        uint vectorCount = ((device->Address.ReadConfiguration32(capOffset) >> 16) & MsixControlSizeMask) + 1;
+        uint tableInfo = device->Address.ReadConfiguration32(capOffset + 0x04);
+        uint pbaInfo = device->Address.ReadConfiguration32(capOffset + 0x08);
 
         uint tableBar = tableInfo & 7u;
         uint pbaBar = pbaInfo & 7u;
@@ -489,9 +489,9 @@ internal static unsafe class PciDevices
     private static bool ProgramMsixEntryLocked(PciDevice* device, uint entryIndex, uint vector)
     {
         uint capOffset = device->MsixCapabilityOffset;
-        uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
-        device->Address.WriteConfig32(
-            PciConfigRegister.CommandStatus,
+        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfiguration32(
+            PciConfigurationRegister.CommandStatus,
             command | (uint)(PciCommandFlags.MemorySpace | PciCommandFlags.InterruptDisable));
 
         if (device->MsixTableAlias.IsZero)
@@ -505,13 +505,13 @@ internal static unsafe class PciDevices
         bool succeeded = !device->MsixTableAlias.IsZero;
         if (succeeded)
         {
-            uint headerWord = device->Address.ReadConfig32(capOffset);
+            uint headerWord = device->Address.ReadConfiguration32(capOffset);
             uint control = headerWord >> 16;
 
             if (!device->IsMsixEnabled)
             {
                 uint maskedEnable = control | MsixControlEnable | MsixControlFunctionMask;
-                device->Address.WriteConfig32(capOffset, (headerWord & 0xFFFF) | (maskedEnable << 16));
+                device->Address.WriteConfiguration32(capOffset, (headerWord & 0xFFFF) | (maskedEnable << 16));
                 MaskAllMsixEntries(device);
                 device->IsMsixEnabled = true;
             }
@@ -523,13 +523,13 @@ internal static unsafe class PciDevices
             Mmio.WriteUInt32(&entry->MessageData, vector);
             Mmio.WriteUInt32(&entry->VectorControl, 0);
 
-            headerWord = device->Address.ReadConfig32(capOffset);
+            headerWord = device->Address.ReadConfiguration32(capOffset);
             control = (headerWord >> 16) | MsixControlEnable;
             control &= ~MsixControlFunctionMask;
-            device->Address.WriteConfig32(capOffset, (headerWord & 0xFFFF) | (control << 16));
+            device->Address.WriteConfiguration32(capOffset, (headerWord & 0xFFFF) | (control << 16));
         }
 
-        device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command | (uint)PciCommandFlags.InterruptDisable);
+        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.InterruptDisable);
         return succeeded;
     }
 
@@ -538,18 +538,18 @@ internal static unsafe class PciDevices
         if (device->IsMsixEnabled && !device->MsixTableAlias.IsZero)
         {
             uint capOffset = device->MsixCapabilityOffset;
-            uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+            uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
 
-            device->Address.WriteConfig32(
-                PciConfigRegister.CommandStatus,
+            device->Address.WriteConfiguration32(
+                PciConfigurationRegister.CommandStatus,
                 command | (uint)(PciCommandFlags.MemorySpace | PciCommandFlags.InterruptDisable));
 
             MaskAllMsixEntries(device);
 
-            uint headerWord = device->Address.ReadConfig32(capOffset);
+            uint headerWord = device->Address.ReadConfiguration32(capOffset);
             uint control = (headerWord >> 16) & ~(MsixControlEnable | MsixControlFunctionMask);
-            device->Address.WriteConfig32(capOffset, (headerWord & 0xFFFF) | (control << 16));
-            device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command | (uint)PciCommandFlags.InterruptDisable);
+            device->Address.WriteConfiguration32(capOffset, (headerWord & 0xFFFF) | (control << 16));
+            device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.InterruptDisable);
         }
 
         device->IsMsixEnabled = false;
@@ -747,14 +747,14 @@ internal static unsafe class PciDevices
 
         using (Locks.DeviceTable.Enter())
         {
-            uint command = device->Address.ReadConfig32(PciConfigRegister.CommandStatus) & 0xFFFF;
+            uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
             command &= ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster);
             command |= (uint)PciCommandFlags.InterruptDisable;
 
             if ((flags & DeviceControlFlags.MemoryDecode) != 0) command |= (uint)PciCommandFlags.MemorySpace;
             if ((flags & DeviceControlFlags.BusMaster) != 0) command |= (uint)PciCommandFlags.BusMaster;
 
-            device->Address.WriteConfig32(PciConfigRegister.CommandStatus, command);
+            device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command);
         }
 
         return KernelResult.Ok;

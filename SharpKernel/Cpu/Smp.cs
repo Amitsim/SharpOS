@@ -97,25 +97,25 @@ public static unsafe class Smp
         PhysicalMemoryAllocator.ZeroPages(new PhysicalAddress(TrampolineAddress), 2);
         uint baseAddr = (uint)TrampolineAddress;
 
-        byte* q = Processor.PutBytes(p, "FA FC 0E 1F 31C0 8EC0 8ED0 0F0116");
+        byte* q = Processor.EmitBytes(p, "FA FC 0E 1F 31C0 8EC0 8ED0 0F0116");
         *(ushort*)q = 0xC0; q += 2;
-        q = Processor.PutBytes(q, "0F20C0 0C01 0F22C0 66EA");
+        q = Processor.EmitBytes(q, "0F20C0 0C01 0F22C0 66EA");
         *(uint*)q = baseAddr + 0x20; q += 4;
         *(ushort*)q = 0x08;
 
-        q = Processor.PutBytes(p + 0x20, "B810000000 8ED8 8EC0 8ED0 8EE0 8EE8 A1");
+        q = Processor.EmitBytes(p + 0x20, "B810000000 8ED8 8EC0 8ED0 8EE0 8EE8 A1");
         *(uint*)q = baseAddr + DataCr4; q += 4;
-        q = Processor.PutBytes(q, "0D20000000 0F22E0 B8");
+        q = Processor.EmitBytes(q, "0D20000000 0F22E0 B8");
         *(uint*)q = baseAddr + 0x1000; q += 4;
-        q = Processor.PutBytes(q, "0F22D8 B9800000C0 0F32 0D00090000 0F30 0F20C0 0D00000080 0F22C0 EA");
+        q = Processor.EmitBytes(q, "0F22D8 B9800000C0 0F32 0D00090000 0F30 0F20C0 0D00000080 0F22C0 EA");
         *(uint*)q = baseAddr + 0x70; q += 4;
         *(ushort*)q = 0x18;
 
-        q = Processor.PutBytes(p + 0x70, "488B0425"); *(uint*)q = baseAddr + DataCr0; q += 4;
-        q = Processor.PutBytes(q, "0F22C0 488B0425"); *(uint*)q = baseAddr + DataCr3; q += 4;
-        q = Processor.PutBytes(q, "0F22D8 488B2425"); *(uint*)q = baseAddr + DataStack; q += 4;
-        q = Processor.PutBytes(q, "31ED 488B0425"); *(uint*)q = baseAddr + DataEntry; q += 4;
-        Processor.PutBytes(q, "4883EC20 FFD0 F4 EBFD");
+        q = Processor.EmitBytes(p + 0x70, "488B0425"); *(uint*)q = baseAddr + DataCr0; q += 4;
+        q = Processor.EmitBytes(q, "0F22C0 488B0425"); *(uint*)q = baseAddr + DataCr3; q += 4;
+        q = Processor.EmitBytes(q, "0F22D8 488B2425"); *(uint*)q = baseAddr + DataStack; q += 4;
+        q = Processor.EmitBytes(q, "31ED 488B0425"); *(uint*)q = baseAddr + DataEntry; q += 4;
+        Processor.EmitBytes(q, "4883EC20 FFD0 F4 EBFD");
 
         *(ushort*)(p + 0xC0) = 4 * 8 - 1;
         *(uint*)(p + 0xC2) = baseAddr + 0xD0;
@@ -139,8 +139,8 @@ public static unsafe class Smp
         Processor.Wrmsr(0xC0000102, 0);
         Processor.InitializeAp(cpu);
         LocalApic.InitializeApplicationProcessor();
-        Processor.Xchg(&cpu->ApReady, 1);
-        while (cpu->ApGo == 0) Processor.Pause();
+        Processor.Xchg(&cpu->ApplicationProcessorReady, 1);
+        while (cpu->ApplicationProcessorGo == 0) Processor.Pause();
         Processor.Sti();
         while (true) Processor.Hlt();
     }
@@ -150,7 +150,7 @@ public static unsafe class Smp
         if (!KernelHeap.TryAllocateZeroed(out PerCpu* cpu)) return false;
         if (!KernelStack.TryAllocate(Scheduler.StackPages, out PhysicalAddress guard, out PhysicalAddress top)) return false;
 
-        Thread* idle = Scheduler.MakeApIdle(guard, top);
+        Thread* idle = Scheduler.CreateApplicationProcessorIdleThread(guard, top);
         if (idle == null) return false;
 
         cpu->Self = cpu;
@@ -169,41 +169,41 @@ public static unsafe class Smp
         cpu->Cr3 = PageTables.KernelPml4.Value;
         cpu->KernelRsp = top.Value;
         cpu->Idling = 1;
-        if (!Processor.BuildApTables(cpu)) return false;
+        if (!Processor.BuildApplicationProcessorTables(cpu)) return false;
 
         s_pendingAp = cpu;
         *(ulong*)(TrampolineAddress + DataStack) = top.Value;
 
         uint vector = (uint)(TrampolineAddress >> 12);
-        LocalApic.SendRaw(apicId, 0x4500);
+        LocalApic.SendRawIpi(apicId, 0x4500);
         Scheduler.Sleep(10);
-        LocalApic.SendRaw(apicId, 0x4600 | vector);
+        LocalApic.SendRawIpi(apicId, 0x4600 | vector);
         LocalApic.DelayMicroseconds(200);
-        LocalApic.SendRaw(apicId, 0x4600 | vector);
+        LocalApic.SendRawIpi(apicId, 0x4600 | vector);
 
         TscDeadline resendAt = TscDeadline.AfterMilliseconds(200);
         TscDeadline abortAt = TscDeadline.AfterMilliseconds(600);
         bool resent = false;
 
-        while (cpu->ApReady == 0)
+        while (cpu->ApplicationProcessorReady == 0)
         {
             if (!resent && resendAt.IsExpired)
             {
-                LocalApic.SendRaw(apicId, 0x4600 | vector);
+                LocalApic.SendRawIpi(apicId, 0x4600 | vector);
                 resent = true;
             }
             if (abortAt.IsExpired)
             {
-                LocalApic.SendRaw(apicId, 0x4500);
+                LocalApic.SendRawIpi(apicId, 0x4500);
                 return false;
             }
             Processor.Pause();
         }
 
         Processor.Table[cpu->Id] = cpu;
-        Processor.Xchg(&cpu->TlbAck, 0);
+        Processor.Xchg(&cpu->TlbShootdownAcknowledged, 0);
         Processor.Count++;
-        Processor.Xchg(&cpu->ApGo, 1);
+        Processor.Xchg(&cpu->ApplicationProcessorGo, 1);
         return true;
     }
 }

@@ -96,8 +96,8 @@ public static unsafe class Stress
             return 0;
         }
 
-        Processor.PutBytes(code.ToPointer<byte>(), progHex);
-        Thread* t = Scheduler.CreateUserIn(p, CodeVa, StackVa + 4096 - 8, 0, 0);
+        Processor.EmitBytes(code.ToPointer<byte>(), progHex);
+        Thread* t = Scheduler.CreateUserThread(p, CodeVa, StackVa + 4096 - 8, 0, 0);
         if (t == null)
         {
             p->Destroy();

@@ -41,9 +41,9 @@ internal static unsafe class RingDispatcher
         PhysicalMemoryAllocator.ZeroPages(stub, 1);
 
         byte* p = stub.ToPointer<byte>();
-        Processor.PutBytes(p, "0F05 C3");             // syscall ; ret
-        Processor.PutBytes(p + 0x10, "89F8 0F05 C3"); // mov eax,edi ; syscall ; ret
-        Processor.PutBytes(p + 0x20, "C3");           // ret (CompilerBarrier stub)
+        Processor.EmitBytes(p, "0F05 C3");             // syscall ; ret
+        Processor.EmitBytes(p + 0x10, "89F8 0F05 C3"); // mov eax,edi ; syscall ; ret
+        Processor.EmitBytes(p + 0x20, "C3");           // ret (CompilerBarrier stub)
 
         s_sharedStubPage = stub;
         return SystemInfoPage.Initialize();
@@ -156,7 +156,7 @@ internal static unsafe class RingDispatcher
         uint* ringHeader = process->RingPhysical.ToPointer<uint>();
         if (process->SubmissionQueueHead == ringHeader[1]) return 0; // Nothing queued
 
-        if (!Scheduler.BeginKernelOp(currentThread))
+        if (!Scheduler.BeginKernelOperation(currentThread))
         {
             while (true) Scheduler.Yield();
         }
@@ -207,7 +207,7 @@ internal static unsafe class RingDispatcher
             Scheduler.Exit();
         }
 
-        if (Scheduler.EndKernelOp(currentThread))
+        if (Scheduler.EndKernelOperation(currentThread))
         {
             while (true) Scheduler.Yield();
         }

@@ -17,7 +17,7 @@ public struct KeyEvent
     public uint Type;
     /// <summary>Translated ASCII character or <see cref="Keyboard"/> virtual key code.</summary>
     public uint Key;
-    /// <summary>Active modifier bitmask (<see cref="Keyboard.ModShift"/>, <see cref="Keyboard.ModCtrl"/>, <see cref="Keyboard.ModAlt"/>).</summary>
+    /// <summary>Active modifier bitmask (<see cref="Keyboard.ModifierShift"/>, <see cref="Keyboard.ModifierControl"/>, <see cref="Keyboard.ModifierAlt"/>).</summary>
     public uint Modifiers;
     private uint _reserved0;
     private uint _reserved1;
@@ -37,10 +37,10 @@ public static unsafe class Keyboard
     private const string LowerKeyMap = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
     private const string UpperKeyMap = "\0\0!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 
-    public const uint ModShift = 1, ModCtrl = 2, ModAlt = 4;
-    public const uint KeyEsc = 0x100, KeyUp = 0x101, KeyDown = 0x102, KeyLeft = 0x103, KeyRight = 0x104,
-                      KeyHome = 0x105, KeyEnd = 0x106, KeyPgUp = 0x107, KeyPgDn = 0x108,
-                      KeyIns = 0x109, KeyDel = 0x10A, KeyF1 = 0x110;
+    public const uint ModifierShift = 1, ModifierControl = 2, ModifierAlt = 4;
+    public const uint KeyEscape = 0x100, KeyUp = 0x101, KeyDown = 0x102, KeyLeft = 0x103, KeyRight = 0x104,
+                      KeyHome = 0x105, KeyEnd = 0x106, KeyPageUp = 0x107, KeyPageDown = 0x108,
+                      KeyInsert = 0x109, KeyDelete = 0x10A, KeyF1 = 0x110;
 
     private const uint EventQueueCapacity = 128; // Power of two, 5 uints per event
 
@@ -73,7 +73,7 @@ public static unsafe class Keyboard
     /// <summary>Probes, resets, and configures the PS/2 i8042 keyboard controller.</summary>
     public static bool InitializeHardware()
     {
-        if (Processor.In(0x64) == 0xFF) return false;
+        if (Processor.ReadPortByte(0x64) == 0xFF) return false;
         IsPresent = true;
 
         SendCommand(0xAD);
@@ -124,7 +124,7 @@ public static unsafe class Keyboard
         }
     }
 
-    internal static void Event(bool isDown, uint key, uint mods)
+    internal static void RecordEvent(bool isDown, uint key, uint mods)
     {
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
@@ -165,7 +165,7 @@ public static unsafe class Keyboard
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
             IrqByteCount++;
-            ProcessScanCode(Processor.In(0x60));
+            ProcessScanCode(Processor.ReadPortByte(0x60));
         }
     }
 
@@ -177,9 +177,9 @@ public static unsafe class Keyboard
         {
             for (int i = 0; i < 16; i++)
             {
-                byte status = Processor.In(0x64);
+                byte status = Processor.ReadPortByte(0x64);
                 if ((status & 1) == 0) break;
-                byte scanCode = Processor.In(0x60);
+                byte scanCode = Processor.ReadPortByte(0x60);
                 if ((status & 0x20) != 0) continue;
 
                 PollByteCount++;
@@ -311,13 +311,13 @@ public static unsafe class Keyboard
         uint key = ext ? MapExtendedKey(code) : MapBaseKey(code);
         if (key == 0) return;
 
-        uint mods = (s_isShift ? ModShift : 0u) | (s_isCtrl ? ModCtrl : 0u) | (s_isAlt ? ModAlt : 0u);
+        uint mods = (s_isShift ? ModifierShift : 0u) | (s_isCtrl ? ModifierControl : 0u) | (s_isAlt ? ModifierAlt : 0u);
         EmitEventLocked(!isBreak, key, mods);
     }
 
     private static uint MapBaseKey(uint code) => code switch
     {
-        0x01 => KeyEsc,
+        0x01 => KeyEscape,
         >= 0x3B and <= 0x44 => KeyF1 + (code - 0x3B),
         0x57 => KeyF1 + 10,
         0x58 => KeyF1 + 11,
@@ -333,10 +333,10 @@ public static unsafe class Keyboard
         0x4D => KeyRight,
         0x47 => KeyHome,
         0x4F => KeyEnd,
-        0x49 => KeyPgUp,
-        0x51 => KeyPgDn,
-        0x52 => KeyIns,
-        0x53 => KeyDel,
+        0x49 => KeyPageUp,
+        0x51 => KeyPageDown,
+        0x52 => KeyInsert,
+        0x53 => KeyDelete,
         0x35 => (uint)'/',
         0x1C => (uint)'\n',
         _ => 0,
@@ -344,22 +344,22 @@ public static unsafe class Keyboard
 
     private static bool CanWrite()
     {
-        for (int i = 0; i < 200000; i++) if ((Processor.In(0x64) & 2) == 0) return true;
+        for (int i = 0; i < 200000; i++) if ((Processor.ReadPortByte(0x64) & 2) == 0) return true;
         return false;
     }
 
     private static int ReadData()
     {
-        for (int i = 0; i < 400000; i++) if ((Processor.In(0x64) & 1) != 0) return Processor.In(0x60);
+        for (int i = 0; i < 400000; i++) if ((Processor.ReadPortByte(0x64) & 1) != 0) return Processor.ReadPortByte(0x60);
         return -1;
     }
 
-    private static void SendCommand(byte cmd) { if (CanWrite()) Processor.Out(0x64, cmd); }
-    private static void PutByte(byte data) { if (CanWrite()) Processor.Out(0x60, data); }
+    private static void SendCommand(byte cmd) { if (CanWrite()) Processor.WritePortByte(0x64, cmd); }
+    private static void PutByte(byte data) { if (CanWrite()) Processor.WritePortByte(0x60, data); }
 
     private static void DrainController()
     {
-        for (int i = 0; i < 256 && (Processor.In(0x64) & 1) != 0; i++) Processor.In(0x60);
+        for (int i = 0; i < 256 && (Processor.ReadPortByte(0x64) & 1) != 0; i++) Processor.ReadPortByte(0x60);
     }
 
     private static bool SendData(byte b)

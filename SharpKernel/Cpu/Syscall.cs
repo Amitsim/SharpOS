@@ -10,13 +10,13 @@ namespace SharpKernel.Cpu;
 internal static unsafe class Syscall
 {
     public const ulong EntryOffset = 0x680;
-    public const ulong NrDoorbell = 0x100;
-    public const ulong NrDoorbellWait = 0x101;
+    public const ulong DoorbellNumber = 0x100;
+    public const ulong DoorbellWaitNumber = 0x101;
 
     public static void Emit(byte* codePage)
     {
         void* handler = (void*)(delegate*<ulong, ulong, ulong, ulong, ulong>)&Entry;
-        byte* q = Processor.PutBytes(codePage + EntryOffset,
+        byte* q = Processor.EmitBytes(codePage + EntryOffset,
             "0F01F8 " +
             "6548892425 00000000 " +
             "65488B2425 08000000 " +
@@ -31,7 +31,7 @@ internal static unsafe class Syscall
         *(ulong*)q = (ulong)handler;
         q += 8;
 
-        Processor.PutBytes(q,
+        Processor.EmitBytes(q,
             "FFD0 FA 4889EC " +
             "488B4D68 48C1E92F 7408 48C74568 00000000 " +
             "660FEFC0 660FEFC9 660FEFD2 660FEFDB 660FEFE4 660FEFED " +
@@ -41,8 +41,8 @@ internal static unsafe class Syscall
 
     private static ulong Entry(ulong nr, ulong a1, ulong a2, ulong a3)
     {
-        if (nr == NrDoorbellWait) return RingDispatcher.RingDoorbell(wait: true);
-        if (nr == NrDoorbell) return RingDispatcher.RingDoorbell(wait: false);
+        if (nr == DoorbellWaitNumber) return RingDispatcher.RingDoorbell(wait: true);
+        if (nr == DoorbellNumber) return RingDispatcher.RingDoorbell(wait: false);
 
         if (nr == 0)
         {

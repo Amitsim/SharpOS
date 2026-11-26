@@ -73,12 +73,12 @@ public static unsafe class KernelHeap
     /// <summary>Allocates <paramref name="size"/> zero-initialized bytes from the kernel heap, or returns <c>null</c>.</summary>
     public static void* AllocateZeroed(ulong size)
     {
-        void* ptr = Allocate(size);
-        if (ptr != null)
+        void* pointer = Allocate(size);
+        if (pointer != null)
         {
-            MemoryOperations.Zero(ptr, size);
+            MemoryOperations.Zero(pointer, size);
         }
-        return ptr;
+        return pointer;
     }
 
     /// <summary>Allocates storage for a single <typeparamref name="T"/> element.</summary>
@@ -110,44 +110,44 @@ public static unsafe class KernelHeap
     }
 
     /// <summary>Attempts to allocate a single <typeparamref name="T"/> element.</summary>
-    public static bool TryAllocate<T>(out T* ptr) where T : unmanaged
+    public static bool TryAllocate<T>(out T* pointer) where T : unmanaged
     {
-        ptr = Allocate<T>();
-        return ptr != null;
+        pointer = Allocate<T>();
+        return pointer != null;
     }
 
     /// <summary>Attempts to allocate <paramref name="count"/> <typeparamref name="T"/> elements.</summary>
-    public static bool TryAllocate<T>(ulong count, out T* ptr) where T : unmanaged
+    public static bool TryAllocate<T>(ulong count, out T* pointer) where T : unmanaged
     {
-        ptr = Allocate<T>(count);
-        return ptr != null;
+        pointer = Allocate<T>(count);
+        return pointer != null;
     }
 
     /// <summary>Attempts to allocate a zero-initialized <typeparamref name="T"/> element.</summary>
-    public static bool TryAllocateZeroed<T>(out T* ptr) where T : unmanaged
+    public static bool TryAllocateZeroed<T>(out T* pointer) where T : unmanaged
     {
-        ptr = AllocateZeroed<T>();
-        return ptr != null;
+        pointer = AllocateZeroed<T>();
+        return pointer != null;
     }
 
     /// <summary>Attempts to allocate <paramref name="count"/> zero-initialized <typeparamref name="T"/> elements.</summary>
-    public static bool TryAllocateZeroed<T>(ulong count, out T* ptr) where T : unmanaged
+    public static bool TryAllocateZeroed<T>(ulong count, out T* pointer) where T : unmanaged
     {
-        ptr = AllocateZeroed<T>(count);
-        return ptr != null;
+        pointer = AllocateZeroed<T>(count);
+        return pointer != null;
     }
 
     /// <summary>Frees a heap allocation and coalesces adjacent free blocks.</summary>
-    public static void Free(void* ptr)
+    public static void Free(void* pointer)
     {
-        if (ptr == null)
+        if (pointer == null)
         {
             return;
         }
 
         using (Locks.Heap.Enter())
         {
-            byte* block = (byte*)ptr - HeaderSize;
+            byte* block = (byte*)pointer - HeaderSize;
             if (block < s_start || block >= s_end)
             {
                 InvalidFreeCount++;
@@ -199,25 +199,25 @@ public static unsafe class KernelHeap
         }
     }
 
-    /// <summary>Returns the usable payload byte capacity of the heap block containing <paramref name="ptr"/>.</summary>
-    public static ulong GetPayloadSize(void* ptr)
+    /// <summary>Returns the usable payload byte capacity of the heap block containing <paramref name="pointer"/>.</summary>
+    public static ulong GetPayloadSize(void* pointer)
     {
-        ulong* header = (ulong*)((byte*)ptr - HeaderSize);
+        ulong* header = (ulong*)((byte*)pointer - HeaderSize);
         return (header[0] & ~1UL) - HeaderSize;
     }
 
     /// <summary>Resizes a heap allocation to at least <paramref name="newSize"/> bytes, copying existing data if relocated.</summary>
-    public static void* Reallocate(void* ptr, ulong newSize)
+    public static void* Reallocate(void* pointer, ulong newSize)
     {
-        if (ptr == null)
+        if (pointer == null)
         {
             return Allocate(newSize);
         }
 
-        ulong oldSize = GetPayloadSize(ptr);
+        ulong oldSize = GetPayloadSize(pointer);
         if (newSize <= oldSize)
         {
-            return ptr;
+            return pointer;
         }
 
         void* replacement = Allocate(newSize);
@@ -226,8 +226,8 @@ public static unsafe class KernelHeap
             return null;
         }
 
-        MemoryOperations.Copy(replacement, ptr, oldSize);
-        Free(ptr);
+        MemoryOperations.Copy(replacement, pointer, oldSize);
+        Free(pointer);
         return replacement;
     }
 

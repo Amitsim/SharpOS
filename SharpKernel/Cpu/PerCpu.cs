@@ -15,7 +15,7 @@ internal unsafe struct PerCpu
     public PerCpu* Self;        // +0x10
     public Thread* Current;     // +0x18
     public Thread* Idle;        // +0x20
-    public ulong CurFs;         // +0x28 cached MSR_FS_BASE
+    public ulong CurrentFsBase;         // +0x28 cached MSR_FS_BASE
     public ulong Cr3;           // +0x30 loaded PML4 physical address (without PCID bits)
     public uint IrqDepth;       // +0x38
     public uint NeedsReschedule;    // +0x3C
@@ -25,20 +25,20 @@ internal unsafe struct PerCpu
     public ulong Gdt;           // +0x50
     public uint* PrevOnCpu;     // +0x58 &OnCpu of the thread switched away from; cleared by ISR exit
     public uint Idling;         // +0x60 1 while running the idle thread
-    public uint TlbAck;         // +0x64 set to 1 by the TLB shootdown IPI handler
+    public uint TlbShootdownAcknowledged;         // +0x64 set to 1 by the TLB shootdown IPI handler
     public ulong Ticks;         // +0x68 LAPIC timer interrupts handled on this CPU
     public ulong Switches;      // +0x70 context switches to non-idle threads
-    public uint ApReady;        // +0x78 AP -> BSP readiness handshake
-    public uint ApGo;           // +0x7C BSP -> AP go signal
+    public uint ApplicationProcessorReady;        // +0x78 AP -> BSP readiness handshake
+    public uint ApplicationProcessorGo;           // +0x7C BSP -> AP go signal
     public uint UserFaults;     // +0x80 ring-3 exceptions on this CPU
 
     // Per-CPU scheduler queues
-    public Synchronization.SpinLock RqLock;     // +0x84 guards run queue, timer list, and owned threads' State/Queued/InTimer
-    public Thread* RqHead;      // +0x88
-    public Thread* RqTail;      // +0x90
+    public Synchronization.SpinLock RunQueueLock;     // +0x84 guards run queue, timer list, and owned threads' State/Queued/InTimer
+    public Thread* RunQueueHead;      // +0x88
+    public Thread* RunQueueTail;      // +0x90
     public Thread* TimerHead;   // +0x98
     public ulong Deadline;      // +0xA0 armed hardware timer TSC target (0 = disarmed)
-    public uint RqLen;          // +0xA8
+    public uint RunQueueLength;          // +0xA8
     public uint Pad2;           // +0xAC
 
     // Per-PCID { Generation, TlbGeneration } tracking

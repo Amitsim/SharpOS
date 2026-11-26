@@ -49,14 +49,14 @@ public static unsafe class Ring3Tests
             return null;
         }
 
-        Processor.PutBytes(code.ToPointer<byte>(), progHex);
+        Processor.EmitBytes(code.ToPointer<byte>(), progHex);
         codePhys = code;
         return p;
     }
 
     public static bool Go(Process* p)
     {
-        Thread* t = Scheduler.CreateUserIn(p, CodeVa, StackVa + 4096 - 8, 0, 0);
+        Thread* t = Scheduler.CreateUserThread(p, CodeVa, StackVa + 4096 - 8, 0, 0);
         if (t == null)
         {
             p->Destroy();

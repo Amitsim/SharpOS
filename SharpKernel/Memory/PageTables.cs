@@ -177,7 +177,7 @@ public static unsafe class PageTables
             return false;
         }
 
-        Processor.Bsp->PcidSeen = seen;
+        Processor.BootstrapProcessor->PcidSeen = seen;
         Processor.WriteCr4(Processor.ReadCr4() | (1UL << 17));
         IsPcidEnabled = true;
         return true;
@@ -544,11 +544,11 @@ public static unsafe class PageTables
             Processor.Invlpg(addr);
         }
 
-        Processor.Xchg(&Processor.Current->TlbAck, 1);
+        Processor.Xchg(&Processor.Current->TlbShootdownAcknowledged, 1);
     }
 
     /// <summary>Counts 2 MiB large pages, 4 KiB page tables, and 4 KiB pages in the kernel page tables.</summary>
-    public static void GetStats(out ulong largePages, out ulong pageTables, out ulong smallPages)
+    public static void GetStatistics(out ulong largePages, out ulong pageTables, out ulong smallPages)
     {
         largePages = 0;
         pageTables = 0;
@@ -595,7 +595,7 @@ public static unsafe class PageTables
     }
 
     /// <summary>Walks the kernel page tables for <paramref name="virtualAddress"/> and prints each level entry.</summary>
-    public static void DumpWalk(VirtualAddress virtualAddress)
+    public static void DumpPageWalk(VirtualAddress virtualAddress)
     {
         ulong v = virtualAddress.Value;
         ulong e4 = KernelPml4.ToPointer<ulong>()[(v >> 39) & 511];
@@ -674,7 +674,7 @@ public static unsafe class PageTables
             PerCpu* target = Processor.Table[i];
             if (!isKernelSpace && target->Cr3 != pml4.Value) continue;
 
-            Processor.Xchg(&target->TlbAck, 0);
+            Processor.Xchg(&target->TlbShootdownAcknowledged, 0);
             sentMask |= 1u << (int)i;
             LocalApic.SendIpi(target->ApicId, (byte)Processor.TlbShootdownVector);
         }
@@ -684,7 +684,7 @@ public static unsafe class PageTables
         {
             if ((sentMask & (1u << (int)i)) == 0) continue;
 
-            while (Processor.Table[i]->TlbAck == 0)
+            while (Processor.Table[i]->TlbShootdownAcknowledged == 0)
             {
                 if (timeout.IsExpired)
                 {

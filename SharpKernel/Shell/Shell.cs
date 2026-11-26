@@ -200,14 +200,14 @@ public static unsafe partial class Shell
         KernelConsole.Write("  raw scancodes, Esc to quit\n");
         while (true)
         {
-            byte status = Processor.In(0x64);
+            byte status = Processor.ReadPortByte(0x64);
             if ((status & 1) == 0)
             {
                 Processor.Pause();
                 continue;
             }
 
-            byte code = Processor.In(0x60);
+            byte code = Processor.ReadPortByte(0x60);
             KernelConsole.Write("  ");
             KernelConsole.WriteHex(code);
             KernelConsole.Write((status & 0x20) != 0 ? "  (aux)\n" : "\n");
@@ -223,7 +223,7 @@ public static unsafe partial class Shell
 
         KernelConsole.Write("  lapic   : "); KernelConsole.WriteHex(LocalApic.BaseAddress);
         KernelConsole.Write("  id "); KernelConsole.WriteDecimal(LocalApic.BootstrapApicId); KernelConsole.Write("\n");
-        KernelConsole.Write("  timer   : "); KernelConsole.WriteDecimal((uint)LocalApic.TimerCountsPerMs);
+        KernelConsole.Write("  timer   : "); KernelConsole.WriteDecimal((uint)LocalApic.TimerCountsPerMillisecond);
         KernelConsole.Write(" counts/ms (divide 16)\n");
         KernelConsole.Write("  tsc     : "); KernelConsole.WriteDecimal((uint)(LocalApic.TscFrequencyKilohertz / 1000)); KernelConsole.Write(" MHz\n");
         KernelConsole.Write("  kbd irq : "); KernelConsole.Write(LocalApic.IsKeyboardIrqActive ? "via IOAPIC, on\n" : "off (polling)\n");
@@ -258,7 +258,7 @@ public static unsafe partial class Shell
             return;
         }
 
-        Xhci.DumpCaps();
+        Xhci.DumpCapabilities();
         if (Xhci.Reset())
         {
             KernelConsole.Write("  reset ok\n");
@@ -268,7 +268,7 @@ public static unsafe partial class Shell
             KernelConsole.Write("  reset FAILED: ");
             KernelConsole.WriteLine(Xhci.GetErrorText(Xhci.LastError));
         }
-        Xhci.DumpOp();
+        Xhci.DumpOperational();
     }
 
     private static void RunXhciStart()

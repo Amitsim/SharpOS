@@ -9,7 +9,7 @@ using SharpKernel.Text;
 namespace SharpKernel.Devices;
 
 /// <summary>Standard Type 0/1 PCI configuration space dword register offsets.</summary>
-public enum PciConfigRegister : uint
+public enum PciConfigurationRegister : uint
 {
     VendorDeviceId = 0x00,
     CommandStatus = 0x04,
@@ -39,19 +39,19 @@ public readonly struct PciAddress
     public uint Packed => ((uint)Bus << 16) | ((uint)Device << 8) | Function;
 
     /// <summary>Reads a 32-bit PCI configuration register.</summary>
-    public uint ReadConfig32(PciConfigRegister register) =>
+    public uint ReadConfiguration32(PciConfigurationRegister register) =>
         PciBus.Read32(Bus, Device, Function, (uint)register);
 
     /// <summary>Reads a 32-bit PCI configuration dword at byte <paramref name="offset"/>.</summary>
-    public uint ReadConfig32(uint offset) =>
+    public uint ReadConfiguration32(uint offset) =>
         PciBus.Read32(Bus, Device, Function, offset);
 
     /// <summary>Writes a 32-bit PCI configuration register.</summary>
-    public void WriteConfig32(PciConfigRegister register, uint value) =>
+    public void WriteConfiguration32(PciConfigurationRegister register, uint value) =>
         PciBus.Write32(Bus, Device, Function, (uint)register, value);
 
     /// <summary>Writes a 32-bit PCI configuration dword at byte <paramref name="offset"/>.</summary>
-    public void WriteConfig32(uint offset, uint value) =>
+    public void WriteConfiguration32(uint offset, uint value) =>
         PciBus.Write32(Bus, Device, Function, offset, value);
 
     /// <summary>
@@ -63,8 +63,8 @@ public readonly struct PciAddress
         size = 0;
         is64Bit = false;
 
-        uint offset = (uint)PciConfigRegister.Bar0 + barIndex * 4;
-        uint originalLow = ReadConfig32(offset);
+        uint offset = (uint)PciConfigurationRegister.Bar0 + barIndex * 4;
+        uint originalLow = ReadConfiguration32(offset);
         if ((originalLow & 1) != 0)
         {
             return false; // I/O BAR not supported
@@ -76,21 +76,21 @@ public readonly struct PciAddress
             return false;
         }
 
-        uint originalHigh = is64Bit ? ReadConfig32(offset + 4) : 0u;
+        uint originalHigh = is64Bit ? ReadConfiguration32(offset + 4) : 0u;
 
-        WriteConfig32(offset, 0xFFFFFFFFu);
-        uint maskLow = ReadConfig32(offset);
+        WriteConfiguration32(offset, 0xFFFFFFFFu);
+        uint maskLow = ReadConfiguration32(offset);
         uint maskHigh = 0xFFFFFFFFu;
         if (is64Bit)
         {
-            WriteConfig32(offset + 4, 0xFFFFFFFFu);
-            maskHigh = ReadConfig32(offset + 4);
+            WriteConfiguration32(offset + 4, 0xFFFFFFFFu);
+            maskHigh = ReadConfiguration32(offset + 4);
         }
 
-        WriteConfig32(offset, originalLow);
+        WriteConfiguration32(offset, originalLow);
         if (is64Bit)
         {
-            WriteConfig32(offset + 4, originalHigh);
+            WriteConfiguration32(offset + 4, originalHigh);
         }
 
         if ((maskLow & 0xFFFFFFF0u) == 0 && (!is64Bit || maskHigh == 0))
@@ -110,15 +110,15 @@ public readonly struct PciAddress
     public bool TryFindCapability(byte capabilityId, out uint offset)
     {
         offset = 0;
-        if (((ReadConfig32(PciConfigRegister.CommandStatus) >> 16) & 0x10) == 0)
+        if (((ReadConfiguration32(PciConfigurationRegister.CommandStatus) >> 16) & 0x10) == 0)
         {
             return false;
         }
 
-        uint pointer = ReadConfig32(PciConfigRegister.CapabilitiesPointer) & 0xFC;
+        uint pointer = ReadConfiguration32(PciConfigurationRegister.CapabilitiesPointer) & 0xFC;
         for (int guard = 0; guard < 48 && pointer >= 0x40; guard++)
         {
-            uint header = ReadConfig32(pointer);
+            uint header = ReadConfiguration32(pointer);
             if ((header & 0xFF) == capabilityId)
             {
                 offset = pointer;
@@ -219,11 +219,11 @@ public static unsafe class PciBus
     public static PciFunctionEnumerator EnumerateFunctions() => default;
 
     /// <summary>Reads a 32-bit dword from PCI configuration space.</summary>
-    public static uint Read32(uint bus, uint dev, uint fn, uint offset)
+    public static uint Read32(uint bus, uint device, uint function, uint offset)
     {
         if (UsesEcam)
         {
-            uint* ptr = GetEcamPointer(bus, dev, fn, offset);
+            uint* ptr = GetEcamPointer(bus, device, function, offset);
             return ptr == null ? 0xFFFFFFFFu : *ptr;
         }
 
@@ -232,16 +232,16 @@ public static unsafe class PciBus
             return 0xFFFFFFFFu;
         }
 
-        Processor.Out32(0xCF8, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (offset & 0xFC));
-        return Processor.In32(0xCFC);
+        Processor.WritePortUInt32(0xCF8, 0x80000000u | (bus << 16) | (device << 11) | (function << 8) | (offset & 0xFC));
+        return Processor.ReadPortUInt32(0xCFC);
     }
 
     /// <summary>Writes a 32-bit dword to PCI configuration space.</summary>
-    public static void Write32(uint bus, uint dev, uint fn, uint offset, uint value)
+    public static void Write32(uint bus, uint device, uint function, uint offset, uint value)
     {
         if (UsesEcam)
         {
-            uint* ptr = GetEcamPointer(bus, dev, fn, offset);
+            uint* ptr = GetEcamPointer(bus, device, function, offset);
             if (ptr != null)
             {
                 *ptr = value;
@@ -249,8 +249,8 @@ public static unsafe class PciBus
             return;
         }
 
-        Processor.Out32(0xCF8, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (offset & 0xFC));
-        Processor.Out32(0xCFC, value);
+        Processor.WritePortUInt32(0xCF8, 0x80000000u | (bus << 16) | (device << 11) | (function << 8) | (offset & 0xFC));
+        Processor.WritePortUInt32(0xCFC, value);
     }
 
     /// <summary>Scans all PCI buses, updates controller counts, and returns the total function count.</summary>
@@ -291,7 +291,7 @@ public static unsafe class PciBus
         uint seen = 0;
         foreach (PciAddress fn in EnumerateFunctions())
         {
-            if ((fn.ReadConfig32(PciConfigRegister.ClassRevision) >> 8) == XhciClassCode && seen++ == index)
+            if ((fn.ReadConfiguration32(PciConfigurationRegister.ClassRevision) >> 8) == XhciClassCode && seen++ == index)
             {
                 address = fn;
                 return true;
@@ -309,7 +309,7 @@ public static unsafe class PciBus
         KernelConsole.WriteRaw(buffer);
     }
 
-    private static uint* GetEcamPointer(uint bus, uint dev, uint fn, uint offset)
+    private static uint* GetEcamPointer(uint bus, uint device, uint function, uint offset)
     {
         for (uint i = 0; i < Acpi.McfgCount; i++)
         {
@@ -320,7 +320,7 @@ public static unsafe class PciBus
             if (bus < firstBus || bus > lastBus) continue;
 
             ulong addr = *(ulong*)entry;
-            addr += ((ulong)(bus - firstBus) << 20) | ((ulong)dev << 15) | ((ulong)fn << 12) | (ulong)(offset & 0xFFC);
+            addr += ((ulong)(bus - firstBus) << 20) | ((ulong)device << 15) | ((ulong)function << 12) | (ulong)(offset & 0xFFC);
             return (uint*)addr;
         }
         return null;
@@ -336,8 +336,8 @@ public static unsafe class PciBus
 
         foreach (PciAddress fn in EnumerateFunctions())
         {
-            uint id = fn.ReadConfig32(PciConfigRegister.VendorDeviceId);
-            uint cc = fn.ReadConfig32(PciConfigRegister.ClassRevision);
+            uint id = fn.ReadConfiguration32(PciConfigurationRegister.VendorDeviceId);
+            uint cc = fn.ReadConfiguration32(PciConfigurationRegister.ClassRevision);
             uint cls = cc >> 24;
             uint sub = (cc >> 16) & 0xFF;
             uint pif = (cc >> 8) & 0xFF;
@@ -400,8 +400,8 @@ public static unsafe class PciBus
 
     private static void PrintUsbDetails(PciAddress fn, uint progIf)
     {
-        uint cmd = fn.ReadConfig32(PciConfigRegister.CommandStatus);
-        uint bar0 = fn.ReadConfig32(PciConfigRegister.Bar0);
+        uint cmd = fn.ReadConfiguration32(PciConfigurationRegister.CommandStatus);
+        uint bar0 = fn.ReadConfiguration32(PciConfigurationRegister.Bar0);
 
         KernelConsole.Write("    bar0 : ");
         ulong bar = 0;
@@ -417,7 +417,7 @@ public static unsafe class PciBus
             bar = bar0 & 0xFFFFFFF0UL;
             if (type == 2)
             {
-                bar |= (ulong)fn.ReadConfig32(0x14) << 32;
+                bar |= (ulong)fn.ReadConfiguration32(0x14) << 32;
             }
             KernelConsole.WriteHex(bar);
             KernelConsole.Write(type == 2 ? "  (64-bit mem)" : "  (32-bit mem)");
@@ -449,7 +449,7 @@ public static unsafe class PciBus
             }
         }
 
-        uint interruptLine = fn.ReadConfig32(PciConfigRegister.InterruptLine);
+        uint interruptLine = fn.ReadConfiguration32(PciConfigurationRegister.InterruptLine);
         KernelConsole.Write("    cmd  : "); WriteHexDigits(cmd & 0xFFFF, 4);
         KernelConsole.Write((cmd & 2) != 0 ? " mem-decode" : " NO-mem-decode");
         KernelConsole.Write((cmd & 4) != 0 ? " bus-master" : " NO-bus-master");
@@ -460,10 +460,10 @@ public static unsafe class PciBus
         KernelConsole.Write("    caps :");
         if (((cmd >> 16) & 0x10) != 0)
         {
-            uint pointer = fn.ReadConfig32(PciConfigRegister.CapabilitiesPointer) & 0xFC;
+            uint pointer = fn.ReadConfiguration32(PciConfigurationRegister.CapabilitiesPointer) & 0xFC;
             for (int guard = 0; guard < 48 && pointer >= 0x40; guard++)
             {
-                uint header = fn.ReadConfig32(pointer);
+                uint header = fn.ReadConfiguration32(pointer);
                 KernelConsole.Write(" ");
                 PrintCapabilityName(header & 0xFF);
                 pointer = (header >> 8) & 0xFC;

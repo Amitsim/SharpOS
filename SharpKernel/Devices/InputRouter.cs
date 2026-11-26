@@ -112,7 +112,7 @@ public static unsafe class InputRouter
                     KeyEvent* evt = events + i;
                     if (evt->Type == EventKeyDown &&
                         evt->Key == (uint)'c' &&
-                        (evt->Modifiers & Keyboard.ModCtrl) != 0 &&
+                        (evt->Modifiers & Keyboard.ModifierControl) != 0 &&
                         TryKillFocused(target))
                     {
                         continue;
