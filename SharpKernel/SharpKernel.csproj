@@ -18,7 +18,10 @@
 		<BflatOutFile Condition="'$(BflatArch)' == 'x64'">$(BflatOutDir)bootx64.efi</BflatOutFile>
 		<BflatOutFile Condition="'$(BflatArch)' == 'arm64'">$(BflatOutDir)bootaa64.efi</BflatOutFile>
 	</PropertyGroup>
-
+	<PropertyGroup>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+	</PropertyGroup>
+	
 	<ItemGroup>
 		<ProjectReference Include="..\Shared\Shared.csproj" />
 	</ItemGroup>

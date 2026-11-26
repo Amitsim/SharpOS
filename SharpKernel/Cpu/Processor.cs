@@ -22,7 +22,7 @@ namespace SharpKernel.Cpu;
 /// CPU register state pushed on the kernel stack by the common ISR stub and hardware interrupt frame.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct InterruptFrame
+internal struct InterruptFrame
 {
     public ulong R15, R14, R13, R12, R11, R10, R9, R8;
     public ulong Rdi, Rsi, Rbp, Rbx, Rdx, Rcx, Rax;
@@ -43,14 +43,14 @@ public static unsafe class Processor
 
     public static bool IsReady { get; set; }
     public static bool IsTimerDead { get; set; }
-    public static bool IsGsReady { get; set; }
-    public static bool IsPanicking { get; set; }
-    public static ulong EarlyTicks { get; set; }
-    public static ulong RescheduleIpis { get; set; }
-    public static ulong TlbIpis { get; set; }
+    internal static bool IsGsReady { get; set; }
+    internal static bool IsPanicking { get; set; }
+    internal static ulong EarlyTicks { get; set; }
+    internal static ulong RescheduleIpis { get; set; }
+    internal static ulong TlbIpis { get; set; }
 
-    public static PerCpu* Bsp { get; set; }
-    public static PerCpu** Table { get; set; }
+    internal static PerCpu* Bsp { get; set; }
+    internal static PerCpu** Table { get; set; }
     public static uint Count { get; set; }
 
     public static ulong Ticks => Clock.IsReady ? Clock.GetTicks() : EarlyTicks;
@@ -59,12 +59,12 @@ public static unsafe class Processor
     private static void* StubAt(int offset) => s_codePage + offset;
 
     // Fast per-CPU accessors embedded in machine code stubs
-    public static PerCpu* Current => ((delegate* unmanaged<PerCpu*>)StubAt(0x440))();
+    internal static PerCpu* Current => ((delegate* unmanaged<PerCpu*>)StubAt(0x440))();
     public static Thread* CurrentThread => ((delegate* unmanaged<Thread*>)StubAt(0x450))();
     private static uint ReadIrqDepth() => ((delegate* unmanaged<uint>)StubAt(0x460))();
-    public static void IrqEnter() { if (IsGsReady) Current->IrqDepth++; }
+    internal static void IrqEnter() { if (IsGsReady) Current->IrqDepth++; }
 
-    public static bool PmlInUse(ulong pml4)
+    internal static bool IsPml4InUse(ulong pml4)
     {
         for (uint i = 0; i < Count; i++)
         {
@@ -73,7 +73,7 @@ public static unsafe class Processor
         return false;
     }
 
-    public static void HaltOthers()
+    internal static void HaltOthers()
     {
         if (Count > 1 && LocalApic.IsActive)
         {
@@ -109,8 +109,8 @@ public static unsafe class Processor
     public static void Ltr(ushort selector) => ((delegate* unmanaged<uint, void>)StubAt(0x600))(selector);
 
     // MS x64 ABI helpers: arguments in rcx, rdx, r8
-    public static void Memcpy(void* destination, void* source, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(0x480))(destination, source, count);
-    public static void Memset(void* destination, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(0x490))(destination, value, count);
+    internal static void Memcpy(void* destination, void* source, ulong count) => ((delegate* unmanaged<void*, void*, ulong, void>)StubAt(0x480))(destination, source, count);
+    internal static void Memset(void* destination, byte value, ulong count) => ((delegate* unmanaged<void*, ulong, ulong, void>)StubAt(0x490))(destination, value, count);
 
     public static void Wbinvd() => ((delegate* unmanaged<void>)StubAt(0x4A0))();
     public static ulong Xadd(ulong* ptr, ulong delta) => ((delegate* unmanaged<ulong*, ulong, ulong>)StubAt(0x4B0))(ptr, delta);
@@ -118,7 +118,7 @@ public static unsafe class Processor
     public static void Cpuid(uint leaf, uint* results) => ((delegate* unmanaged<uint, uint*, void>)StubAt(0x4D0))(leaf, results);
     public static void CallOnStack(ulong top, void* entry) => ((delegate* unmanaged<ulong, void*, void>)StubAt(0xF0))(top, entry);
 
-    public static void FlushAll()
+    public static void FlushGlobalTlb()
     {
         ulong cr4 = ReadCr4();
         WriteCr4(cr4 ^ 0x80UL); // Toggling Page Global Enable (PGE) flushes all TLB entries
@@ -151,7 +151,7 @@ public static unsafe class Processor
 
     private static int ParseHexNibble(char c) => c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
 
-    public static byte* PutBytes(byte* destination, string hex)
+    internal static byte* PutBytes(byte* destination, string hex)
     {
         int high = -1;
         for (int i = 0; i < hex.Length; i++)
@@ -309,7 +309,7 @@ public static unsafe class Processor
         return true;
     }
 
-    public static bool BuildApTables(PerCpu* cpu)
+    internal static bool BuildApTables(PerCpu* cpu)
     {
         PhysicalAddress gdt = PhysicalMemoryAllocator.AllocatePage();
         PhysicalAddress tss = PhysicalMemoryAllocator.AllocatePage();
@@ -391,7 +391,7 @@ public static unsafe class Processor
         StartPit(100);
     }
 
-    public static void InitializeAp(PerCpu* cpu)
+    internal static void InitializeAp(PerCpu* cpu)
     {
         ((delegate* unmanaged<void*, ushort, ushort, void>)StubAt(0x00))((byte*)cpu->Gdt + 0x100, 0x08, 0x10);
         ((delegate* unmanaged<void*, void>)StubAt(0x40))((byte*)cpu->Gdt + 0x120);
@@ -528,7 +528,7 @@ public static unsafe class Processor
         }
 
         cpu->IrqDepth--;
-        if (Scheduler.IsReady && (tick || cpu->NeedResched != 0))
+        if (Scheduler.IsReady && (tick || cpu->NeedsReschedule != 0))
         {
             return Scheduler.Schedule(frame);
         }

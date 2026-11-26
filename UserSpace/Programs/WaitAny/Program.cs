@@ -1,5 +1,3 @@
-// Phase 3a acceptance test: validates multi-object waiting across Channels and Processes.
-
 using SharpKernel.Abi;
 
 namespace UserSpace.WaitAny;

@@ -12,7 +12,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Cpu;
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct InterruptObject
+internal unsafe struct InterruptObject
 {
     public const uint FirstVector = 64;
     public const uint VectorCount = 64;     // 0x40..0x7F (< 128 so ISR stubs can use push imm8)

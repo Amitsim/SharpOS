@@ -86,8 +86,8 @@ public static unsafe class Xhci
     public static uint PortCount { get; private set; }
     public static uint ScratchpadCount { get; private set; }
     public static bool Supports64Bit { get; private set; }
-    public static bool ContextSize64 { get; private set; }
-    public static bool RegisterRangeValid { get; private set; }
+    public static bool Uses64BitContext { get; private set; }
+    public static bool IsRegisterRangeValid { get; private set; }
 
     public static ulong Dcbaa { get; private set; }
     public static ulong CommandRing { get; private set; }
@@ -226,7 +226,7 @@ public static unsafe class Xhci
         PortCount = HcsParams1 >> 24;
         ScratchpadCount = (((HcsParams2 >> 21) & 0x1F) << 5) | ((HcsParams2 >> 27) & 0x1F);
         Supports64Bit = (HccParams1 & 1) != 0;
-        ContextSize64 = (HccParams1 & 4) != 0;
+        Uses64BitContext = (HccParams1 & 4) != 0;
 
         OpRegs = CapRegs + CapLength;
         RuntimeRegs = CapRegs + RuntimeOffset;
@@ -237,7 +237,7 @@ public static unsafe class Xhci
         ulong dbEnd = (ulong)DoorbellOffset + 4UL * (SlotCount + 1);
         if (rtEnd > required) required = rtEnd;
         if (dbEnd > required) required = dbEnd;
-        RegisterRangeValid = required <= BarSize;
+        IsRegisterRangeValid = required <= BarSize;
 
         IsReady = true;
         return true;
@@ -381,7 +381,7 @@ public static unsafe class Xhci
         return WaitForEvent(wantType: 33, trbAddr);
     }
 
-    public static bool NoOp() => RunCommand(0, 0, 23u << 10);
+    public static bool SendNoOp() => RunCommand(0, 0, 23u << 10);
 
     public static uint DrainEvents()
     {
@@ -539,14 +539,14 @@ public static unsafe class Xhci
         KernelConsole.Write("  scratchpads "); KernelConsole.WriteDecimal(ScratchpadCount); KernelConsole.Write("\n");
         KernelConsole.Write("  hccparams1: "); KernelConsole.WriteHex(HccParams1);
         KernelConsole.Write("  64-bit "); KernelConsole.Write(Supports64Bit ? "yes" : "no");
-        KernelConsole.Write("  ctx size "); KernelConsole.Write(ContextSize64 ? "64" : "32"); KernelConsole.Write("\n");
+        KernelConsole.Write("  ctx size "); KernelConsole.Write(Uses64BitContext ? "64" : "32"); KernelConsole.Write("\n");
         KernelConsole.Write("  op  "); KernelConsole.WriteHex((ulong)OpRegs); KernelConsole.Write("\n");
         KernelConsole.Write("  rt  "); KernelConsole.WriteHex((ulong)RuntimeRegs);
         KernelConsole.Write("  (rtsoff "); KernelConsole.WriteHex(RuntimeOffset); KernelConsole.Write(")\n");
         KernelConsole.Write("  db  "); KernelConsole.WriteHex((ulong)DoorbellRegs);
         KernelConsole.Write("  (dboff "); KernelConsole.WriteHex(DoorbellOffset); KernelConsole.Write(")\n");
         KernelConsole.Write("  BAR covers all registers: ");
-        KernelConsole.Write(RegisterRangeValid ? "yes\n" : "NO\n");
+        KernelConsole.Write(IsRegisterRangeValid ? "yes\n" : "NO\n");
     }
 
     public static void DumpOp()
@@ -585,7 +585,7 @@ public static unsafe class Xhci
         if (!Start()) { KernelConsole.Write("    start failed: "); KernelConsole.WriteLine(GetErrorText(LastError)); return; }
 
         KernelConsole.Write("    running, "); KernelConsole.WriteDecimal(PortCount);
-        KernelConsole.Write(" ports, ctx "); KernelConsole.WriteDecimal(ContextSize64 ? 64u : 32u);
+        KernelConsole.Write(" ports, ctx "); KernelConsole.WriteDecimal(Uses64BitContext ? 64u : 32u);
         KernelConsole.Write("\n");
 
         DelayMilliseconds(100);
@@ -652,7 +652,7 @@ public static unsafe class Xhci
         DeviceClass = 0;
         DeviceSlot = 0;
         FailCode = 0;
-        s_contextSize = ContextSize64 ? 64u : 32u;
+        s_contextSize = Uses64BitContext ? 64u : 32u;
 
         if (s_inputContext == 0)
         {

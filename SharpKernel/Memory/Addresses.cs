@@ -47,7 +47,6 @@ public readonly unsafe struct VirtualAddress
     public VirtualAddress(ulong value) => Value = value;
 
     public bool IsZero => Value == 0;
-    public bool IsNull => Value == 0;
     public bool IsPageAligned => (Value & 0xFFFUL) == 0;
 
     public T* ToPointer<T>() where T : unmanaged => (T*)Value;

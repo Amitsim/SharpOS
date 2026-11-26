@@ -40,7 +40,7 @@ internal struct MsixTableEntry
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PciDevice
+internal unsafe struct PciDevice
 {
     public const int BarCount = 6;
     public const int MaxPinnedBuffers = 32;

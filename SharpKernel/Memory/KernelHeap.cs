@@ -216,7 +216,7 @@ public static unsafe class KernelHeap
         return replacement;
     }
 
-    public static ulong LargestFreeBlock()
+    public static ulong GetLargestFreeBlockSize()
     {
         using (Locks.Heap.Enter())
         {

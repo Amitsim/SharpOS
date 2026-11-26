@@ -85,7 +85,7 @@ public unsafe struct Channel
     private ChannelEndpoint _side0;
     private ChannelEndpoint _side1;
 
-    private ChannelEndpoint* GetEndpoint(uint side)
+    private readonly ChannelEndpoint* GetEndpoint(uint side)
     {
         fixed (ChannelEndpoint* side0 = &_side0, side1 = &_side1)
         {
@@ -93,7 +93,7 @@ public unsafe struct Channel
         }
     }
 
-    public bool IsEndpointOpen(uint side) => GetEndpoint(side)->IsOpen;
+    public readonly bool IsEndpointOpen(uint side) => GetEndpoint(side)->IsOpen;
 
     private MutexScope EnterLock()
     {
@@ -142,7 +142,7 @@ public unsafe struct Channel
     /// Creates a kernel-to-user input channel. The kernel retains side 0 (send-only) and must release
     /// it with <see cref="CloseKernelEndpoint"/>; <paramref name="userReceiveHandle"/> gets side 1 (receive-only).
     /// </summary>
-    public static Channel* CreateKernelChannel(Handle* userReceiveHandle)
+    internal static Channel* CreateKernelChannel(Handle* userReceiveHandle)
     {
         Channel* channel = Allocate();
         if (channel == null)
@@ -154,12 +154,12 @@ public unsafe struct Channel
         return channel;
     }
 
-    public static void CloseKernelEndpoint(Channel* channel) =>
+    internal static void CloseKernelEndpoint(Channel* channel) =>
         CloseEndpoint(process: null, channel, side: 0);
 
     // ------------------------------------------------------------ Teardown & Waiting
 
-    public static void CloseEndpoint(Process* process, Channel* channel, uint side)
+    internal static void CloseEndpoint(Process* process, Channel* channel, uint side)
     {
         bool shouldFree;
         using (channel->EnterLock())
@@ -208,7 +208,7 @@ public unsafe struct Channel
         KernelHeap.Free(channel);
     }
 
-    public int ArmOrCheckReady(Process* waiter, uint side)
+    internal int ArmOrCheckReady(Process* waiter, uint side)
     {
         using (EnterLock())
         {
@@ -224,7 +224,7 @@ public unsafe struct Channel
         }
     }
 
-    public void CancelWait(Process* waiter, uint side)
+    internal void CancelWait(Process* waiter, uint side)
     {
         using (EnterLock())
         {
@@ -278,7 +278,7 @@ public unsafe struct Channel
     /// </summary>
     /// <param name="process"></param>
     /// <returns></returns>
-    public static int Create(Process* process)
+    internal static int Create(Process* process)
     {
         if (!process->Handles.TryAllocatePair(out int slot0, out int slot1))
         {
@@ -293,7 +293,7 @@ public unsafe struct Channel
         return slot0 | (slot1 << 16);
     }
 
-    public static KernelResult Send(Process* process, in SubmissionQueueEntry entry)
+    internal static KernelResult Send(Process* process, in SubmissionQueueEntry entry)
     {
         if (!process->Handles.TryGet(
                 entry.Arg0,
@@ -379,7 +379,7 @@ public unsafe struct Channel
         }
     }
 
-    public static int Receive(Process* process, ulong slot, VirtualAddress userRecordAddress)
+    internal static int Receive(Process* process, ulong slot, VirtualAddress userRecordAddress)
     {
         if (!process->Handles.TryGet(
                 slot,
@@ -430,7 +430,7 @@ public unsafe struct Channel
         }
     }
 
-    public static int Wait(Process* process, ulong slot)
+    internal static int Wait(Process* process, ulong slot)
     {
         if (process->WaitSet != 0)
         {

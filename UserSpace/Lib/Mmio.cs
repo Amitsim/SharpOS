@@ -13,12 +13,19 @@ public readonly unsafe struct MmioRegister32
         _register = (uint*)(baseAddress + offset);
     }
 
+    /// <summary>
+    /// Reads the value from the MMIO register
+    /// </summary>
     public uint Read()
     {
         Syscall.MemoryBarrier();
         return *_register;
     }
 
+    /// <summary>
+    /// Writes <paramref name="value"/> to the MMIO register
+    /// </summary>
+    /// <param name="value"></param>
     public void Write(uint value)
     {
         *_register = value;
@@ -41,6 +48,11 @@ public readonly unsafe struct Deadline
         }
     }
 
+    /// <summary>
+    /// Creates a deadline that expires after the specified number of <paramref name="milliseconds"/> from now.
+    /// </summary>
+    /// <param name="milliseconds"></param>
+    /// <returns></returns>
     public static Deadline AfterMilliseconds(ulong milliseconds) =>
         new(CurrentTicks + (milliseconds + 9) / 10 + 1);
 

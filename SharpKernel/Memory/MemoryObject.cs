@@ -25,7 +25,7 @@ public unsafe struct MemoryObject
     public bool IsContiguous;
     public bool IsMmio;           // Device BAR frames: never returned to PMM, not charged to quota
     public ulong OwnerProcessId;
-    public PciDevice* OwnerDevice;
+    internal PciDevice* OwnerDevice;
 
     public readonly bool IsSurface => SurfaceWidth != 0;
 
@@ -266,7 +266,7 @@ public unsafe struct MemoryObject
             return KernelResult.NoCapability;
         }
 
-        if (!handle->MappedAddress.IsNull)
+        if (!handle->MappedAddress.IsZero)
         {
             return KernelResult.Busy; // One active mapping per handle
         }
@@ -306,7 +306,7 @@ public unsafe struct MemoryObject
             return error;
         }
 
-        if (handle->MappedAddress.IsNull)
+        if (handle->MappedAddress.IsZero)
         {
             return KernelResult.Invalid;
         }

@@ -135,7 +135,7 @@ public static unsafe class Smp
         Processor.Wrmsr(0xC0000101, (ulong)cpu);
         Processor.Wrmsr(0xC0000102, 0);
         Processor.InitializeAp(cpu);
-        LocalApic.InitializeAp();
+        LocalApic.InitializeApplicationProcessor();
         Processor.Xchg(&cpu->ApReady, 1);
         while (cpu->ApGo == 0) Processor.Pause();
         Processor.Sti();

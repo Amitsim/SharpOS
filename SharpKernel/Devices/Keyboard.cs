@@ -1,12 +1,36 @@
 // PS/2 i8042 keyboard controller driver, scan-code translation, and input service thread.
 
+using System.Runtime.InteropServices;
 using SharpKernel.Cpu;
-using SharpKernel.Devices;
 using SharpKernel.Memory;
 using SharpKernel.Synchronization;
 
 namespace SharpKernel.Devices;
 
+/// <summary>
+/// Keyboard input event queued by PS/2 or USB HID drivers.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct KeyEvent
+{
+    /// <summary>Event kind (<see cref="InputRouter.EventKeyDown"/> or <see cref="InputRouter.EventKeyUp"/>).</summary>
+    public uint Type;
+    /// <summary>Translated ASCII character or <see cref="Keyboard"/> virtual key code.</summary>
+    public uint Key;
+    /// <summary>Active modifier bitmask (<see cref="Keyboard.ModShift"/>, <see cref="Keyboard.ModCtrl"/>, <see cref="Keyboard.ModAlt"/>).</summary>
+    public uint Modifiers;
+    private uint _reserved0;
+    private uint _reserved1;
+    /// <summary>Initializes a new keyboard event.</summary>
+    public KeyEvent(uint type, uint key, uint modifiers)
+    {
+        Type = type;
+        Key = key;
+        Modifiers = modifiers;
+        _reserved0 = 0;
+        _reserved1 = 0;
+    }
+}
 public static unsafe class Keyboard
 {
     private const string LowerKeyMap = "\0\01234567890-=\b\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -21,7 +45,7 @@ public static unsafe class Keyboard
 
     private static byte* s_charBuffer;
     private static uint s_charHead, s_charTail;
-    private static uint* s_eventBuffer;
+    private static KeyEvent* s_eventBuffer;
     private static uint s_eventWrite, s_eventRead;
     private static bool s_isShift, s_isExtended, s_isCtrl, s_isAlt;
 
@@ -40,7 +64,7 @@ public static unsafe class Keyboard
         if (p1.IsZero || p2.IsZero) return false;
 
         s_charBuffer = p1.ToPointer<byte>();
-        s_eventBuffer = p2.ToPointer<uint>();
+        s_eventBuffer = p2.ToPointer<KeyEvent>();
         return true;
     }
 
@@ -77,7 +101,7 @@ public static unsafe class Keyboard
         return true;
     }
 
-    public static void SetIrq(bool enabled)
+    public static void SetIrqEnabled(bool enabled)
     {
         int cfg = ReadConfig();
         if (cfg < 0) return;
@@ -95,7 +119,7 @@ public static unsafe class Keyboard
         }
     }
 
-    public static void Event(bool isDown, uint key, uint mods)
+    internal static void Event(bool isDown, uint key, uint mods)
     {
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
@@ -103,20 +127,27 @@ public static unsafe class Keyboard
         }
     }
 
-    public static bool TryPopEvent(uint* destination)
+    /// <summary>
+    /// Removes the oldest queued keyboard event if one is available.
+    /// </summary>
+    /// <param name="keyEvent">When this method returns <c>true</c>, contains the dequeued event.</param>
+    /// <returns><c>true</c> if an event was dequeued; otherwise, <c>false</c>.</returns>
+    public static bool TryPopEvent(out KeyEvent keyEvent)
     {
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
-            if (s_eventRead == s_eventWrite) return false;
-
-            uint* src = s_eventBuffer + (s_eventRead & (EventQueueCapacity - 1)) * 5;
-            for (int i = 0; i < 5; i++) destination[i] = src[i];
+            if (s_eventRead == s_eventWrite)
+            {
+                keyEvent = default;
+                return false;
+            }
+            keyEvent = s_eventBuffer[s_eventRead & (EventQueueCapacity - 1)];
             s_eventRead++;
             return true;
         }
     }
 
-    public static void FlushEvents()
+    internal static void FlushEvents()
     {
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
@@ -124,7 +155,7 @@ public static unsafe class Keyboard
         }
     }
 
-    public static void OnIrq()
+    internal static void OnIrq()
     {
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
@@ -133,7 +164,7 @@ public static unsafe class Keyboard
         }
     }
 
-    public static void Poll()
+    internal static void Poll()
     {
         if (!IsPresent) return;
 
@@ -189,7 +220,7 @@ public static unsafe class Keyboard
         }
     }
 
-    public static void InputThread(ulong _)
+    internal static void InputThread(ulong _)
     {
         while (true)
         {
@@ -239,12 +270,8 @@ public static unsafe class Keyboard
         {
             if (s_eventWrite - s_eventRead < EventQueueCapacity)
             {
-                uint* e = s_eventBuffer + (s_eventWrite & (EventQueueCapacity - 1)) * 5;
-                e[0] = isDown ? InputRouter.EventKeyDown : InputRouter.EventKeyUp;
-                e[1] = key;
-                e[2] = mods;
-                e[3] = 0;
-                e[4] = 0;
+                s_eventBuffer[s_eventWrite & (EventQueueCapacity - 1)] =
+                    new KeyEvent(isDown ? InputRouter.EventKeyDown : InputRouter.EventKeyUp, key, mods);
                 s_eventWrite++;
                 Scheduler.WakeAllLocked(Locks.KeyboardQueue);
             }

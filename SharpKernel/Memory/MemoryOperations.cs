@@ -52,7 +52,7 @@ public static unsafe class MemoryOperations
     }
 
     [UnmanagedCallersOnly(EntryPoint = "memset")]
-    public static void* Memset(void* dst, int c, nuint n)
+    internal static void* Memset(void* dst, int c, nuint n)
     {
         byte* d = (byte*)dst;
         byte val = (byte)c;
@@ -61,7 +61,7 @@ public static unsafe class MemoryOperations
     }
 
     [UnmanagedCallersOnly(EntryPoint = "memcpy")]
-    public static void* Memcpy(void* dst, void* src, nuint n)
+    internal static void* Memcpy(void* dst, void* src, nuint n)
     {
         byte* d = (byte*)dst;
         byte* s = (byte*)src;
@@ -70,7 +70,7 @@ public static unsafe class MemoryOperations
     }
 
     [UnmanagedCallersOnly(EntryPoint = "memmove")]
-    public static void* Memmove(void* dst, void* src, nuint n)
+    internal static void* Memmove(void* dst, void* src, nuint n)
     {
         byte* d = (byte*)dst;
         byte* s = (byte*)src;

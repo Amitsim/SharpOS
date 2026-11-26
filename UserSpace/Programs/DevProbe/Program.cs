@@ -1,5 +1,3 @@
-// Phase 1 acceptance test: claims a PCI endpoint in slot 0, maps its primary BAR, and reads registers.
-
 using SharpKernel.Abi;
 
 namespace UserSpace.DevProbe;

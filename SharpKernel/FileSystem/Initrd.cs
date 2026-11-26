@@ -49,7 +49,7 @@ public static unsafe class Initrd
         bool loaded = false;
         for (ulong i = 0; i < handleCount && !loaded; i++)
         {
-            loaded = TryLoadFromVolume(bootServices, handles[i], &guid);
+            loaded = LoadFromVolume(bootServices, handles[i], &guid);
         }
 
         bootServices->FreePool(handles);
@@ -64,18 +64,23 @@ public static unsafe class Initrd
         handle->Generation = RamGeneration;
     }
 
-    public static bool TryOpenByName(string name, Handle* handle)
+    public static bool TryOpenByName(string name, out Handle handle)
     {
+        handle = default;
+
         char* buffer = stackalloc char[64];
         int length = name.Length < 63 ? name.Length : 63;
-        for (int i = 0; i < length; i++) 
+        for (int i = 0; i < length; i++)
             buffer[i] = name[i];
 
         int index = FindEntry(buffer, length);
         if (index < 0)
             return false;
 
-        PopulateFileHandle(handle, (uint)index, HandleRights.Read | HandleRights.Transfer);
+        Handle h = default;
+        PopulateFileHandle(&h, (uint)index, HandleRights.Read | HandleRights.Transfer);
+        handle = h;
+
         return true;
     }
 
@@ -142,7 +147,7 @@ public static unsafe class Initrd
         return 1;
     }
 
-    private static bool TryLoadFromVolume(EfiBootServices* bootServices, void* controllerHandle, EfiGuid* protocolGuid)
+    private static bool LoadFromVolume(EfiBootServices* bootServices, void* controllerHandle, EfiGuid* protocolGuid)
     {
         EfiSimpleFileSystem* fs = null;
         if (EfiStatus.IsError(bootServices->HandleProtocol(controllerHandle, protocolGuid, (void**)&fs)) || fs == null)

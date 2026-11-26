@@ -37,7 +37,7 @@ public static unsafe class UserMemory
         ulong end = address.Value + byteLength;
         for (ulong page = address.Value & ~0xFFFUL; page < end; page += PhysicalMemoryAllocator.PageSize)
         {
-            if (!PageTables.Translate(pml4, new VirtualAddress(page), out _, out ulong flags) ||
+            if (!PageTables.TryTranslate(pml4, new VirtualAddress(page), out _, out ulong flags) ||
                 (flags & requiredFlags) != requiredFlags)
             {
                 return false;
@@ -70,7 +70,7 @@ public static unsafe class UserMemory
         while (offset < byteLength)
         {
             VirtualAddress currentVa = userAddress + offset;
-            if (!PageTables.Translate(pml4, currentVa, out PhysicalAddress phys, out ulong flags) ||
+            if (!PageTables.TryTranslate(pml4, currentVa, out PhysicalAddress phys, out ulong flags) ||
                 (flags & requiredFlags) != requiredFlags)
             {
                 return false;

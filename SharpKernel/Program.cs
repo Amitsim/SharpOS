@@ -114,7 +114,7 @@ unsafe class Program
 
         PciBus.Initialize();
         KernelConsole.Write("pci: ");
-        KernelConsole.Write(PciBus.UseEcam ? "ECAM" : "legacy");
+        KernelConsole.Write(PciBus.UsesEcam ? "ECAM" : "legacy");
         KernelConsole.Write(", ");
         KernelConsole.WriteDecimal(PciBus.Scan());
         KernelConsole.Write(" functions, ");

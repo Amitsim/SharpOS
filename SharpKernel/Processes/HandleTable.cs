@@ -191,7 +191,7 @@ public unsafe struct HandleTable
     /// <summary>
     /// Releases all open handles during process teardown without page-by-page unmapping.
     /// </summary>
-    public readonly void ReleaseAll(Process* owner)
+    internal readonly void ReleaseAll(Process* owner)
     {
         if (_slots == null)
         {
@@ -211,7 +211,7 @@ public unsafe struct HandleTable
     /// Releases the underlying kernel object referenced by <paramref name="handle"/> and clears the slot.
     /// Pass <paramref name="owner"/> as <c>null</c> for handles sitting in flight inside a channel message.
     /// </summary>
-    public static void Release(Process* owner, Handle* handle, bool unmapMemory)
+    internal static void Release(Process* owner, Handle* handle, bool unmapMemory)
     {
         Handle copy = *handle;
         *handle = default;
@@ -224,7 +224,7 @@ public unsafe struct HandleTable
 
             case HandleKind.Memory:
                 MemoryObject* memory = copy.AsMemory();
-                if (!copy.MappedAddress.IsNull && owner != null && unmapMemory)
+                if (!copy.MappedAddress.IsZero && owner != null && unmapMemory)
                 {
                     memory->UnmapFrom(owner, copy.MappedAddress);
                 }
@@ -248,7 +248,7 @@ public unsafe struct HandleTable
     /// <summary>
     /// Releases an un-installed handle (for example, after a failed spawn).
     /// </summary>
-    public static void Drop(Handle* handle)
+    internal static void Drop(Handle* handle)
     {
         if (!handle->IsNone)
         {
@@ -260,7 +260,7 @@ public unsafe struct HandleTable
     /// Transfers <paramref name="source"/> into <paramref name="destination"/>, narrowing rights by <paramref name="rightsMask"/>.
     /// Memory and Process handles are copied (refcount incremented); Channel and Device handles are moved.
     /// </summary>
-    public static void Transfer(Handle* source, Handle* destination, HandleRights rightsMask)
+    internal static void Transfer(Handle* source, Handle* destination, HandleRights rightsMask)
     {
         *destination = *source with
         {
@@ -287,7 +287,7 @@ public unsafe struct HandleTable
 
     // ------------------------------------------------------------ Ring Operations
 
-    public static KernelResult Close(Process* process, ulong slot)
+    internal static KernelResult Close(Process* process, ulong slot)
     {
         if (!process->Handles.TryGet(slot, out Handle* handle, out KernelResult error))
         {
@@ -298,7 +298,7 @@ public unsafe struct HandleTable
         return KernelResult.Ok;
     }
 
-    public static KernelResult GetInfo(Process* process, ulong slot, VirtualAddress userInfoAddress)
+    internal static KernelResult GetInfo(Process* process, ulong slot, VirtualAddress userInfoAddress)
     {
         if (!process->Handles.TryGet(slot, out Handle* handle, out KernelResult error))
         {

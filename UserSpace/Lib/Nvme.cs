@@ -490,8 +490,10 @@ public unsafe struct Nvme
         uint c11,
         uint c12)
     {
-        c->NextAdminCommandId = (c->NextAdminCommandId + 1) & 0xFFFF;
+        c->NextAdminCommandId = (c->NextAdminCommandId + 1) & 0xFFFF;     // Increment the 16-bit command identifier (CID) with wraparound at 0xFFFF
         uint cid = c->NextAdminCommandId;
+
+        // Build the 64-byte SQE in the Admin Submission Queue and ring the SQ doorbell
         PostSqe(&c->AdminQueue, op, cid, nsid, prp1, prp2, c10, c11, c12);
 
         NvmeQueue* q = &c->AdminQueue;
@@ -499,18 +501,27 @@ public unsafe struct Nvme
         uint* cqe;
         uint d3;
 
+        // Poll until hardware writes the completion entry or timeout expires
         while (true)
         {
             Syscall.MemoryBarrier();
-            cqe = (uint*)(q->Cq + (ulong)q->Head * 16);
+            cqe = (uint*)(q->Cq + (ulong)q->Head * 16); // Calculate the address of the CQE at the current head index (each CQE is 16 bytes)
             d3 = cqe[3];
-            if (((d3 >> 16) & 1) == q->Phase) break;
-            if (timeout.IsExpired) return (int)KernelResult.Timeout;
+            if (((d3 >> 16) & 1) == q->Phase)
+                break;
+
+            if (timeout.IsExpired)
+                return (int)KernelResult.Timeout;
         }
 
-        Syscall.MemoryBarrier();
-        q->Head++;
-        if (q->Head == q->Size) { q->Head = 0; q->Phase ^= 1; }
+        Syscall.MemoryBarrier();  // Ensure all CQE reads are finished before modifying the head index
+        q->Head++;  // Advance the local completion queue head pointer
+
+        if (q->Head == q->Size) {
+            q->Head = 0;      // Wrap the head index back to the beginning of the queue
+            q->Phase ^= 1;    // Invert the expected phase tag bit (0 -> 1 or 1 -> 0) for the next pass over the ring
+        }
+
         q->CqDb.Write(q->Head);
 
         c->LastCompletionStatus = (d3 >> 17) & 0x7FF;

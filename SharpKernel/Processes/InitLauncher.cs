@@ -8,7 +8,7 @@ using SharpKernel.Text;
 
 namespace SharpKernel.Processes;
 
-public static unsafe class InitLauncher
+internal static unsafe class InitLauncher
 {
     public static void Run()
     {
@@ -18,8 +18,7 @@ public static unsafe class InitLauncher
             return;
         }
 
-        Handle fileHandle = default;
-        if (!Initrd.TryOpenByName("init.elf", &fileHandle))
+        if (!Initrd.TryOpenByName("init.elf", out Handle fileHandle))
         {
             KernelConsole.Write("init: no init.elf in the initrd\n");
             return;

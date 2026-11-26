@@ -8,7 +8,7 @@ using SharpKernel.Memory;
 
 namespace SharpKernel.Processes;
 
-public static unsafe class SystemInfoPage
+internal static unsafe class SystemInfoPage
 {
     private static SharedSystemInfo* s_kernelView;
 

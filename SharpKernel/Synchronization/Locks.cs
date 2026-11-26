@@ -71,7 +71,7 @@ public static unsafe class Locks
     public static MutexHandle Loader         => new((Mutex*)(s_lockPage + 0x380));
     public static MutexHandle DeviceTable    => new((Mutex*)(s_lockPage + 0x400));
 
-    public static string GetName(Mutex* mutex)
+    internal static string GetName(Mutex* mutex)
     {
         ulong address = (ulong)mutex;
         ulong baseAddress = (ulong)s_lockPage;

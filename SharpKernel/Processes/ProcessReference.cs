@@ -13,7 +13,7 @@ using SharpKernel.Synchronization;
 namespace SharpKernel.Processes;
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct ProcessReference
+internal unsafe struct ProcessReference
 {
     public const uint MaxProcesses = 32;
     public const ulong DefaultChildQuota = 2048;

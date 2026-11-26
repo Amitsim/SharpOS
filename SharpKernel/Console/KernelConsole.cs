@@ -37,7 +37,7 @@ public static unsafe class KernelConsole
         {
             if (FramebufferConsole.IsEnabled)
             {
-                FramebufferConsole.Write(utf16NullTerminated);
+                FramebufferConsole.WriteRaw(utf16NullTerminated);
             }
             else if (!BootHandoff.HasBootServicesExited && SystemTable != null)
             {

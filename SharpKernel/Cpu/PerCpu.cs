@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 namespace SharpKernel.Cpu;
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct PerCpu
+internal unsafe struct PerCpu
 {
     public ulong UserRsp;       // +0x00 syscall scratch
     public ulong KernelRsp;     // +0x08 stack switched to on syscall entry (matches TSS.RSP0)
@@ -18,7 +18,7 @@ public unsafe struct PerCpu
     public ulong CurFs;         // +0x28 cached MSR_FS_BASE
     public ulong Cr3;           // +0x30 loaded PML4 physical address (without PCID bits)
     public uint IrqDepth;       // +0x38
-    public uint NeedResched;    // +0x3C
+    public uint NeedsReschedule;    // +0x3C
     public uint Id;             // +0x40 index in Processor.Table
     public uint ApicId;         // +0x44
     public ulong Tss;           // +0x48

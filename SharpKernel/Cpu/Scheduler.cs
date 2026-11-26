@@ -64,9 +64,9 @@ public static unsafe class Scheduler
 
     public static bool IsReady { get; private set; }
     public static Thread* Current => Processor.CurrentThread;
-    public static bool NeedResched => Processor.Current->NeedResched != 0;
+    public static bool NeedResched => Processor.Current->NeedsReschedule != 0;
     public static ulong CreatedCount { get; private set; }
-    public static uint ServicePending;
+    internal static uint ServicePending;
 
     public static ulong Switches
     {
@@ -253,7 +253,7 @@ public static unsafe class Scheduler
         return t;
     }
 
-    public static Thread* MakeApIdle(PhysicalAddress guard, PhysicalAddress top)
+    internal static Thread* MakeApIdle(PhysicalAddress guard, PhysicalAddress top)
     {
         if (!KernelHeap.TryAllocateZeroed(out Thread* t)) return null;
 
@@ -444,7 +444,7 @@ public static unsafe class Scheduler
 
     // ------------------------------------------------------------ IPIs & Scheduling
 
-    public static void NotifyService()
+    internal static void NotifyService()
     {
         WaitQueue* q = Locks.KeyboardQueue;
         using (SpinLock.Enter(&q->Guard))
@@ -454,7 +454,7 @@ public static unsafe class Scheduler
         }
     }
 
-    public static void KickIdleCpus()
+    internal static void KickIdleCpus()
     {
         uint count = Processor.Count;
         if (count < 2) return;
@@ -474,7 +474,7 @@ public static unsafe class Scheduler
         Processor.RestoreFlags(flags);
     }
 
-    public static void KickCpu(uint cpuId)
+    internal static void KickCpu(uint cpuId)
     {
         if (cpuId < Processor.Count)
         {
@@ -491,7 +491,7 @@ public static unsafe class Scheduler
 
         if (target == self)
         {
-            if (Processor.IrqDepth != 0) self->NeedResched = 1;
+            if (Processor.IrqDepth != 0) self->NeedsReschedule = 1;
             else ArmSelf(self, self->Current);
         }
         else
@@ -609,7 +609,7 @@ public static unsafe class Scheduler
         }
     }
 
-    public static ulong Schedule(InterruptFrame* frame)
+    internal static ulong Schedule(InterruptFrame* frame)
     {
         PerCpu* cpu = Processor.Current;
         Thread* current = cpu->Current;
@@ -677,7 +677,7 @@ public static unsafe class Scheduler
         }
 
         Processor.SetKernelStack(next->KernelStackTop);
-        cpu->NeedResched = 0;
+        cpu->NeedsReschedule = 0;
 
         if (next->IsUser != 0)
         {
@@ -742,7 +742,7 @@ public static unsafe class Scheduler
         Yield();
     }
 
-    public static void WakeAllLocked(WaitQueue* queue)
+    internal static void WakeAllLocked(WaitQueue* queue)
     {
         Thread* t = queue->Head;
         if (t == null) return;
@@ -758,7 +758,7 @@ public static unsafe class Scheduler
         }
     }
 
-    public static Thread* WakeOneLocked(WaitQueue* queue)
+    internal static Thread* WakeOneLocked(WaitQueue* queue)
     {
         Thread* t = queue->Head;
         if (t == null) return null;
@@ -778,7 +778,7 @@ public static unsafe class Scheduler
         return true;
     }
 
-    public static void WakeClear(WaitQueue* queue, Thread* t, ulong* maskSlot)
+    internal static void WakeClear(WaitQueue* queue, Thread* t, ulong* maskSlot)
     {
         using (SpinLock.Enter(&queue->Guard))
         {
@@ -790,7 +790,7 @@ public static unsafe class Scheduler
         }
     }
 
-    public static bool ParkIf(WaitQueue* queue, ulong* maskSlot)
+    internal static bool ParkIf(WaitQueue* queue, ulong* maskSlot)
     {
         Thread* current = Current;
         using (SpinLock.Enter(&queue->Guard))
@@ -851,7 +851,7 @@ public static unsafe class Scheduler
         if (diedNow) NotifyService();
     }
 
-    public static bool BeginKernelOp(Thread* t)
+    internal static bool BeginKernelOp(Thread* t)
     {
         PerCpu* cpu = LockHomeQueue(t, out ulong flags);
         bool alive = t->State != ThreadState.Dead;
@@ -860,7 +860,7 @@ public static unsafe class Scheduler
         return alive;
     }
 
-    public static bool EndKernelOp(Thread* t)
+    internal static bool EndKernelOp(Thread* t)
     {
         PerCpu* cpu = LockHomeQueue(t, out ulong flags);
         t->InKernel = 0;

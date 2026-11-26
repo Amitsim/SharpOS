@@ -4,7 +4,6 @@ using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Processes;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
 [StructLayout(LayoutKind.Sequential)]

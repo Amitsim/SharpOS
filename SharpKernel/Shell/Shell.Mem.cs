@@ -209,7 +209,7 @@ public static unsafe partial class Shell
     {
         KernelConsole.Write("  total   : "); KernelConsole.WriteDecimal((uint)(KernelHeap.TotalBytes / 1024)); KernelConsole.Write(" KiB\n");
         KernelConsole.Write("  used    : "); KernelConsole.WriteDecimal((uint)KernelHeap.UsedBytes); KernelConsole.Write(" bytes\n");
-        KernelConsole.Write("  largest : "); KernelConsole.WriteDecimal((uint)KernelHeap.LargestFreeBlock()); KernelConsole.Write(" bytes free\n");
+        KernelConsole.Write("  largest : "); KernelConsole.WriteDecimal((uint)KernelHeap.GetLargestFreeBlockSize()); KernelConsole.Write(" bytes free\n");
         KernelConsole.Write("  allocs  : "); KernelConsole.WriteDecimal((uint)KernelHeap.AllocationCount);
         KernelConsole.Write("  frees: "); KernelConsole.WriteDecimal((uint)KernelHeap.FreeCount);
         KernelConsole.Write("  bad frees: "); KernelConsole.WriteDecimal((uint)KernelHeap.InvalidFreeCount); KernelConsole.Write("\n");
@@ -362,7 +362,7 @@ public static unsafe partial class Shell
             ok1 = *vaB.ToPointer<ulong>() == 0x1122334455667788UL;
         }
 
-        bool ok2 = PageTables.Translate(vaB + 0x123, out PhysicalAddress translated, out _) &&
+        bool ok2 = PageTables.TryTranslate(vaB + 0x123, out PhysicalAddress translated, out _) &&
                    translated == page + 0x123;
 
         KernelConsole.Write("  alias map/read  : "); KernelConsole.Write(ok1 ? "OK\n" : "FAIL\n");

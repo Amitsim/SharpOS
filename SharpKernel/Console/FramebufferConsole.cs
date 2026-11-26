@@ -150,7 +150,7 @@ public static unsafe class FramebufferConsole
         FlushDirtyRect();
     }
 
-    public static void Write(char* utf16NullTerminated)
+    public static void WriteRaw(char* utf16NullTerminated)
     {
         SetCursorVisibility(false);
         while (*utf16NullTerminated != '\0')

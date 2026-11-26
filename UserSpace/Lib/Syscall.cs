@@ -6,7 +6,7 @@ using SharpKernel.Abi;
 
 namespace UserSpace;
 
-public static unsafe class Syscall
+internal static unsafe class Syscall
 {
     private static uint s_sqTail;
     private static uint s_cqHead;

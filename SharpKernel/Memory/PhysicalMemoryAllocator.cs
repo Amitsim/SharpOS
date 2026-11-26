@@ -201,6 +201,11 @@ public static unsafe class PhysicalMemoryAllocator
         }
     }
 
+    /// <summary>
+    /// Zeros out the specified number of pages.
+    /// </summary>
+    /// <param name="address"></param>
+    /// <param name="pageCount"></param>
     public static void ZeroPages(PhysicalAddress address, ulong pageCount)
     {
         if (pageCount == 0)

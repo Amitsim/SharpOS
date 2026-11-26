@@ -12,7 +12,7 @@ using SharpKernel.Synchronization;
 
 namespace SharpKernel.Processes;
 
-public static unsafe class RingDispatcher
+internal static unsafe class RingDispatcher
 {
     private const uint SubmissionQueueEntries = 64;
     private const uint CompletionQueueEntries = 128;

@@ -18,6 +18,7 @@ public enum PageResult
     OutOfRange,
     OutOfPages,
     Misaligned,
+    NotMapped,
 }
 
 public enum PageTableFlags : ulong
@@ -60,7 +61,6 @@ public static unsafe class PageTables
         public ulong TlbGeneration;
         public ulong Generation;
         public uint InUse;
-        public uint Reserved;
     }
 
     private static ulong s_pdpt;
@@ -181,7 +181,7 @@ public static unsafe class PageTables
     /// Switches the current CPU's CR3 to <paramref name="pml4"/>, preserving TLB entries via PCID when valid.
     /// Must run with interrupts disabled inside the scheduler.
     /// </summary>
-    public static void LoadAddressSpace(PerCpu* cpu, PhysicalAddress pml4)
+    internal static void LoadAddressSpace(PerCpu* cpu, PhysicalAddress pml4)
     {
         cpu->Cr3 = pml4.Value; // Publish before reading TLB generations so shootdowns target us
         uint pcid = GetPcid(pml4);
@@ -288,10 +288,10 @@ public static unsafe class PageTables
 
     // ------------------------------------------------------------ Translation & Mapping
 
-    public static bool Translate(VirtualAddress virtualAddress, out PhysicalAddress physicalAddress, out ulong flags) =>
-        Translate(KernelPml4, virtualAddress, out physicalAddress, out flags);
+    public static bool TryTranslate(VirtualAddress virtualAddress, out PhysicalAddress physicalAddress, out ulong flags) =>
+        TryTranslate(KernelPml4, virtualAddress, out physicalAddress, out flags);
 
-    public static bool Translate(
+    public static bool TryTranslate(
         PhysicalAddress pml4,
         VirtualAddress virtualAddress,
         out PhysicalAddress physicalAddress,
@@ -331,10 +331,10 @@ public static unsafe class PageTables
     }
 
     public static bool IsMapped(VirtualAddress virtualAddress) =>
-        Translate(KernelPml4, virtualAddress, out _, out _);
+        TryTranslate(KernelPml4, virtualAddress, out _, out _);
 
     public static bool IsMapped(PhysicalAddress pml4, VirtualAddress virtualAddress) =>
-        Translate(pml4, virtualAddress, out _, out _);
+        TryTranslate(pml4, virtualAddress, out _, out _);
 
     public static PageResult MapKernelPage(PhysicalAddress virtualIdentityAddress, PhysicalAddress physicalAddress, PageTableFlags flags) =>
         Map(KernelPml4, new VirtualAddress(virtualIdentityAddress.Value), physicalAddress, flags);
@@ -355,17 +355,13 @@ public static unsafe class PageTables
         using (Locks.PageTable.Enter())
         {
             if (!IsMapped(pml4, virtualAddress))
-            {
-                return PageResult.NotReady;
-            }
+                return PageResult.NotMapped;
 
-            ulong* pt = GetOrSplitPageTable(pml4, virtualAddress.Value);
-            if (pt == null)
-            {
+            ulong* pointer = GetOrSplitPageTable(pml4, virtualAddress.Value);
+            if (pointer == null)
                 return PageResult.OutOfPages;
-            }
 
-            pt[(virtualAddress.Value >> 12) & 511] = 0;
+            pointer[(virtualAddress.Value >> 12) & 511] = 0;
             Processor.Invlpg(virtualAddress.Value);
             ShootdownTlb(pml4, virtualAddress.Value);
             return PageResult.Ok;
@@ -427,7 +423,7 @@ public static unsafe class PageTables
                 cursor += PhysicalMemoryAllocator.PageSize;
             }
 
-            Processor.FlushAll();
+            Processor.FlushGlobalTlb();
             return PageResult.Ok;
         }
     }
@@ -519,12 +515,12 @@ public static unsafe class PageTables
     /// <summary>
     /// Interrupt-context handler for TLB shootdown IPIs.
     /// </summary>
-    public static void ServiceShootdownIpi()
+    internal static void ServiceShootdownIpi()
     {
         ulong addr = s_shootdownAddress;
         if (addr == 0xFFFFFFFFFFFFFFFFUL)
         {
-            Processor.FlushAll();
+            Processor.FlushGlobalTlb();
         }
         else
         {
@@ -788,7 +784,7 @@ public static unsafe class PageTables
     }
 
     private static bool IsAlreadyUncachedIdentity(PhysicalAddress addr) =>
-        Translate(KernelPml4, new VirtualAddress(addr.Value), out PhysicalAddress phys, out ulong flags) &&
+        TryTranslate(KernelPml4, new VirtualAddress(addr.Value), out PhysicalAddress phys, out ulong flags) &&
         phys.AlignDown(PhysicalMemoryAllocator.PageSize) == addr &&
         (flags & 0x18UL) == 0x18UL;
 

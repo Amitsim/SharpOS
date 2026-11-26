@@ -3,7 +3,6 @@
 using SharpKernel.Abi;
 using SharpKernel.Processes;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 using SharpKernel.Synchronization;
 
 namespace SharpKernel.Console;

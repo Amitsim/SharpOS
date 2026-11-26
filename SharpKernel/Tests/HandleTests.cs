@@ -1,11 +1,8 @@
 using SharpKernel.Abi;
 using SharpKernel.Console;
 using SharpKernel.FileSystem;
-using SharpKernel.Console;
-using SharpKernel.Processes;
 using SharpKernel.Processes;
 using SharpKernel.Memory;
-using SharpKernel.Processes;
 
 public static unsafe class HandleTests
 {
@@ -79,7 +76,7 @@ public static unsafe class HandleTests
 
     private static PhysicalAddress TranslateUser(Process* process, ulong va, out ulong flags)
     {
-        if (!PageTables.Translate(process->PageMapAddress, new VirtualAddress(va), out PhysicalAddress phys, out flags))
+        if (!PageTables.TryTranslate(process->PageMapAddress, new VirtualAddress(va), out PhysicalAddress phys, out flags))
         {
             flags = 0;
             return PhysicalAddress.Zero;

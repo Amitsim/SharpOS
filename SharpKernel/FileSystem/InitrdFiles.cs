@@ -4,7 +4,7 @@ using SharpKernel.Memory;
 
 namespace SharpKernel.FileSystem;
 
-public static unsafe class InitrdFiles
+internal static unsafe class InitrdFiles
 {
     public const uint MaxReadChunkBytes = 65536;
     public const uint BufferChunkBytes = 4096;

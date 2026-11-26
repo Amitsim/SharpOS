@@ -1,4 +1,3 @@
-using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Console;
 using SharpKernel.Processes;

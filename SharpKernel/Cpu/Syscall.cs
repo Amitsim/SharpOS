@@ -7,7 +7,7 @@ using SharpKernel.Processes;
 
 namespace SharpKernel.Cpu;
 
-public static unsafe class Syscall
+internal static unsafe class Syscall
 {
     public const ulong EntryOffset = 0x680;
     public const ulong NrDoorbell = 0x100;

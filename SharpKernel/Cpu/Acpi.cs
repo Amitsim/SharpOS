@@ -5,6 +5,26 @@ using SharpKernel.Console;
 
 namespace SharpKernel.Cpu;
 
+/// <summary>
+/// Resolved ACPI MADT Global System Interrupt (GSI) routing entry for an ISA IRQ.
+/// </summary>
+public readonly struct IrqRoute
+{
+    /// <summary>Global System Interrupt number.</summary>
+    public uint Gsi { get; }
+    /// <summary>Raw ACPI MADT MPS INTI polarity and trigger-mode flags.</summary>
+    public ushort Flags { get; }
+    /// <summary>Initializes a new <see cref="IrqRoute"/>.</summary>
+    public IrqRoute(uint gsi, ushort flags)
+    {
+        Gsi = gsi;
+        Flags = flags;
+    }
+    /// <summary>Gets whether the interrupt polarity is active-low.</summary>
+    public bool IsActiveLow => (Flags & 3) == 3;
+    /// <summary>Gets whether the interrupt trigger mode is level-triggered.</summary>
+    public bool IsLevelTriggered => ((Flags >> 2) & 3) == 3;
+}
 public static unsafe class Acpi
 {
     public static bool IsReady { get; private set; }
@@ -213,24 +233,30 @@ public static unsafe class Acpi
         return null;
     }
 
-    public static ulong GetIoApicAddress(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 4); }
-    public static uint GetIoApicGsiBase(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 8); }
-    public static byte GetIoApicId(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? (byte)0 : p[2]; }
+    public static ulong GetIOApicAddress(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 4); }
+    public static uint GetIOApicGsiBase(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? 0 : *(uint*)(p + 8); }
+    public static byte GetIOApicId(uint index) { byte* p = GetMadtEntry(1, index); return p == null ? (byte)0 : p[2]; }
 
-    public static uint ConvertIrqToGsi(byte irq, out ushort flags)
+    /// <summary>
+    /// Resolves an ISA IRQ to its ACPI Global System Interrupt (GSI) and MADT polarity/trigger flags.
+    /// </summary>
+    /// <param name="irq">The ISA IRQ number (0-15).</param>
+    /// <returns>The matching MADT interrupt-source override, or an identity route with zero flags if none exists.</returns>
+    public static IrqRoute GetIrqRoute(byte irq)
     {
         for (uint i = 0; ; i++)
         {
-            byte* p = GetMadtEntry(2, i);
-            if (p == null) break;
-            if (p[3] == irq)
+            byte* entry = GetMadtEntry(2, i);
+            if (entry == null)
             {
-                flags = *(ushort*)(p + 8);
-                return *(uint*)(p + 4);
+                break;
+            }
+            if (entry[3] == irq)
+            {
+                return new IrqRoute(*(uint*)(entry + 4), *(ushort*)(entry + 8));
             }
         }
-        flags = 0;
-        return irq;
+        return new IrqRoute(irq, flags: 0);
     }
 
     private static void WriteAsciiChars(byte* p, int count)

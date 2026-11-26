@@ -46,14 +46,14 @@ public unsafe struct Process
     public ProcessExitKind ExitKind;
     public ulong PageQuota;
     public bool AllowAmbientOpen;
-    public ProcessReference* Reference;
+    internal ProcessReference* Reference;
     public bool IsTrusted;
     public ulong ParentProcessId;
     public ulong ReservedQuotaForParent;
 
     public readonly bool IsWaitingOnSlot(ulong slot) => ((WaitSet >> (int)slot) & 1UL) != 0;
 
-    public static bool InitializeSubsystem()
+    internal static bool InitializeSubsystem()
     {
         if ((ulong)sizeof(Handle) != HandleTable.HandleSize)
         {
@@ -115,7 +115,7 @@ public unsafe struct Process
         {
             RingDispatcher.Unregister(self);
 
-            if (Processor.PmlInUse(PageMapAddress.Value))
+            if (Processor.IsPml4InUse(PageMapAddress.Value))
             {
                 Scheduler.Panic("destroying the live address space");
             }
@@ -128,7 +128,7 @@ public unsafe struct Process
         }
     }
 
-    public void Wake()
+    internal void Wake()
     {
         Thread* main = MainThread;
         if (main != null)
@@ -145,7 +145,7 @@ public unsafe struct Process
         }
     }
 
-    public void UnparkAllWaiters()
+    internal void UnparkAllWaiters()
     {
         ulong set = WaitSet;
         if (set == 0)
@@ -184,7 +184,7 @@ public unsafe struct Process
         WaitMask = 0;
     }
 
-    public void RefundQuota(ulong pageCount)
+    internal void RefundQuota(ulong pageCount)
     {
         if (ChargedPages >= pageCount)
         {
@@ -233,7 +233,7 @@ public unsafe struct Process
     /// <summary>
     /// Finds a currently registered process by ID. Caller must hold <see cref="Locks.Registry"/>.
     /// </summary>
-    public static Process* FindRegistered(ulong processId) =>
+    internal static Process* FindRegistered(ulong processId) =>
         RingDispatcher.FindProcess(processId);
 
     public static ProcessExitKind TakeExitRecord(ulong processId, out ulong exitCode)

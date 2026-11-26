@@ -316,7 +316,7 @@ public static unsafe partial class Shell
         KernelConsole.Write("  controller running\n");
         Xhci.DumpRings();
 
-        if (Xhci.NoOp())
+        if (Xhci.SendNoOp())
         {
             KernelConsole.Write("  No-Op completed, code ");
             KernelConsole.WriteDecimal(Xhci.LastCompletionCode);

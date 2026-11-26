@@ -29,17 +29,17 @@ public unsafe struct Handle
     public uint Side;                   // Channel endpoint (0 or 1)
     private uint _reserved;
 
-    public readonly bool IsNone => Kind == HandleKind.None;
-    public readonly bool IsKind(HandleKind kind) => Kind == kind;
-    public readonly bool HasRights(HandleRights required) => (Rights & required) == required;
+    internal readonly bool IsNone => Kind == HandleKind.None;
+    internal readonly bool IsKind(HandleKind kind) => Kind == kind;
+    internal readonly bool HasRights(HandleRights required) => (Rights & required) == required;
 
-    public readonly Channel* AsChannel() => (Channel*)_object;
-    public readonly MemoryObject* AsMemory() => (MemoryObject*)_object;
-    public readonly ProcessReference* AsProcessReference() => (ProcessReference*)_object;
-    public readonly PciDevice* AsDevice() => (PciDevice*)_object;
-    public readonly InterruptObject* AsIrq() => (InterruptObject*)_object;
+    internal readonly Channel* AsChannel() => (Channel*)_object;
+    internal readonly MemoryObject* AsMemory() => (MemoryObject*)_object;
+    internal readonly ProcessReference* AsProcessReference() => (ProcessReference*)_object;
+    internal readonly PciDevice* AsDevice() => (PciDevice*)_object;
+    internal readonly InterruptObject* AsIrq() => (InterruptObject*)_object;
 
-    public static Handle CreateChannel(Channel* channel, uint side, HandleRights rights) => new()
+    internal static Handle CreateChannel(Channel* channel, uint side, HandleRights rights) => new()
     {
         Kind = HandleKind.Channel,
         Rights = rights,
@@ -47,7 +47,7 @@ public unsafe struct Handle
         Side = side,
     };
 
-    public static Handle CreateMemory(
+    internal static Handle CreateMemory(
         MemoryObject* memory,
         HandleRights rights,
         VirtualAddress mappedAddress = default) => new()
@@ -58,21 +58,21 @@ public unsafe struct Handle
         MappedAddress = mappedAddress,
     };
 
-    public static Handle CreateProcess(ProcessReference* reference, HandleRights rights) => new()
+    internal static Handle CreateProcess(ProcessReference* reference, HandleRights rights) => new()
     {
         Kind = HandleKind.Process,
         Rights = rights,
         _object = reference,
     };
 
-    public static Handle CreateDevice(PciDevice* device, HandleRights rights) => new()
+    internal static Handle CreateDevice(PciDevice* device, HandleRights rights) => new()
     {
         Kind = HandleKind.Device,
         Rights = rights,
         _object = device,
     };
 
-    public static Handle CreateIrq(InterruptObject* irq, uint generation, HandleRights rights) => new()
+    internal static Handle CreateIrq(InterruptObject* irq, uint generation, HandleRights rights) => new()
     {
         Kind = HandleKind.Irq,
         Rights = rights,

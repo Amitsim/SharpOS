@@ -1,5 +1,3 @@
-// Phase 3b acceptance test: submits 16 asynchronous NVMe read commands concurrently and verifies results.
-
 namespace UserSpace.NvmeQd;
 
 internal static unsafe class Program

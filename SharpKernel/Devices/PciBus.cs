@@ -193,7 +193,7 @@ public static unsafe class PciBus
 
     private static uint s_printedLines;
 
-    public static bool UseEcam { get; private set; }
+    public static bool UsesEcam { get; private set; }
     public static uint FunctionCount { get; private set; }
     public static uint UsbControllerCount { get; private set; }
     public static uint XhciControllerCount { get; private set; }
@@ -202,14 +202,14 @@ public static unsafe class PciBus
 
     public static void Initialize()
     {
-        UseEcam = Acpi.IsReady && Acpi.Mcfg != null && Acpi.McfgCount > 0;
+        UsesEcam = Acpi.IsReady && Acpi.Mcfg != null && Acpi.McfgCount > 0;
     }
 
     public static PciFunctionEnumerator EnumerateFunctions() => default;
 
     public static uint Read32(uint bus, uint dev, uint fn, uint offset)
     {
-        if (UseEcam)
+        if (UsesEcam)
         {
             uint* ptr = GetEcamPointer(bus, dev, fn, offset);
             return ptr == null ? 0xFFFFFFFFu : *ptr;
@@ -226,7 +226,7 @@ public static unsafe class PciBus
 
     public static void Write32(uint bus, uint dev, uint fn, uint offset, uint value)
     {
-        if (UseEcam)
+        if (UsesEcam)
         {
             uint* ptr = GetEcamPointer(bus, dev, fn, offset);
             if (ptr != null)
@@ -249,7 +249,7 @@ public static unsafe class PciBus
     public static void Dump()
     {
         KernelConsole.Write("  config access: ");
-        KernelConsole.Write(UseEcam ? "ECAM (MCFG)\n" : "legacy 0xCF8/0xCFC\n");
+        KernelConsole.Write(UsesEcam ? "ECAM (MCFG)\n" : "legacy 0xCF8/0xCFC\n");
         Walk(usbOnly: false, print: true, pause: !BootHandoff.HasBootServicesExited);
         KernelConsole.Write("  ");
         KernelConsole.WriteDecimal(FunctionCount);
@@ -285,7 +285,7 @@ public static unsafe class PciBus
         return false;
     }
 
-    public static void WriteHexDigits(uint value, int digits)
+    internal static void WriteHexDigits(uint value, int digits)
     {
         char* buffer = stackalloc char[10];
         Ascii.FormatHexDigits(value, buffer, digits);

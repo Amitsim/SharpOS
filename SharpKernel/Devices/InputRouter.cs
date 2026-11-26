@@ -49,7 +49,7 @@ public static unsafe class InputRouter
         Keyboard.FlushEvents();
     }
 
-    public static void ReleaseUnused(Channel* channel)
+    internal static void ReleaseUnused(Channel* channel)
     {
         if (channel != null)
         {
@@ -57,7 +57,7 @@ public static unsafe class InputRouter
         }
     }
 
-    public static int Open(Process* process)
+    internal static int Open(Process* process)
     {
         if (!process->IsTrusted)
         {
@@ -80,7 +80,7 @@ public static unsafe class InputRouter
         return slot;
     }
 
-    public static void Pump()
+    internal static void Pump()
     {
         if (!IsActive) return;
 
@@ -97,22 +97,24 @@ public static unsafe class InputRouter
 
             if (target != null)
             {
-                uint* events = stackalloc uint[5 * 16];
+                uint* rawEvents = stackalloc uint[5 * 16];
+                var events = (KeyEvent*)rawEvents;
                 uint count = 0;
-                while (count < 16 && Keyboard.TryPopEvent(events + count * 5))
+                while (count < 16 && Keyboard.TryPopEvent(out events[count]))
                 {
                     count++;
                 }
-
                 for (uint i = 0; i < count; i++)
                 {
-                    uint* evt = events + i * 5;
-                    if (evt[0] == EventKeyDown && evt[1] == (uint)'c' && (evt[2] & Keyboard.ModCtrl) != 0 && TryKillFocused(target))
+                    KeyEvent* evt = events + i;
+                    if (evt->Type == EventKeyDown &&
+                        evt->Key == (uint)'c' &&
+                        (evt->Modifiers & Keyboard.ModCtrl) != 0 &&
+                        TryKillFocused(target))
                     {
                         continue;
                     }
-
-                    target->SendFromKernel(side: 0, evt[0], evt + 1, 4);
+                    target->SendFromKernel(side: 0, evt->Type, &evt->Key, 4);
                 }
             }
         }
