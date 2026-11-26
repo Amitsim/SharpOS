@@ -466,14 +466,14 @@ internal static unsafe class Processor
         *(uint*)(entry + 12) = 0;
     }
 
-    private static void IoWait() => WritePortByte(0x80, 0);
+    private static void IOWait() => WritePortByte(0x80, 0);
 
     private static void RemapLegacyPic()
     {
-        WritePortByte(0x20, 0x11); IoWait(); WritePortByte(0xA0, 0x11); IoWait();
-        WritePortByte(0x21, 0x20); IoWait(); WritePortByte(0xA1, 0x28); IoWait();
-        WritePortByte(0x21, 0x04); IoWait(); WritePortByte(0xA1, 0x02); IoWait();
-        WritePortByte(0x21, 0x01); IoWait(); WritePortByte(0xA1, 0x01); IoWait();
+        WritePortByte(0x20, 0x11); IOWait(); WritePortByte(0xA0, 0x11); IOWait();
+        WritePortByte(0x21, 0x20); IOWait(); WritePortByte(0xA1, 0x28); IOWait();
+        WritePortByte(0x21, 0x04); IOWait(); WritePortByte(0xA1, 0x02); IOWait();
+        WritePortByte(0x21, 0x01); IOWait(); WritePortByte(0xA1, 0x01); IOWait();
         WritePortByte(0x21, 0xFC);
         WritePortByte(0xA1, 0xFF);
     }
