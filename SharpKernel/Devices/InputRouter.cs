@@ -138,9 +138,7 @@ public static unsafe class InputRouter
                 return false; // Init receives Ctrl+C as a normal key
             }
 
-            KernelConsole.Write("  [input] ctrl-c: killing process ");
-            KernelConsole.WriteDecimal((uint)holder->Id);
-            KernelConsole.Write("\n");
+            KernelConsole.WriteDecLine("  [input] ctrl-c: killing process ", (uint)holder->Id);
             Scheduler.Kill(&holder->DoneQueue, holder->MainThread);
             return true;
         }

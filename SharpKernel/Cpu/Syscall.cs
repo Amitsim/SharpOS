@@ -46,9 +46,7 @@ internal static unsafe class Syscall
 
         if (nr == 0)
         {
-            KernelConsole.Write("  [ring3] exit, thread ");
-            KernelConsole.WriteDecimal((uint)Scheduler.Current->Id);
-            KernelConsole.Write("\n");
+            KernelConsole.WriteDecLine("  [ring3] exit, thread ", (uint)Scheduler.Current->Id);
             Scheduler.Exit();
         }
 
@@ -84,9 +82,7 @@ internal static unsafe class Syscall
             return 0;
         }
 
-        KernelConsole.Write("  [ring3] unknown syscall ");
-        KernelConsole.WriteDecimal((uint)nr);
-        KernelConsole.Write("\n");
+        KernelConsole.WriteDecLine("  [ring3] unknown syscall ", (uint)nr);
         return 0xFFFFFFFFFFFFFFFFUL;
     }
 }

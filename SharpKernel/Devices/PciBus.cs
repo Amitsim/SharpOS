@@ -443,9 +443,7 @@ public static unsafe class PciBus
             }
             else
             {
-                KernelConsole.Write("    regs : map failed rc=");
-                KernelConsole.WriteDecimal((uint)rc);
-                KernelConsole.Write("\n");
+                KernelConsole.WriteDecLine("    regs : map failed rc=", (uint)rc);
             }
         }
 

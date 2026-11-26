@@ -596,8 +596,7 @@ public static unsafe class Processor
         KernelConsole.Write("  thread "); KernelConsole.WriteDecimal((uint)Scheduler.Current->Id);
         KernelConsole.Write("  rip "); KernelConsole.WriteHex(frame->Rip);
         KernelConsole.Write("  cr2 "); KernelConsole.WriteHex(ReadCr2());
-        KernelConsole.Write("  err "); KernelConsole.WriteHex(frame->ErrorCode);
-        KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  err ", frame->ErrorCode);
         Scheduler.Current->State = ThreadState.Dead;
     }
 
@@ -605,7 +604,7 @@ public static unsafe class Processor
     {
         if (frame->Vector == 3)
         {
-            KernelConsole.Write("  #BP at "); KernelConsole.WriteHex(frame->Rip); KernelConsole.Write("\n");
+            KernelConsole.WriteHexLine("  #BP at ", frame->Rip);
             return;
         }
 
@@ -615,13 +614,13 @@ public static unsafe class Processor
         KernelConsole.Write("\n*** CPU EXCEPTION ***\n");
         KernelConsole.Write("  "); KernelConsole.Write(GetExceptionName(frame->Vector));
         KernelConsole.Write("  (vec "); KernelConsole.WriteDecimal((uint)frame->Vector); KernelConsole.Write(")\n");
-        KernelConsole.Write("  rip "); KernelConsole.WriteHex(frame->Rip); KernelConsole.Write("\n");
-        KernelConsole.Write("  err "); KernelConsole.WriteHex(frame->ErrorCode); KernelConsole.Write("\n");
-        KernelConsole.Write("  cr2 "); KernelConsole.WriteHex(ReadCr2()); KernelConsole.Write("\n");
-        KernelConsole.Write("  rsp "); KernelConsole.WriteHex(frame->Rsp); KernelConsole.Write("\n");
-        KernelConsole.Write("  rax "); KernelConsole.WriteHex(frame->Rax); KernelConsole.Write("\n");
-        KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(ReadCr3()); KernelConsole.Write("\n");
-        KernelConsole.Write("  kernel "); KernelConsole.WriteHex(PageTables.KernelPml4.Value); KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  rip ", frame->Rip);
+        KernelConsole.WriteHexLine("  err ", frame->ErrorCode);
+        KernelConsole.WriteHexLine("  cr2 ", ReadCr2());
+        KernelConsole.WriteHexLine("  rsp ", frame->Rsp);
+        KernelConsole.WriteHexLine("  rax ", frame->Rax);
+        KernelConsole.WriteHexLine("  cr3 ", ReadCr3());
+        KernelConsole.WriteHexLine("  kernel ", PageTables.KernelPml4.Value);
         KernelConsole.HaltForever();
     }
 }

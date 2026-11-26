@@ -106,6 +106,44 @@ public static unsafe class KernelConsole
         WriteRaw(formatted);
     }
 
+    /// <summary>Writes value as a 0x-prefixed hex string followed by a newline.</summary>
+    public static void WriteHexLine(ulong value, int digits = 16)
+    {
+        WriteHex(value, digits);
+        Write("\n");
+    }
+
+    /// <summary>Writes label followed by value as hex and a newline.</summary>
+    public static void WriteHexLine(string label, ulong value, int digits = 16)
+    {
+        Write(label);
+        WriteHex(value, digits);
+        Write("\n");
+    }
+
+    /// <summary>Writes value in decimal followed by a newline.</summary>
+    public static void WriteDecLine(uint value)
+    {
+        WriteDecimal(value);
+        Write("\n");
+    }
+
+    /// <summary>Writes label followed by value in decimal and a newline.</summary>
+    public static void WriteDecLine(string label, uint value)
+    {
+        Write(label);
+        WriteDecimal(value);
+        Write("\n");
+    }
+
+    /// <summary>Writes label followed by 64-bit value in decimal and a newline.</summary>
+    public static void WriteDecLine(string label, ulong value)
+    {
+        Write(label);
+        WriteDecimal((uint)value);
+        Write("\n");
+    }
+
     /// <summary>Writes <paramref name="label"/>, the UEFI <paramref name="status"/> code in hex, and an OK/ERROR indicator.</summary>
     public static void WriteStatus(string label, ulong status)
     {

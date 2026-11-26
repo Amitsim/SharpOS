@@ -609,19 +609,19 @@ public static unsafe class PageTables
     {
         ulong v = virtualAddress.Value;
         ulong e4 = KernelPml4.ToPointer<ulong>()[(v >> 39) & 511];
-        KernelConsole.Write("  pml4e "); KernelConsole.WriteHex(e4); KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  pml4e ", e4);
         if ((e4 & PresentBit) == 0) return;
 
         ulong e3 = ((ulong*)(e4 & AddressMask4Kb))[(v >> 30) & 511];
-        KernelConsole.Write("  pdpte "); KernelConsole.WriteHex(e3); KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  pdpte ", e3);
         if ((e3 & PresentBit) == 0 || (e3 & LargePageBit) != 0) return;
 
         ulong e2 = ((ulong*)(e3 & AddressMask4Kb))[(v >> 21) & 511];
-        KernelConsole.Write("  pde   "); KernelConsole.WriteHex(e2); KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  pde   ", e2);
         if ((e2 & PresentBit) == 0 || (e2 & LargePageBit) != 0) return;
 
         ulong e1 = ((ulong*)(e2 & AddressMask4Kb))[(v >> 12) & 511];
-        KernelConsole.Write("  pte   "); KernelConsole.WriteHex(e1); KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  pte   ", e1);
         KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(Processor.ReadCr3());
         KernelConsole.Write(" pml4 "); KernelConsole.WriteHex(KernelPml4.Value); KernelConsole.Write("\n");
     }

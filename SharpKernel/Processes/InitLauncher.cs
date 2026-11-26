@@ -63,9 +63,7 @@ internal static unsafe class InitLauncher
             return;
         }
 
-        KernelConsole.Write("init: process ");
-        KernelConsole.WriteDecimal((uint)processId);
-        KernelConsole.Write("\n");
+        KernelConsole.WriteDecLine("init: process ", (uint)processId);
 
         ulong exitCode = 0;
         while (Process.TakeExitRecord(processId, out exitCode) == Abi.ProcessExitKind.Running)

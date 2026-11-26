@@ -553,7 +553,7 @@ public static unsafe class Xhci
         KernelConsole.Write("  hccparams1: "); KernelConsole.WriteHex(HccParams1);
         KernelConsole.Write("  64-bit "); KernelConsole.Write(Supports64Bit ? "yes" : "no");
         KernelConsole.Write("  ctx size "); KernelConsole.Write(Uses64BitContext ? "64" : "32"); KernelConsole.Write("\n");
-        KernelConsole.Write("  op  "); KernelConsole.WriteHex((ulong)OperationalRegisters); KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  op  ", (ulong)OperationalRegisters);
         KernelConsole.Write("  rt  "); KernelConsole.WriteHex((ulong)RuntimeRegisters);
         KernelConsole.Write("  (rtsoff "); KernelConsole.WriteHex(RuntimeOffset); KernelConsole.Write(")\n");
         KernelConsole.Write("  db  "); KernelConsole.WriteHex((ulong)DoorbellRegisters);
@@ -565,7 +565,7 @@ public static unsafe class Xhci
     /// <summary>Prints xHCI operational register status to the console.</summary>
     public static void DumpOperational()
     {
-        KernelConsole.Write("  usbcmd    : "); KernelConsole.WriteHex(Mmio.ReadUInt32(OperationalRegisters, 0)); KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("  usbcmd    : ", Mmio.ReadUInt32(OperationalRegisters, 0));
         uint sts = Mmio.ReadUInt32(OperationalRegisters, 4);
         KernelConsole.Write("  usbsts    : "); KernelConsole.WriteHex(sts);
         KernelConsole.Write((sts & 1) != 0 ? " halted" : " running");

@@ -169,9 +169,7 @@ unsafe class Program
         {
             ulong t0 = Processor.Ticks;
             while (Processor.Ticks - t0 < 100) Processor.Hlt();
-            KernelConsole.Write("timer ok, ticks = ");
-            KernelConsole.WriteDecimal((uint)Processor.Ticks);
-            KernelConsole.Write("\n");
+            KernelConsole.WriteDecLine("timer ok, ticks = ", (uint)Processor.Ticks);
         }
         else
         {
@@ -184,9 +182,7 @@ unsafe class Program
             KernelConsole.HaltForever();
         }
 
-        KernelConsole.Write("own page tables, cr3 = ");
-        KernelConsole.WriteHex(Processor.ReadCr3());
-        KernelConsole.Write("\n");
+        KernelConsole.WriteHexLine("own page tables, cr3 = ", Processor.ReadCr3());
 
         if (!KernelStack.SetupBootStack())
         {
@@ -221,9 +217,7 @@ unsafe class Program
 
             if (Processor.CheckTimer())
             {
-                KernelConsole.Write("lapic timer ok, ticks = ");
-                KernelConsole.WriteDecimal((uint)Processor.Ticks);
-                KernelConsole.Write("\n");
+                KernelConsole.WriteDecLine("lapic timer ok, ticks = ", (uint)Processor.Ticks);
             }
             else
             {
