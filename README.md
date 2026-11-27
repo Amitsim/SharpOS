@@ -1,45 +1,58 @@
-# SharpKernel
+SharpOS
+=======
 
-A 64-bit bare-metal x86-64 operating system kernel written in unsafe C# and compiled natively with `bflat` (`--stdlib:zero`). Boots via UEFI into isolated Ring 3 ELF64 processes with capability-based security, asynchronous submission/completion rings, and read-only NVMe storage.
+A 64-bit x86-64 microkernel (`SharpKernel`) and userspace (`SharpOS`) written in C# and compiled with `bflat --stdlib:zero`. running without a garbage collector or managed runtime. Built around capability handles and submission/completion rings rather than a Unix model.
 
-Detailed architecture diagrams and interactive documentation:  
-**[https://amitsim.github.io/Portfolio/SharpKernel/](https://amitsim.github.io/Portfolio/SharpKernel/)**
+### Priorities
 
----
+#### User Experience
+Getting actual work done. The OS shouldn't be your project. Everyday tasks are meant to work out of the box on standard hardware, without sudden reboots, terminal commands, manual config files, or an expensive locked-in ecosystem.
 
-## Prerequisites
+#### Gaming
+Supporting both indie and major studio games natively is a long-term ambition, though native releases depend on developers choosing to target the platform. Full GPU and graphics driver support is a later milestone once the basic OS foundations are in place.
 
-Before building, verify that these dependencies are installed and available on your system:
+#### Privacy
+Zero telemetry, no ads, and private by default. The OS does not collect usage data, run background tracking services, show desktop upsells, or require an online account.
 
-1. **.NET 10 SDK**
-2. **`bflat`** on your system `PATH` (used by SharpKernel for zero-runtime native compilation)
-3. **QEMU x86-64** on your system `PATH` (includes `qemu-system-x86_64.exe` and `edk2-x86_64-code.fd`; default expected location is `C:\Program Files\qemu`)
-4. **WSL (Ubuntu / Debian)** with build tools installed (used by the UserSpace build script to cross-compile static ELF64 binaries and manipulate the disk image):
+#### Agentic
+AI agents are intially planned for the OS rather than an afterthought. Because SharpOS uses explicit capability handles, an agent only receives access to the exact files, channels, or devices you grant for a given task.
 
+### Current Status
+
+SharpOS is in active kernel development. Today it boots via UEFI across multiple CPU cores and runs userspace NVMe storage, FAT32 read/write filesystems, USB xHCI keyboards, and basic framebuffer.
+
+### Long-Term Ambitions
+
+Beyond the core OS and driver stack, SharpOS aims to ship an optional everyday application suite:
+
+* **Office** - Productivity applications for everyday documents and work.
+* **VisualSharp** - A native C# IDE for building applications.
+* **Web Browser** - A native web browser.
+* **Driver Finder** - Search and install official or community-made drivers from an online repository.
+
+Prerequisites
+-------------
+* .NET 10 SDK
+* `bflat` on `PATH`
+* QEMU x86-64 (`qemu-system-x86_64` and `edk2-x86_64-code.fd`) on `PATH`
+
+Building
+--------
 ```bash
-wsl sudo apt update && wsl sudo apt install -y gcc binutils mtools
-```
-
----
-
-## Building
-
-Build the kernel first, then build the user-space programs so the disk image exists before copying:
-
-```bash
-# 1. Build the kernel (creates EFI boot assets and initial disk.img)
+dotnet build SharpOS/SharpOS.csproj
 dotnet build SharpKernel/SharpKernel.csproj
-
-# 2. Build user-space programs (compiles .c programs in WSL and copies them into disk.img via mtools)
-dotnet build UserSpace/UserSpace.csproj
 ```
 
-* `SharpKernel` compiles the native kernel image and populates `SharpKernel/bin/Debug/net10.0/esp/`.
-* `UserSpace` triggers `build-user.ps1`, using WSL `gcc` and `ld` with `-Ttext-segment=0x8000400000 -z max-page-size=4096` to build static `ET_EXEC` binaries (`init.elf`, `child.elf`, `spin.elf`) and injects them into the FAT32 partition of `disk.img` via `mcopy`.
+Running
+--------
+In Visual Studio, launch SharpKernel project (to use launchSettings.json).
+Once booted, the kernel launches init.elf from \initrd.bin.
+Typing exit returns to the kernel shell.
+Run `help`.
 
----
+## Next (v0.2)
 
-Once booted:
-* The kernel will locate `init.elf` on the FAT32 partition and start the user-space shell.
-* Inside `init.elf`, you can run commands such as `ls`, `cat <file>`, `run <program>`.
-* Typing `exit` from `init.elf` drops back to the kernel shell.
+* **Driver Kit** - Shared userspace driver SDK so new hardware drivers can be built safely without repeating low-level setup code.
+* **Kernel Unit Testing** - Automated tests for core kernel components.
+* **VirtIO Networking** - Userspace `virtio-net` driver and basic network stack.
+* **Surfaces & Desktop** - Mouse input support and a basic userspace compositor built on the kernel `Surfaces`.
