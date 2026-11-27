@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>SharpOS Documentation</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@4/lib/themes/vue.css">
+ <style>
+    .sidebar { background-color: #f8f9fa; border-right: 1px solid #e5e7eb; }
+    .sidebar ul li.active > a { color: #0078d4; border-right: 2px solid #0078d4; }
+    .markdown-section blockquote { border-left: 4px solid #0078d4; }
+    .markdown-section a { color: #0078d4; }
+    .markdown-section code { color: #1f2937; background-color: #f3f4f6; }
+    .markdown-section pre > code { color: #1f2937; background-color: #f8f8f8; }
+    .markdown-section code { color: #1f2937; background-color: #f3f4f6; font-size: 0.85em; padding: 2px 5px; }
+    .markdown-section pre > code { color: #1f2937; background-color: #f8f8f8; font-size: 0.85rem; }
+    .markdown-section h1 code,
+    .markdown-section h2 code,
+    .markdown-section h3 code,
+    .markdown-section h4 code { font-size: 0.75em; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div id="app">Loading...</div>
+  <script>
+    window.$docsify = {
+      name: 'SharpOS',
+      themeColor: '#0078d4', // Windows Blue (or try '#0ea5e9' for Sky Blue)
+      loadSidebar: true,
+      subMaxLevel: 2,
+      search: 'auto'
+    }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify@4"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify/lib/plugins/search.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-csharp.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-bash.min.js"></script>
+</body>
+</html>
