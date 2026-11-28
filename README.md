@@ -25,6 +25,7 @@ SharpOS is in active kernel development. Today it boots via UEFI across multiple
 
 Beyond the base OS and driver stack, SharpOS aims to ship an optional everyday application suite:
 
+* **.NET Runtime** - Running standard managed .NET applications.
 * **Office** - Productivity applications for everyday work.
 * **VisualSharp** - A native C# IDE.
 * **Web Browser** - A native web browser.
