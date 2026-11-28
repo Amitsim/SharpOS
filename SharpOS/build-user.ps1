@@ -103,10 +103,22 @@ function Get-FatPartitionOffset([string]$ImagePath) {
 
 if ($Img -ne "") {
     $Img = [System.IO.Path]::GetFullPath($Img)
+    $imgDir = Split-Path $Img -Parent
+    New-Item -ItemType Directory -Force $imgDir | Out-Null
+
     if (-not (Test-Path $Img)) {
-        Write-Host "Disk image not found at $Img; built .elf files are in $Out" -ForegroundColor Yellow
-        exit 0
+        Write-Host "Creating 64MB disk image at $Img..." -ForegroundColor Yellow
+        $wslPath = ToWsl $Img
+        
+        & wsl dd if=/dev/zero of="$wslPath" bs=1M count=64 status=none
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create disk image using WSL dd" }
+
+        & wsl mkfs.vfat -F 32 "$wslPath" *> $null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to format disk image using WSL mkfs.vfat (ensure dosfstools is installed in WSL)" }
+
+        Write-Host "disk.img created and formatted as FAT32." -ForegroundColor Green
     }
+
     & wsl which mcopy *> $null
     if ($LASTEXITCODE -ne 0) { throw "mtools is not installed in WSL. Run: wsl sudo apt install -y mtools" }
 
