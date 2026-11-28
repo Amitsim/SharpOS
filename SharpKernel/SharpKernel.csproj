@@ -1,8 +1,9 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
 		<OutputType>Exe</OutputType>
 		<TargetFramework>net10.0</TargetFramework>
+		<Configurations>Debug;Release;Test</Configurations>
 		<ImplicitUsings>disable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -14,7 +15,7 @@
 
 	<PropertyGroup>
 		<BflatArch Condition="'$(BflatArch)' == ''">x64</BflatArch>
-		<BflatOutDir>$(OutputPath)esp\efi\boot\</BflatOutDir>
+		<BflatOutDir>bin\$(Configuration)\$(TargetFramework)\esp\efi\boot\</BflatOutDir>
 		<BflatOutFile Condition="'$(BflatArch)' == 'x64'">$(BflatOutDir)bootx64.efi</BflatOutFile>
 		<BflatOutFile Condition="'$(BflatArch)' == 'arm64'">$(BflatOutDir)bootaa64.efi</BflatOutFile>
 	</PropertyGroup>
@@ -30,30 +31,58 @@
 		<Folder Include="Properties\" />
 	</ItemGroup>
 
-	<Target Name="BuildWithBflat" AfterTargets="Build">
-		<PropertyGroup>
-			<BflatArch Condition="'$(BflatArch)' == ''">x64</BflatArch>
-			<BflatOutDir>$(OutDir)esp\efi\boot\</BflatOutDir>
-			<BflatOutFile Condition="'$(BflatArch)' == 'x64'">$(BflatOutDir)bootx64.efi</BflatOutFile>
-			<BflatOutFile Condition="'$(BflatArch)' == 'arm64'">$(BflatOutDir)bootaa64.efi</BflatOutFile>
-		</PropertyGroup>
+	    <ItemGroup Condition="'$(Configuration)' != 'Test'">
+		<Compile Remove="Tests\**" />
+		<None Include="Tests\**" />
+	</ItemGroup>
 
-		<ItemGroup>
-			<_BflatSources Include="**\*.cs;..\Shared\**\*.cs"
-			               Exclude="$(BaseIntermediateOutputPath)**;$(BaseOutputPath)**;bin\**;obj\**;..\Shared\bin\**;..\Shared\obj\**" />
-			<_BflatRspLines Include="--os:uefi" />
-			<_BflatRspLines Include="--stdlib:zero" />
-			<_BflatRspLines Include="--arch:$(BflatArch)" />
-			<_BflatRspLines Include="-Ot" Condition="'$(Configuration)' == 'Release'" />
-			<_BflatRspLines Include="-O0" Condition="'$(Configuration)' == 'Debug'" />
-			<_BflatRspLines Include="-o" />
-			<_BflatRspLines Include="&quot;$(BflatOutFile)&quot;" />
-			<_BflatRspLines Include="@(_BflatSources->'&quot;%(FullPath)&quot;')" />
-		</ItemGroup>
+    <PropertyGroup Condition="'$(Configuration)' == 'Test'">
+        <DefineConstants>$(DefineConstants);KTEST</DefineConstants>
+        <TestKitTarget>Kernel</TestKitTarget>
+    </PropertyGroup>
+    <Import Project="..\TestKit\build\SharpOS.TestKit.props" Condition="'$(Configuration)' == 'Test'" />
+    <ItemGroup Condition="'$(Configuration)' == 'Test'">
+        <ProjectReference Include="..\TestKit\SharpOS.TestKit.csproj"
+                          OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    </ItemGroup>
 
-		<MakeDir Directories="$(BflatOutDir)" />
-		<WriteLinesToFile File="$(IntermediateOutputPath)bflat.rsp" Lines="@(_BflatRspLines)" Overwrite="true" />
-		<Exec Command="bflat build @&quot;$(IntermediateOutputPath)bflat.rsp&quot;" />
-	</Target>
 
+    <Target Name="BuildWithBflat" AfterTargets="Build">
+        <PropertyGroup>
+            <BflatArch Condition="'$(BflatArch)' == ''">x64</BflatArch>
+            <BflatOutDir>$(OutDir)esp\efi\boot\</BflatOutDir>
+            <BflatOutFile Condition="'$(BflatArch)' == 'x64'">$(BflatOutDir)bootx64.efi</BflatOutFile>
+            <BflatOutFile Condition="'$(BflatArch)' == 'arm64'">$(BflatOutDir)bootaa64.efi</BflatOutFile>
+            <_BflatExclude>$(BaseIntermediateOutputPath)**;$(BaseOutputPath)**;bin\**;obj\**;..\Shared\bin\**;..\Shared\obj\**</_BflatExclude>
+            <_BflatExclude Condition="'$(Configuration)' != 'Test'">$(_BflatExclude);Tests\**</_BflatExclude>
+        </PropertyGroup>
+
+        <ItemGroup>
+            <_BflatSources Include="**\*.cs;..\Shared\**\*.cs" Exclude="$(_BflatExclude)" />
+            <_BflatSources Include="..\TestKit\runtime\Core\**\*.cs;..\TestKit\runtime\Kernel\**\*.cs;$(BaseIntermediateOutputPath)$(Configuration)\testkit\**\*.cs"
+                           Condition="'$(Configuration)' == 'Test'" />
+            <_BflatRspLines Include="--os:uefi" />
+            <_BflatRspLines Include="--stdlib:zero" />
+            <_BflatRspLines Include="--arch:$(BflatArch)" />
+            <_BflatRspLines Include="-d" Condition="'$(Configuration)' == 'Test'" />
+            <_BflatRspLines Include="KTEST" Condition="'$(Configuration)' == 'Test'" />
+            <_BflatRspLines Include="-Ot" Condition="'$(Configuration)' == 'Release'" />
+            <_BflatRspLines Include="-O0" Condition="'$(Configuration)' == 'Debug' Or '$(Configuration)' == 'Test'" />
+            <_BflatRspLines Include="-o" />
+            <_BflatRspLines Include="&quot;$(BflatOutFile)&quot;" />
+            <_BflatRspLines Include="@(_BflatSources->'&quot;%(FullPath)&quot;')" />
+        </ItemGroup>
+
+        <MakeDir Directories="$(BflatOutDir)" />
+        <WriteLinesToFile File="$(IntermediateOutputPath)bflat.rsp" Lines="@(_BflatRspLines)" Overwrite="true" />
+        <Exec Command="bflat build @&quot;$(IntermediateOutputPath)bflat.rsp&quot;" />
+    </Target>
+
+    <PropertyGroup Condition="'$(Configuration)' != 'Test'">
+        <QemuArgs>-machine q35 -accel whpx,kernel-irqchip=off -cpu qemu64,+pcid -smp 4 -no-reboot -drive if=pflash,format=raw,unit=0,readonly=on,file="C:\Program Files\qemu\share\edk2-x86_64-code.fd" -drive if=none,id=esp,format=raw,file="fat:rw:$(MSBuildProjectDirectory)\bin\$(Configuration)\$(TargetFramework)\esp" -device ide-hd,drive=esp,bootindex=0 -net none -device qemu-xhci -device usb-kbd -drive if=none,id=nvm,file="$(MSBuildProjectDirectory)\bin\Debug\net10.0\disk.img",format=raw -device nvme,drive=nvm,serial=SK0001</QemuArgs>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Configuration)' == 'Test'">
+        <QemuArgs>-machine q35 -smp 4 -no-reboot -debugcon file:"$(MSBuildProjectDirectory)\tests.log" -global isa-debugcon.iobase=0xe9 -drive if=pflash,format=raw,unit=0,readonly=on,file="C:\Program Files\qemu\share\edk2-x86_64-code.fd" -drive if=none,id=esp,format=raw,file="fat:rw:$(MSBuildProjectDirectory)\bin\$(Configuration)\$(TargetFramework)\esp" -device ide-hd,drive=esp,bootindex=0 -net none -device qemu-xhci -drive if=none,id=nvm,file="$(MSBuildProjectDirectory)\bin\Debug\net10.0\disk.img",format=raw -device nvme,drive=nvm,serial=SK0001</QemuArgs>
+    </PropertyGroup>
 </Project>
+

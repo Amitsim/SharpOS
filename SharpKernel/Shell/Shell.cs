@@ -96,6 +96,9 @@ public static unsafe partial class Shell
         {
             KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
         }
+#if KTEST
+        else if (Equals(cmd, n, "ktest")) SharpOS.TestKit.KernelBoot.Run();
+#endif
         else
         {
             KernelConsole.Write("  unknown command (try 'help')\n");

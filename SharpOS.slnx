@@ -1,5 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
 <Solution>
-  <Project Path="Shared/Shared.csproj" Id="37731bdb-5193-4123-a675-992692192297" />
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <BuildType Name="Test" />
+  </Configurations>
+  <Project Path="Shared/Shared.csproj" Id="37731bdb-5193-4123-a675-992692192297">
+    <BuildType Solution="Test|*" Project="Debug" />
+  </Project>
   <Project Path="SharpKernel/SharpKernel.csproj" />
-  <Project Path="SharpOS/SharpOS.csproj" />
+  <Project Path="SharpOS/SharpOS.csproj">
+    <BuildType Solution="Test|*" Project="Debug" />
+  </Project>
+  <Project Path="TestKit/SharpOS.TestKit.csproj">
+    <BuildType Solution="Test|*" Project="Debug" />
+  </Project>
 </Solution>

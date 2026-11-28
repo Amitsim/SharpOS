@@ -64,6 +64,9 @@ internal static unsafe class KernelHeap
     /// <summary>Allocates at least <paramref name="size"/> bytes from the kernel heap, or returns <c>null</c> if exhausted.</summary>
     public static void* Allocate(ulong size)
     {
+#if KTEST
+        if (SharpOS.TestKit.OomHooks.ShouldFail()) return null;
+#endif
         using (Locks.Heap.Enter())
         {
             return AllocateLocked(size);

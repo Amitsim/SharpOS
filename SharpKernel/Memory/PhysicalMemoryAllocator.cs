@@ -133,6 +133,9 @@ internal static unsafe class PhysicalMemoryAllocator
     /// </summary>
     public static PhysicalAddress AllocatePage()
     {
+#if KTEST
+        if (SharpOS.TestKit.OomHooks.ShouldFail()) return PhysicalAddress.Zero;
+#endif
         using (Locks.PhysicalMemory.Enter())
         {
             return AllocatePageLocked();
@@ -144,6 +147,9 @@ internal static unsafe class PhysicalMemoryAllocator
     /// </summary>
     public static PhysicalAddress AllocateContiguousPages(ulong pageCount)
     {
+#if KTEST
+        if (SharpOS.TestKit.OomHooks.ShouldFail()) return PhysicalAddress.Zero;
+#endif
         using (Locks.PhysicalMemory.Enter())
         {
             if (pageCount == 0 || pageCount > FreeFrames)

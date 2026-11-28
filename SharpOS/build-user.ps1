@@ -32,11 +32,10 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 New-Item -ItemType Directory -Force $obj | Out-Null
 
 $abiDir = Join-Path (Split-Path $root -Parent) "Shared"
-$sharedFiles = @(
-    @(Get-ChildItem $abiDir                    -Filter *.cs | ForEach-Object { $_.FullName }) +
-    @(Get-ChildItem (Join-Path $root "Shared") -Filter *.cs | ForEach-Object { $_.FullName }) +
-    @(Get-ChildItem (Join-Path $root "Lib")    -Filter *.cs | ForEach-Object { $_.FullName })
-)
+$sharedDirs = @($abiDir, (Join-Path $root "Shared"), (Join-Path $root "Lib")) | Where-Object { Test-Path $_ }
+$sharedFiles = @(foreach ($d in $sharedDirs) {
+    Get-ChildItem $d -Filter *.cs | ForEach-Object { $_.FullName }
+})
 
 foreach ($dir in Get-ChildItem "$root\Programs" -Directory) {
     $name = $dir.Name.ToLower()

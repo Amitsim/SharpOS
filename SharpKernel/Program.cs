@@ -264,7 +264,11 @@ unsafe class Program
         KernelConsole.Write(PageTables.IsPcidEnabled ? "tlb: PGE + PCID\n" : "tlb: PGE\n");
         Smp.Start();
 
+        #if KTEST
+        SharpOS.TestKit.KernelBoot.Run();
+        #else
         InitLauncher.Run();
+        #endif
         Shell.Run();
     }
 }
