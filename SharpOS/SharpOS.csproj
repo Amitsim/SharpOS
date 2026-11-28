@@ -1,8 +1,9 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
 		<OutputType>Library</OutputType>
 		<TargetFramework>net10.0</TargetFramework>
+		<Configurations>Debug;Release;Test</Configurations>
 		<ImplicitUsings>disable</ImplicitUsings>
 		<Nullable>disable</Nullable>
 		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
@@ -27,4 +28,18 @@
 		<Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\build-user.ps1&quot; -Out &quot;$(OutDir)volume&quot; -Config $(Configuration) -Img &quot;$(DiskImg)&quot; -Mount $(DiskMount)" />
 	</Target>
 
+
+    <ItemGroup Condition="'$(Configuration)' != 'Test'">
+        <Compile Remove="Tests\**" />
+        <None Include="Tests\**" />
+    </ItemGroup>
+
+    <PropertyGroup Condition="'$(Configuration)' == 'Test'">
+        <TestKitTarget>OS</TestKitTarget>
+    </PropertyGroup>
+    <Import Project="..\TestKit\build\SharpOS.TestKit.props" Condition="'$(Configuration)' == 'Test'" />
+    <ItemGroup Condition="'$(Configuration)' == 'Test'">
+        <ProjectReference Include="..\TestKit\SharpOS.TestKit.csproj"
+                          OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    </ItemGroup>
 </Project>

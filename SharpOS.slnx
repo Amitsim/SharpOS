@@ -9,9 +9,7 @@
     <BuildType Solution="Test|*" Project="Debug" />
   </Project>
   <Project Path="SharpKernel/SharpKernel.csproj" />
-  <Project Path="SharpOS/SharpOS.csproj">
-    <BuildType Solution="Test|*" Project="Debug" />
-  </Project>
+  <Project Path="SharpOS/SharpOS.csproj" />
   <Project Path="TestKit/SharpOS.TestKit.csproj">
     <BuildType Solution="Test|*" Project="Debug" />
   </Project>
