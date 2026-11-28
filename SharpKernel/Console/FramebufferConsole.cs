@@ -169,23 +169,6 @@ internal static unsafe class FramebufferConsole
         FlushDirtyRect();
     }
 
-    /// <summary>Draws an 8-color diagnostic test bar across the current text row.</summary>
-    public static void DrawColorBars()
-    {
-        SetCursorVisibility(false);
-        int barWidth = (int)Width / 8;
-        int y = CursorRow * CellHeight;
-
-        for (int i = 0; i < 8; i++)
-        {
-            FillRectangle(i * barWidth, y, barWidth, CellHeight, GetSampleBarColor(i));
-        }
-
-        NewLine();
-        SetCursorVisibility(true);
-        FlushDirtyRect();
-    }
-
     private static void MarkDirty(int y0, int y1)
     {
         if (s_shadowBuffer == s_framebuffer) return;
@@ -307,16 +290,4 @@ internal static unsafe class FramebufferConsole
         CursorColumn++;
         if (CursorColumn >= Columns) NewLine();
     }
-
-    private static uint GetSampleBarColor(int index) => index switch
-    {
-        0 => PackColor(255, 255, 255),
-        1 => PackColor(255, 0, 0),
-        2 => PackColor(0, 255, 0),
-        3 => PackColor(0, 0, 255),
-        4 => PackColor(255, 255, 0),
-        5 => PackColor(0, 255, 255),
-        6 => PackColor(255, 0, 255),
-        _ => PackColor(128, 128, 128),
-    };
 }

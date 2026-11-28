@@ -15,7 +15,6 @@ internal static unsafe class Program
 
     private static uint s_inputSlot;
     private static bool s_hasInput;
-    private static int s_testFailures;
 
     private static int s_stackDevIndex = -1;
     private static ulong s_stackLba;
@@ -414,86 +413,6 @@ internal static unsafe class Program
         }
     }
 
-    private static void CommandDevRun(string executable, byte* argument)
-    {
-        uint devIndex = Ascii.ParseUInt32(argument);
-        int dev = Syscall.OpenDevice(0xFFFFFFFFu, devIndex);
-        if (dev < 0)
-        {
-            Syscall.Print("DeviceOpen failed: ");
-            Syscall.PrintInt64(dev);
-            Syscall.Print("\n");
-            return;
-        }
-
-        int pid = SpawnWithHandles(executable, dev, -1);
-        if (pid < 0)
-        {
-            Syscall.Print("spawn failed: ");
-            Syscall.PrintInt64(pid);
-            Syscall.Print("\n");
-            Syscall.Close(dev);
-            return;
-        }
-
-        WaitAndReportExit(pid);
-    }
-
-    private static void CheckAssertion(string name, bool condition)
-    {
-        if (!condition) s_testFailures++;
-        Syscall.Print(condition ? "  ok   " : "  FAIL ");
-        Syscall.Print(name);
-        Syscall.Print("\n");
-    }
-
-    private static void CommandSelfTest()
-    {
-        byte* rawEmpty = stackalloc byte[8];
-        var empty = (SpawnHandleEntry*)rawEmpty;
-        byte* childCmd = stackalloc byte[32];
-        Ascii.Copy("child.elf one two", childCmd, 32);
-
-        int pid = SpawnProcess(childCmd, empty, 0);
-        CheckAssertion("spawn child.elf", pid >= 0);
-        if (pid >= 0)
-        {
-            Syscall.WaitForProcess(pid);
-            HandleInfoRecord info = default;
-            Syscall.HandleInfo(pid, &info);
-            CheckAssertion("exit code 42 verified", info.Data0 == 1 && info.Data1 == 42);
-            Syscall.Close(pid);
-        }
-
-        byte* spinCmd = stackalloc byte[16];
-        Ascii.Copy("spin.elf", spinCmd, 16);
-        pid = SpawnProcess(spinCmd, empty, 0);
-
-        if (pid >= 0)
-        {
-            Syscall.Sleep(50);
-            HandleInfoRecord info = default;
-            Syscall.HandleInfo(pid, &info);
-            CheckAssertion("spin.elf active", info.Data0 == 0);
-            CheckAssertion("kill process", Syscall.KillProcess(pid) == 0);
-            Syscall.WaitForProcess(pid);
-            Syscall.HandleInfo(pid, &info);
-            CheckAssertion("process killed", info.Data0 == 2);
-            Syscall.Close(pid);
-        }
-
-        CheckAssertion("quota exceeded refused", SpawnProcess(childCmd, empty, 0, quotaPages: 1_000_000) == (int)KernelResult.QuotaExceeded);
-
-        pid = SpawnProcess(childCmd, empty, 0, quotaPages: 64);
-        CheckAssertion("minimum quota executes child", pid >= 0);
-        if (pid >= 0)
-        {
-            Syscall.WaitForProcess(pid);
-            Syscall.Close(pid);
-        }
-
-        Syscall.Print("selftest done\n");
-    }
 
     private static void CommandStack(byte* args)
     {
@@ -586,22 +505,6 @@ internal static unsafe class Program
         Syscall.Close(pid);
     }
 
-    private static void CommandSliceTool(byte* args, string executable)
-    {
-        if (s_blockMaster < 0) { Syscall.Print("start block stack first\n"); return; }
-
-        ulong lba = Ascii.ParseUInt32(args);
-        ulong count = Ascii.ParseUInt32(SkipToNextNumber(args));
-
-        int sliceChannel = -1;
-        int rc = BlockClient.Open(s_blockMaster, out BlockClient bc);
-        if (rc >= 0) rc = bc.CreateSlice(lba, count, writable: false, out sliceChannel);
-        if (rc < 0) { Syscall.Print("slice failed\n"); return; }
-
-        int pid = SpawnWithHandles(executable, sliceChannel, -1);
-        if (pid < 0) { Syscall.Close(sliceChannel); return; }
-        WaitAndReportExit(pid);
-    }
 
     private static void CommandFs(byte* args)
     {
@@ -664,20 +567,16 @@ internal static unsafe class Program
 
             if (Ascii.Equals(lineBuffer, "help"))
             {
-                Syscall.Print("  ls [path]  cat <path>  run <path>  clear  selftest  devs  devprobe <n>\n  stack <n> <part> [w]  stackdown  killsvc <blkd|fatd>  blkcat <lba> <cnt>\n  blkbench <lba> <cnt>  fs <cmd>  parts <dev>  exit\n");
+                Syscall.Print("  ls [path]  cat <path>  run <path>  clear  devs\n  stack <n> <part> [w]  stackdown  fs <cmd>  parts <dev>  exit\n");
             }
             else if (Ascii.Equals(lineBuffer, "ls")) CommandLs(lineBuffer + 2);
             else if (Ascii.StartsWith(lineBuffer, "ls ")) CommandLs(lineBuffer + 3);
             else if (Ascii.StartsWith(lineBuffer, "cat ")) CommandCat(lineBuffer + 4);
             else if (Ascii.StartsWith(lineBuffer, "run ")) CommandRun(lineBuffer + 4);
             else if (Ascii.Equals(lineBuffer, "clear")) Syscall.ClearConsole();
-            else if (Ascii.Equals(lineBuffer, "selftest")) CommandSelfTest();
             else if (Ascii.Equals(lineBuffer, "devs") || Ascii.Equals(lineBuffer, "lsdev")) CommandDevices();
-            else if (Ascii.StartsWith(lineBuffer, "devprobe ")) CommandDevRun("devprobe.elf", lineBuffer + 9);
             else if (Ascii.StartsWith(lineBuffer, "stack ")) CommandStack(lineBuffer + 6);
             else if (Ascii.Equals(lineBuffer, "stackdown")) TeardownStack();
-            else if (Ascii.StartsWith(lineBuffer, "blkcat ")) CommandSliceTool(lineBuffer + 7, "blkcat.elf");
-            else if (Ascii.StartsWith(lineBuffer, "blkbench ")) CommandSliceTool(lineBuffer + 9, "blkbench.elf");
             else if (Ascii.StartsWith(lineBuffer, "fs ")) CommandFs(lineBuffer + 3);
             else if (Ascii.StartsWith(lineBuffer, "parts ")) CommandPartitionList(lineBuffer + 6);
             else if (Ascii.Equals(lineBuffer, "exit")) Syscall.Exit(0);

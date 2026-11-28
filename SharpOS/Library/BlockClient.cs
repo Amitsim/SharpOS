@@ -65,7 +65,7 @@ public unsafe struct BlockClient
         client.BufferHandle = -1;
 
         var req = new BlockRequest { Tag = ++s_nextTag };
-        int rc = RpcChannel.Call(channel, (uint)BlockOperation.Info, in req, out BlockReply rep);
+        int rc = ChannelRPC.Call(channel, (uint)BlockOperation.Info, in req, out BlockReply rep);
         if (rc < 0) return rc;
         if (rep.Status < 0) return rep.Status;
 
@@ -89,7 +89,7 @@ public unsafe struct BlockClient
         }
 
         var req = new BlockRequest { Tag = ++s_nextTag };
-        rc = RpcChannel.Call(Channel, (uint)BlockOperation.Register, in req, handle, out BlockReply rep, out int extra);
+        rc = ChannelRPC.Call(Channel, (uint)BlockOperation.Register, in req, handle, out BlockReply rep, out int extra);
         if (extra >= 0) Syscall.Close(extra);
 
         if (rc < 0 || rep.Status < 0)
@@ -110,7 +110,7 @@ public unsafe struct BlockClient
         if (BufferId < 0) return 0;
 
         var req = new BlockRequest { Tag = ++s_nextTag, BufferId = (uint)BufferId };
-        int rc = RpcChannel.Call(Channel, (uint)BlockOperation.Unregister, in req, out BlockReply rep);
+        int rc = ChannelRPC.Call(Channel, (uint)BlockOperation.Unregister, in req, out BlockReply rep);
         if (rc < 0) return rc;
         if (rep.Status < 0) return rep.Status;
 
@@ -131,7 +131,7 @@ public unsafe struct BlockClient
     public int Flush()
     {
         var req = new BlockRequest { Tag = ++s_nextTag };
-        int rc = RpcChannel.Call(Channel, (uint)BlockOperation.Flush, in req, out BlockReply rep);
+        int rc = ChannelRPC.Call(Channel, (uint)BlockOperation.Flush, in req, out BlockReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -146,7 +146,7 @@ public unsafe struct BlockClient
             Offset = writable ? SliceWritableFlag : 0u,
         };
 
-        int rc = RpcChannel.Call(Channel, (uint)BlockOperation.Slice, in req, sendHandle: -1, out BlockReply rep, out int handle);
+        int rc = ChannelRPC.Call(Channel, (uint)BlockOperation.Slice, in req, sendHandle: -1, out BlockReply rep, out int handle);
         if (rc < 0) return rc;
         if (rep.Status < 0)
         {
@@ -170,7 +170,7 @@ public unsafe struct BlockClient
             Offset = byteOffset,
         };
 
-        int rc = RpcChannel.Call(Channel, (uint)op, in req, out BlockReply rep);
+        int rc = ChannelRPC.Call(Channel, (uint)op, in req, out BlockReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 }

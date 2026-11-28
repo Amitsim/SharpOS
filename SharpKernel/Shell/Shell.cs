@@ -2,8 +2,8 @@ using SharpKernel.Boot;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Devices;
-using SharpKernel.Processes;
 using SharpKernel.Memory;
+using SharpKernel.Processes;
 
 public static unsafe partial class Shell
 {
@@ -20,24 +20,6 @@ public static unsafe partial class Shell
             int n = ReadLine(line, MaxLineLength);
             Execute(line, n);
         }
-    }
-
-    public static void Run(string command)
-    {
-        Execute(command);
-        Run();
-    }
-
-    public static void Execute(string command)
-    {
-        int n = command.Length < MaxLineLength - 1 ? command.Length : MaxLineLength - 1;
-        char* line = stackalloc char[MaxLineLength];
-        for (int i = 0; i < n; i++)
-        {
-            line[i] = command[i];
-        }
-        line[n] = '\0';
-        Execute(line, n);
     }
 
     private static void PutChar(char c)
@@ -101,29 +83,11 @@ public static unsafe partial class Shell
 
         if (Equals(cmd, n, "help")) PrintHelp();
         else if (Equals(cmd, n, "clear")) KernelConsole.Clear();
-        else if (Equals(cmd, n, "mem")) PrintMemorySummary();
-        else if (Equals(cmd, n, "memmap")) PrintMemoryMap();
-        else if (Equals(cmd, n, "pmm")) PrintPmmStats();
-        else if (Equals(cmd, n, "pmmtest")) RunPmmTest();
         else if (Equals(cmd, n, "gop")) PrintGopInfo();
-        else if (Equals(cmd, n, "heap")) PrintHeapStats();
-        else if (Equals(cmd, n, "heaptest")) RunHeapTest();
-        else if (Equals(cmd, n, "acpi")) Acpi.Dump();
-        else if (Equals(cmd, n, "madt")) Acpi.DumpMadt();
         else if (Equals(cmd, n, "apic")) PrintApicInfo();
-        else if (Equals(cmd, n, "pci")) PciBus.Dump();
-        else if (Equals(cmd, n, "pciusb")) PciBus.DumpUsb();
         else if (Equals(cmd, n, "stack")) PrintStackInfo();
-        else if (Equals(cmd, n, "paging")) PrintPagingInfo();
-        else if (Equals(cmd, n, "pagetest")) RunPagingTest();
-        else if (Equals(cmd, n, "ps")) PrintThreadList();
-        else if (Equals(cmd, n, "ipitest")) RunIpiTest();
-        else if (Equals(cmd, n, "smp")) PrintSmpInfo();
-        else if (Equals(cmd, n, "tlbtest")) RunTlbTest();
-        else if (Equals(cmd, n, "freq")) Clock.MeasureEffectiveFrequency();
-        else if (Equals(cmd, n, "ticktest")) RunTickTest();
-        else if (Equals(cmd, n, "pcidtest")) RunPcidTest();
-        else if (Equals(cmd, n, "threadtest")) RunThreadTest();
+        else if (Equals(cmd, n, "scan")) ScanRawScancodes();
+        else if (Equals(cmd, n, "init")) InitLauncher.Run();
         else if (Equals(cmd, n, "reboot"))
         {
             KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -132,18 +96,6 @@ public static unsafe partial class Shell
         {
             KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
         }
-        else if (Equals(cmd, n, "scan")) ScanRawScancodes();
-        else if (Equals(cmd, n, "init")) InitLauncher.Run();
-        else if (Equals(cmd, n, "ring3test")) RunRing3Test();
-        else if (Equals(cmd, n, "ring3crash")) RunRing3Crash();
-        else if (Equals(cmd, n, "ring3two")) RunRing3Two(killSecond: false);
-        else if (Equals(cmd, n, "ring3kill")) RunRing3Two(killSecond: true);
-        else if (Equals(cmd, n, "ring3io")) RunRing3Io();
-        else if (Equals(cmd, n, "ring3rings")) RunRing3Rings();
-        else if (Ring3Tests.Handle(cmd, n)) { }
-        else if (HandleTests.Dispatch(cmd, n)) { }
-        else if (Stress.Handle(cmd, n)) { }
-        else if (Perf.Handle(cmd, n)) { }
         else
         {
             KernelConsole.Write("  unknown command (try 'help')\n");
@@ -152,13 +104,7 @@ public static unsafe partial class Shell
 
     private static void PrintHelp()
     {
-        KernelConsole.Write("  help       clear     mem       memmap    pmm       pmmtest   gop\n");
-        KernelConsole.Write("  scan       reboot    shutdown  heap      heaptest  acpi      madt\n");
-        KernelConsole.Write("  apic       pci       pciusb    stack     paging\n");
-        KernelConsole.Write("  pagetest   ps        ipitest   smp       tlbtest   freq      ticktest\n");
-        KernelConsole.Write("  pcidtest   stress    burn      storm     killall   faulttest panictest\n");
-        KernelConsole.Write("  threadtest ring3test ring3crash ring3two ring3kill ring3io   ring3rings\n");
-        KernelConsole.Write("  init       perf [fb|con|all]\n");
+        KernelConsole.Write("  help  clear  init  apic  stack  gop  scan  reboot  shutdown\n");
     }
 
     private static void PrintGopInfo()

@@ -1,10 +1,7 @@
 // PCI configuration space access via ECAM (MCFG) with legacy 0xCF8/0xCFC fallback.
 
-using SharpKernel.Boot;
-using SharpKernel.Console;
 using SharpKernel.Cpu;
 using SharpKernel.Memory;
-using SharpKernel.Text;
 
 namespace SharpKernel.Devices;
 
@@ -200,8 +197,6 @@ internal static unsafe class PciBus
 {
     private const uint XhciClassCode = 0x0C0330;
 
-    private static uint s_printedLines;
-
     public static bool UsesEcam { get; private set; }
     public static uint FunctionCount { get; private set; }
     public static uint UsbControllerCount { get; private set; }
@@ -256,33 +251,35 @@ internal static unsafe class PciBus
     /// <summary>Scans all PCI buses, updates controller counts, and returns the total function count.</summary>
     public static uint Scan()
     {
-        Walk(usbOnly: false, print: false, pause: false);
-        return FunctionCount;
-    }
+        FunctionCount = 0;
+        UsbControllerCount = 0;
+        XhciControllerCount = 0;
+        HasXhciController = false;
 
-    /// <summary>Prints all discovered PCI functions to the kernel console.</summary>
-    public static void Dump()
-    {
-        KernelConsole.Write("  config access: ");
-        KernelConsole.Write(UsesEcam ? "ECAM (MCFG)\n" : "legacy 0xCF8/0xCFC\n");
-        Walk(usbOnly: false, print: true, pause: !BootHandoff.HasBootServicesExited);
-        KernelConsole.Write("  ");
-        KernelConsole.WriteDecimal(FunctionCount);
-        KernelConsole.Write(" functions, ");
-        KernelConsole.WriteDecimal(UsbControllerCount);
-        KernelConsole.Write(" USB controllers (");
-        KernelConsole.WriteDecimal(XhciControllerCount);
-        KernelConsole.Write(" xHCI)\n");
-    }
-
-    /// <summary>Prints detailed BAR and capability information for discovered USB host controllers.</summary>
-    public static void DumpUsb()
-    {
-        Walk(usbOnly: true, print: true, pause: !BootHandoff.HasBootServicesExited);
-        if (UsbControllerCount == 0)
+        foreach (PciAddress fn in EnumerateFunctions())
         {
-            KernelConsole.Write("  no USB controllers found\n");
+            uint cc = fn.ReadConfiguration32(PciConfigurationRegister.ClassRevision);
+            uint cls = cc >> 24;
+            uint sub = (cc >> 16) & 0xFF;
+            uint pif = (cc >> 8) & 0xFF;
+
+            FunctionCount++;
+            if (cls == 0x0C && sub == 0x03)
+            {
+                UsbControllerCount++;
+                if (pif == 0x30)
+                {
+                    XhciControllerCount++;
+                    if (!HasXhciController)
+                    {
+                        HasXhciController = true;
+                        FirstXhciAddress = fn;
+                    }
+                }
+            }
         }
+
+        return FunctionCount;
     }
 
     /// <summary>Finds the <paramref name="index"/>-th xHCI USB 3.0 controller on the PCI bus.</summary>
@@ -302,12 +299,6 @@ internal static unsafe class PciBus
         return false;
     }
 
-    internal static void WriteHexDigits(uint value, int digits)
-    {
-        char* buffer = stackalloc char[10];
-        Ascii.FormatHexDigits(value, buffer, digits);
-        KernelConsole.WriteRaw(buffer);
-    }
 
     private static uint* GetEcamPointer(uint bus, uint device, uint function, uint offset)
     {
@@ -326,240 +317,4 @@ internal static unsafe class PciBus
         return null;
     }
 
-    private static void Walk(bool usbOnly, bool print, bool pause)
-    {
-        FunctionCount = 0;
-        UsbControllerCount = 0;
-        XhciControllerCount = 0;
-        s_printedLines = 0;
-        HasXhciController = false;
-
-        foreach (PciAddress fn in EnumerateFunctions())
-        {
-            uint id = fn.ReadConfiguration32(PciConfigurationRegister.VendorDeviceId);
-            uint cc = fn.ReadConfiguration32(PciConfigurationRegister.ClassRevision);
-            uint cls = cc >> 24;
-            uint sub = (cc >> 16) & 0xFF;
-            uint pif = (cc >> 8) & 0xFF;
-            bool isUsb = cls == 0x0C && sub == 0x03;
-
-            FunctionCount++;
-            if (isUsb)
-            {
-                UsbControllerCount++;
-                if (pif == 0x30)
-                {
-                    XhciControllerCount++;
-                    if (!HasXhciController)
-                    {
-                        HasXhciController = true;
-                        FirstXhciAddress = fn;
-                    }
-                }
-            }
-
-            if (!print || (usbOnly && !isUsb))
-            {
-                continue;
-            }
-
-            PrintFunctionLine(fn, id, cc, cls, sub, pif, pause);
-            if (usbOnly)
-            {
-                PrintUsbDetails(fn, pif);
-                AdvanceLine(pause);
-                AdvanceLine(pause);
-                AdvanceLine(pause);
-            }
-        }
-    }
-
-    private static void PrintFunctionLine(PciAddress fn, uint id, uint cc, uint cls, uint sub, uint pif, bool pause)
-    {
-        KernelConsole.Write("  ");
-        WriteHexDigits(fn.Bus, 2); KernelConsole.Write(":");
-        WriteHexDigits(fn.Device, 2); KernelConsole.Write(".");
-        WriteHexDigits(fn.Function, 1); KernelConsole.Write(" ");
-        WriteHexDigits(id & 0xFFFF, 4); KernelConsole.Write(":");
-        WriteHexDigits(id >> 16, 4); KernelConsole.Write(" ");
-        WriteHexDigits(cc >> 24, 2);
-        WriteHexDigits((cc >> 16) & 0xFF, 2); KernelConsole.Write(".");
-        WriteHexDigits((cc >> 8) & 0xFF, 2); KernelConsole.Write(" ");
-
-        string vendor = GetVendorName(id & 0xFFFF);
-        KernelConsole.Write(vendor);
-        for (int pad = vendor.Length; pad < 13; pad++)
-        {
-            KernelConsole.Write(" ");
-        }
-
-        KernelConsole.Write(GetClassName(cls, sub, pif));
-        KernelConsole.Write("\n");
-        AdvanceLine(pause);
-    }
-
-    private static void PrintUsbDetails(PciAddress fn, uint progIf)
-    {
-        uint cmd = fn.ReadConfiguration32(PciConfigurationRegister.CommandStatus);
-        uint bar0 = fn.ReadConfiguration32(PciConfigurationRegister.Bar0);
-
-        KernelConsole.Write("    bar0 : ");
-        ulong bar = 0;
-        bool isMemory = (bar0 & 1) == 0;
-        if (!isMemory)
-        {
-            KernelConsole.Write("I/O ");
-            KernelConsole.WriteHex(bar0 & 0xFFFFFFFCUL);
-        }
-        else
-        {
-            uint type = (bar0 >> 1) & 3;
-            bar = bar0 & 0xFFFFFFF0UL;
-            if (type == 2)
-            {
-                bar |= (ulong)fn.ReadConfiguration32(0x14) << 32;
-            }
-            KernelConsole.WriteHex(bar);
-            KernelConsole.Write(type == 2 ? "  (64-bit mem)" : "  (32-bit mem)");
-        }
-        KernelConsole.Write("\n");
-
-        if (isMemory && progIf == 0x30)
-        {
-            PageResult rc = BootHandoff.HasBootServicesExited
-                ? PageTables.MapMmio(new PhysicalAddress(bar), 0x10000)
-                : PageResult.NotReady;
-
-            if (rc == PageResult.Ok)
-            {
-                byte* regs = (byte*)bar;
-                uint cap0 = Mmio.ReadUInt32(regs, 0);
-                uint hcs1 = Mmio.ReadUInt32(regs, 4);
-                KernelConsole.Write("    regs : caplen "); KernelConsole.WriteDecimal(cap0 & 0xFF);
-                KernelConsole.Write("  hciversion "); KernelConsole.WriteHex(cap0 >> 16);
-                KernelConsole.Write("  slots "); KernelConsole.WriteDecimal(hcs1 & 0xFF);
-                KernelConsole.Write("  ports "); KernelConsole.WriteDecimal(hcs1 >> 24);
-                KernelConsole.Write("\n");
-            }
-            else
-            {
-                KernelConsole.WriteDecLine("    regs : map failed rc=", (uint)rc);
-            }
-        }
-
-        uint interruptLine = fn.ReadConfiguration32(PciConfigurationRegister.InterruptLine);
-        KernelConsole.Write("    cmd  : "); WriteHexDigits(cmd & 0xFFFF, 4);
-        KernelConsole.Write((cmd & 2) != 0 ? " mem-decode" : " NO-mem-decode");
-        KernelConsole.Write((cmd & 4) != 0 ? " bus-master" : " NO-bus-master");
-        KernelConsole.Write("   irq line "); KernelConsole.WriteDecimal(interruptLine & 0xFF);
-        KernelConsole.Write(" pin "); KernelConsole.WriteDecimal((interruptLine >> 8) & 0xFF);
-        KernelConsole.Write("\n");
-
-        KernelConsole.Write("    caps :");
-        if (((cmd >> 16) & 0x10) != 0)
-        {
-            uint pointer = fn.ReadConfiguration32(PciConfigurationRegister.CapabilitiesPointer) & 0xFC;
-            for (int guard = 0; guard < 48 && pointer >= 0x40; guard++)
-            {
-                uint header = fn.ReadConfiguration32(pointer);
-                KernelConsole.Write(" ");
-                PrintCapabilityName(header & 0xFF);
-                pointer = (header >> 8) & 0xFC;
-            }
-        }
-        KernelConsole.Write("\n");
-    }
-
-    private static void AdvanceLine(bool pause)
-    {
-        s_printedLines++;
-        if (pause && s_printedLines % 22 == 0)
-        {
-            KernelConsole.Write("  -- press a key --");
-            KernelConsole.ReadKeyBlocking();
-            KernelConsole.Write("\r                  \r");
-        }
-    }
-
-    private static void PrintCapabilityName(uint capId)
-    {
-        switch (capId)
-        {
-            case 0x01: KernelConsole.Write("PM"); break;
-            case 0x05: KernelConsole.Write("MSI"); break;
-            case 0x10: KernelConsole.Write("PCIe"); break;
-            case 0x11: KernelConsole.Write("MSI-X"); break;
-            default: WriteHexDigits(capId, 2); break;
-        }
-    }
-
-    private static string GetVendorName(uint vendorId) => vendorId switch
-    {
-        0x8086 => "Intel",
-        0x1022 => "AMD",
-        0x1002 => "AMD/ATI",
-        0x10DE => "NVIDIA",
-        0x10EC => "Realtek",
-        0x14C3 => "MediaTek",
-        0x168C => "Atheros",
-        0x17CB => "Qualcomm",
-        0x14E4 => "Broadcom",
-        0x1B36 or 0x1AF4 => "Red Hat/QEMU",
-        0x1234 => "QEMU",
-        0x144D => "Samsung",
-        0x15B7 => "SanDisk",
-        0x1987 => "Phison",
-        0x1C5C => "SK hynix",
-        0x1E0F => "KIOXIA",
-        0x2646 => "Kingston",
-        0x1217 => "O2 Micro",
-        _ => "",
-    };
-
-    private static string GetUsbControllerName(uint progIf) => progIf switch
-    {
-        0x00 => "USB UHCI",
-        0x10 => "USB OHCI",
-        0x20 => "USB EHCI",
-        0x30 => "USB xHCI",
-        0xFE => "USB device port",
-        _ => "USB",
-    };
-
-    private static string GetClassName(uint cls, uint sub, uint progIf) => ((cls << 8) | sub) switch
-    {
-        0x0100 => "SCSI storage",
-        0x0101 => "IDE controller",
-        0x0106 => "SATA controller",
-        0x0108 => "NVMe controller",
-        0x0200 => "Ethernet",
-        0x0280 => "network (other)",
-        0x0300 => "VGA display",
-        0x0302 => "3D display",
-        0x0403 => "HD audio",
-        0x0600 => "host bridge",
-        0x0601 => "ISA/LPC bridge",
-        0x0604 => "PCI-PCI bridge",
-        0x0805 => "SD host",
-        0x0C03 => GetUsbControllerName(progIf),
-        0x0C05 => "SMBus",
-        _ => cls switch
-        {
-            0x01 => "storage",
-            0x02 => "network",
-            0x03 => "display",
-            0x04 => "multimedia",
-            0x05 => "memory controller",
-            0x06 => "bridge",
-            0x07 => "communication",
-            0x08 => "system peripheral",
-            0x09 => "input device",
-            0x0B => "processor",
-            0x0C => "serial bus",
-            0x0D => "wireless",
-            0x10 => "encryption",
-            0x11 => "signal processing",
-            _ => "device",
-        },
-    };
 }

@@ -288,7 +288,7 @@ internal static unsafe partial class Program
     {
         if (c->State != 1) return;
         var reply = new FileSystemReply { Tag = tag, Status = status, Arg0 = a0, Arg1 = a1 };
-        int rc = Syscall.SendChannel(c->Slot, &reply, sizeof(FileSystemReply), op | RpcChannel.ReplyFlag, attachedHandle, 0);
+        int rc = Syscall.SendChannel(c->Slot, &reply, sizeof(FileSystemReply), op | ChannelRPC.ReplyFlag, attachedHandle, 0);
         if (rc < 0) c->State = 2;
     }
 
@@ -586,7 +586,7 @@ internal static unsafe partial class Program
 
         var reply = new FileSystemReply { Tag = request->Tag, Status = 0 };
         int rc = c->State == 1
-            ? Syscall.SendChannel(c->Slot, &reply, sizeof(FileSystemReply), (uint)FileSystemOperation.Connect | RpcChannel.ReplyFlag, clientSlot)
+            ? Syscall.SendChannel(c->Slot, &reply, sizeof(FileSystemReply), (uint)FileSystemOperation.Connect | ChannelRPC.ReplyFlag, clientSlot)
             : (int)KernelResult.Closed;
 
         if (rc < 0)

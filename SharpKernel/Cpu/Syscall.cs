@@ -44,44 +44,6 @@ internal static unsafe class Syscall
         if (nr == DoorbellWaitNumber) return RingDispatcher.RingDoorbell(wait: true);
         if (nr == DoorbellNumber) return RingDispatcher.RingDoorbell(wait: false);
 
-        if (nr == 0)
-        {
-            KernelConsole.WriteDecLine("  [ring3] exit, thread ", (uint)Scheduler.Current->Id);
-            Scheduler.Exit();
-        }
-
-        if (nr == 3)
-        {
-            Perf.Report = a1;
-            KernelConsole.Write("  [ring3] thread "); KernelConsole.WriteDecimal((uint)Scheduler.Current->Id);
-            KernelConsole.Write(": "); KernelConsole.WriteDecimal((uint)a1); KernelConsole.Write(" cycles\n");
-            return 0;
-        }
-
-        if (nr == 1 || nr == 2)
-        {
-            KernelConsole.Write("  [ring3] thread "); KernelConsole.WriteDecimal((uint)Scheduler.Current->Id);
-            KernelConsole.Write(nr == 1 ? " PASS, read back " : " FAIL, read back ");
-            KernelConsole.WriteHex(a1); KernelConsole.Write("\n");
-            return 0;
-        }
-
-        if (nr == 4)
-        {
-            KernelConsole.Write("  [ring3] thread "); KernelConsole.WriteDecimal((uint)Scheduler.Current->Id);
-            KernelConsole.Write(": info page, ticks advanced "); KernelConsole.WriteDecimal((uint)a1);
-            KernelConsole.Write(", screen "); KernelConsole.WriteDecimal((uint)a2);
-            KernelConsole.Write("x"); KernelConsole.WriteDecimal((uint)a3); KernelConsole.Write("\n");
-            return 0;
-        }
-
-        if (nr == 5)
-        {
-            KernelConsole.Write("  [ring3] thread "); KernelConsole.WriteDecimal((uint)Scheduler.Current->Id);
-            KernelConsole.Write(": bad channel index caught, avail "); KernelConsole.WriteHex(a1); KernelConsole.Write("\n");
-            return 0;
-        }
-
         KernelConsole.WriteDecLine("  [ring3] unknown syscall ", (uint)nr);
         return 0xFFFFFFFFFFFFFFFFUL;
     }

@@ -78,7 +78,7 @@ internal static unsafe class Program
             s_clients[clientIndex].Slot,
             &reply,
             sizeof(BlockReply),
-            op | RpcChannel.ReplyFlag,
+            op | ChannelRPC.ReplyFlag,
             attachedHandle,
             rightsMask: 0);
 

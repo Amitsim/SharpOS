@@ -113,17 +113,6 @@ internal static unsafe class Keyboard
         IsIrqMode = enabled;
     }
 
-    /// <summary>Polls the PS/2 keyboard for <paramref name="ticks"/> ticks during early boot testing.</summary>
-    public static void LiveTest(uint ticks)
-    {
-        ulong t0 = Processor.Ticks;
-        while (Processor.Ticks - t0 < ticks)
-        {
-            Poll();
-            Processor.Pause();
-        }
-    }
-
     internal static void RecordEvent(bool isDown, uint key, uint mods)
     {
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))

@@ -57,17 +57,16 @@ unsafe class Program
             !FramebufferConsole.Initialize(gop))
         {
             KernelConsole.Write("no usable GOP, refusing to exit boot services\n");
-            Shell.Run();
+            KernelConsole.HaltForever();
         }
 
         KernelConsole.Write("Framebuffer console online.\n");
-        FramebufferConsole.DrawColorBars();
 
         // Physical memory allocator
         if (!PhysicalMemoryAllocator.Initialize(systemTable->BootServices))
         {
             KernelConsole.Write("physical memory allocator initialization FAILED\n");
-            Shell.Run();
+            KernelConsole.HaltForever();
         }
 
         KernelConsole.Write("pmm arena: ");
@@ -79,19 +78,19 @@ unsafe class Program
         if (!Locks.Initialize())
         {
             KernelConsole.Write("locks initialization FAILED\n");
-            Shell.Run();
+            KernelConsole.HaltForever();
         }
 
         if (!Processor.Prepare(systemTable->BootServices))
         {
             KernelConsole.Write("cpu prepare FAILED\n");
-            Shell.Run();
+            KernelConsole.HaltForever();
         }
 
         if (!KernelHeap.Initialize(4096)) // 16 MiB
         {
             KernelConsole.Write("kernel heap initialization FAILED\n");
-            Shell.Run();
+            KernelConsole.HaltForever();
         }
 
         KernelConsole.Write("heap: ");
@@ -134,18 +133,12 @@ unsafe class Program
             KernelConsole.Write("initrd: none\n");
         }
 
-        KernelConsole.Write("\nPress any key to ExitBootServices (Esc = shell instead)...\n");
-        EfiInputKey key = KernelConsole.ReadKeyBlocking();
-        if (key.ScanCode == EfiScanCode.Escape)
-        {
-            Shell.Run();
-        }
 
         KernelConsole.Write("exiting boot services...\n");
         if (!BootHandoff.ExitBootServices(systemTable))
         {
             KernelConsole.Write("ExitBootServices FAILED\n");
-            Shell.Run();
+            KernelConsole.HaltForever();
         }
 
         // ================= UEFI boot services are gone =================
@@ -163,7 +156,6 @@ unsafe class Program
         KernelConsole.Write("\n");
 
         Processor.Sti();
-        Processor.Int3();
 
         if (Processor.CheckTimer())
         {
@@ -271,8 +263,6 @@ unsafe class Program
 
         KernelConsole.Write(PageTables.IsPcidEnabled ? "tlb: PGE + PCID\n" : "tlb: PGE\n");
         Smp.Start();
-
-        Keyboard.LiveTest(10);
 
         InitLauncher.Run();
         Shell.Run();

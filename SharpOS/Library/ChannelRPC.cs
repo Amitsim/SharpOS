@@ -5,7 +5,7 @@ using SharpKernel.Abi;
 
 namespace SharpOS;
 
-public static unsafe class RpcChannel
+public static unsafe class ChannelRPC
 {
     public const uint ReplyFlag = 0x80;
 

@@ -882,38 +882,6 @@ internal static unsafe class Scheduler
         return killed;
     }
 
-    /// <summary>Retrieves the ID and state of the thread at enumeration <paramref name="index"/>.</summary>
-    public static bool TryGetInfo(uint index, out ulong id, out ThreadState state)
-    {
-        id = 0;
-        state = default;
-        if (!IsReady) return false;
-
-        using (Locks.Scheduler.Enter())
-        {
-            Thread* found = null;
-            uint currentIdx = 0;
-            Thread* cursor = s_allThreads;
-
-            do
-            {
-                if (currentIdx == index) { found = cursor; break; }
-                currentIdx++;
-                cursor = cursor->Next;
-            } while (cursor != s_allThreads);
-
-            if (found == null && currentIdx == index)
-            {
-                found = Processor.BootstrapProcessor->Idle;
-            }
-
-            if (found == null) return false;
-            id = found->Id;
-            state = found->State;
-            return true;
-        }
-    }
-
     /// <summary>Halts all processors, displays a kernel panic message, and stops execution forever.</summary>
     public static void Panic(string message)
     {

@@ -604,28 +604,6 @@ internal static unsafe class PageTables
         }
     }
 
-    /// <summary>Walks the kernel page tables for <paramref name="virtualAddress"/> and prints each level entry.</summary>
-    public static void DumpPageWalk(VirtualAddress virtualAddress)
-    {
-        ulong v = virtualAddress.Value;
-        ulong e4 = KernelPml4.ToPointer<ulong>()[(v >> 39) & 511];
-        KernelConsole.WriteHexLine("  pml4e ", e4);
-        if ((e4 & PresentBit) == 0) return;
-
-        ulong e3 = ((ulong*)(e4 & AddressMask4Kb))[(v >> 30) & 511];
-        KernelConsole.WriteHexLine("  pdpte ", e3);
-        if ((e3 & PresentBit) == 0 || (e3 & LargePageBit) != 0) return;
-
-        ulong e2 = ((ulong*)(e3 & AddressMask4Kb))[(v >> 21) & 511];
-        KernelConsole.WriteHexLine("  pde   ", e2);
-        if ((e2 & PresentBit) == 0 || (e2 & LargePageBit) != 0) return;
-
-        ulong e1 = ((ulong*)(e2 & AddressMask4Kb))[(v >> 12) & 511];
-        KernelConsole.WriteHexLine("  pte   ", e1);
-        KernelConsole.Write("  cr3 "); KernelConsole.WriteHex(Processor.ReadCr3());
-        KernelConsole.Write(" pml4 "); KernelConsole.WriteHex(KernelPml4.Value); KernelConsole.Write("\n");
-    }
-
     // ------------------------------------------------------------ Private Helpers
 
     private static PageResult MapLocked(PhysicalAddress pml4, VirtualAddress virtualAddress, PhysicalAddress physicalAddress, PageTableFlags flags)
