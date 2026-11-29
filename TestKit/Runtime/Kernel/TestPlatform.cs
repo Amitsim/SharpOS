@@ -22,7 +22,7 @@ internal static unsafe class TestPlatform
 
     public static void PutChar(char c)
     {
-        Processor.WritePortByte(0xE9, (byte)c);
+        Processor.WritePortByte(0xE9, (byte)c); // QEMU's debug console port
         s_line[s_lineLength++] = c;
         if (c == '\n' || s_lineLength == 256) Flush();
     }
@@ -39,7 +39,7 @@ internal static unsafe class TestPlatform
     public static void Finish(bool pass)
     {
         Flush();
-        Processor.WritePortByte(0xF4, pass ? (byte)0 : (byte)1);
+        Processor.WritePortByte(0xF4, pass ? (byte)0 : (byte)1); // QEMU's isa-debug-exit device to quit the VM
     }
 
     public static void Panic(string message) => Scheduler.Panic(message);

@@ -432,6 +432,64 @@ internal static unsafe class PciDevices
         }
     }
 
+    private static bool ResetVirtioLocked(PciDevice* device)
+    {
+        if ((device->VendorDeviceId & 0xFFFF) != 0x1AF4) return false;
+        if (((device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) >> 16) & 0x10) == 0) return false;
+
+        // Locate the common configuration capability (vendor cap 0x09, cfg_type 1)
+        uint pointer = device->Address.ReadConfiguration32(PciConfigurationRegister.CapabilitiesPointer) & 0xFC;
+        uint bar = 0, offset = 0;
+        bool found = false;
+
+        for (int guard = 0; guard < 48 && pointer >= 0x40; guard++)
+        {
+            uint header = device->Address.ReadConfiguration32(pointer);
+            if ((header & 0xFF) == 0x09 && (header >> 24) == 1)
+            {
+                bar = device->Address.ReadConfiguration32(pointer + 4) & 0xFF;
+                offset = device->Address.ReadConfiguration32(pointer + 8);
+                found = true;
+                break;
+            }
+            pointer = (header >> 8) & 0xFC;
+        }
+
+        if (!found || bar >= PciDevice.BarCount) return false;
+        if (device->BarPhysicalAddresses[bar] == 0 || (ulong)offset + 0x38 > device->BarSizes[bar]) return false;
+
+        if (device->ResetAlias.IsZero)
+        {
+            // Map only the page holding the common cfg (virtio BARs are usually BAR4, not BAR0)
+            device->ResetAlias = PageTables.MapMmioAlias(
+                new PhysicalAddress(device->BarPhysicalAddresses[bar] + (offset & ~0xFFFu)),
+                PhysicalMemoryAllocator.PageSize);
+        }
+
+        if (device->ResetAlias.IsZero) return false;
+
+        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
+        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
+
+        byte* status = device->ResetAlias.ToPointer<byte>() + (offset & 0xFFF) + 0x14; // device_status
+        *status = 0;
+        Mmio.CompilerBarrier();
+
+        TscDeadline deadline = TscDeadline.AfterMilliseconds(1000);
+        bool resetCompleted = true;
+        while (*status != 0)
+        {
+            if (deadline.IsExpired) { resetCompleted = false; break; }
+            Processor.Pause();
+        }
+
+        device->Address.WriteConfiguration32(
+            PciConfigurationRegister.CommandStatus,
+            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
+
+        return resetCompleted;
+    }
+
     private static bool QuiesceLocked(PciDevice* device)
     {
         uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
@@ -446,6 +504,7 @@ internal static unsafe class PciDevices
 
         if (device->ClassCode == PciClassNvme) return ResetNvmeControllerLocked(device);
         if (device->ClassCode == PciClassXhci) return ResetXhciControllerLocked(device);
+        if ((device->VendorDeviceId & 0xFFFF) == 0x1AF4) return ResetVirtioLocked(device);
         return false;
     }
 
@@ -733,6 +792,28 @@ internal static unsafe class PciDevices
         }
 
         return UserMemory.CopyToUser(process->PageMapAddress, userInfoAddress, &info, (ulong)sizeof(DeviceInfoRecord))
+            ? KernelResult.Ok
+            : KernelResult.Fault;
+    }
+
+    public static KernelResult ReadConfig(Process* process, ulong deviceSlot, ulong offset, VirtualAddress userValueAddress)
+    {
+        if (!process->Handles.TryGet(deviceSlot, HandleKind.Device, HandleRights.Map, out Handle* deviceHandle, out KernelResult error))
+        {
+            return error;
+        }
+
+        if (offset >= 256 || (offset & 3) != 0) return KernelResult.OutOfRange;
+        if (!UserMemory.IsWritable(process->PageMapAddress, userValueAddress, 4)) return KernelResult.Fault;
+
+        PciDevice* device = deviceHandle->AsDevice();
+        uint value;
+        using (Locks.DeviceTable.Enter())
+        {
+            value = device->Address.ReadConfiguration32((uint)offset);
+        }
+
+        return UserMemory.CopyToUser(process->PageMapAddress, userValueAddress, &value, 4)
             ? KernelResult.Ok
             : KernelResult.Fault;
     }

@@ -297,6 +297,7 @@ internal static unsafe class RingDispatcher
             RingOperation.ClearConsole => ClearConsole(),
             RingOperation.OpenDevice => PciDevices.Open(process, sqe.Arg0, sqe.Arg1, sqe.Arg2),
             RingOperation.GetDeviceInfo => (int)PciDevices.GetInfo(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
+            RingOperation.GetDeviceConfig => (int)PciDevices.ReadConfig(process, sqe.Arg0, sqe.Arg1, new VirtualAddress(sqe.Arg2)),
             RingOperation.OpenDeviceBar => PciDevices.OpenBar(process, sqe.Arg0, sqe.Arg1),
             RingOperation.SetDeviceControl => (int)PciDevices.Control(process, sqe.Arg0, sqe.Arg1),
             RingOperation.GetDeviceList => PciDevices.List(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),

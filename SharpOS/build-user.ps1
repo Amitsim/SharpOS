@@ -30,26 +30,64 @@ if (-not $lld -or -not (Test-Path $lld)) { throw "lld.exe not found next to bfla
 $obj = Join-Path $Out "obj"
 New-Item -ItemType Directory -Force $Out | Out-Null
 New-Item -ItemType Directory -Force $obj | Out-Null
+Get-ChildItem $Out -Filter *.elf -ErrorAction SilentlyContinue | Remove-Item -Force
 
 $abiDir = Join-Path (Split-Path $root -Parent) "Shared"
-$sharedDirs = @($abiDir, (Join-Path $root "Shared"), (Join-Path $root "Lib")) | Where-Object { Test-Path $_ }
+$sharedDirs = @($abiDir, (Join-Path $root "Shared"), (Join-Path $root "Lib"), (Join-Path $root "Library")) |
+    Where-Object { Test-Path $_ }
 $sharedFiles = @(foreach ($d in $sharedDirs) {
-    Get-ChildItem $d -Filter *.cs | ForEach-Object { $_.FullName }
+    Get-ChildItem $d -Filter *.cs -Recurse |
+        Where-Object { $_.FullName -notmatch '\\(obj|bin)\\' } |
+        ForEach-Object { $_.FullName }
 })
 
-foreach ($dir in Get-ChildItem "$root\Programs" -Directory) {
-    $name = $dir.Name.ToLower()
-    $csFiles = @(Get-ChildItem $dir.FullName -Filter *.cs -Recurse | ForEach-Object { $_.FullName })
-    if ($csFiles.Count -eq 0) { continue }
+# Discover all user-space executables regardless of folder layout
+$appFiles = @(Get-ChildItem $root -Filter *.cs -Recurse | Where-Object {
+    $rel = $_.FullName.Substring($root.Length).TrimStart('\', '/')
+    $rel -notmatch '^(obj|bin|Shared|Lib|Library)(\\|/)' -and
+    ($Config -eq 'Test' -or $rel -notmatch '^Tests(\\|/)')
+})
+
+$entryFiles = @($appFiles | Where-Object {
+    (Get-Content $_.FullName -Raw) -match '\bstatic\s+void\s+Main\s*\('
+})
+
+$targets = @()
+foreach ($group in ($entryFiles | Group-Object DirectoryName)) {
+    if ($group.Count -eq 1) {
+        # Folder-grouped driver/service (e.g. Drivers\Virtio, Drivers\Nvme, Services\Fat32)
+        $csFiles = @($appFiles | Where-Object { $_.DirectoryName -eq $group.Name } | ForEach-Object { $_.FullName })
+        $targets += [pscustomobject]@{ Entry = $group.Group[0]; Files = $csFiles }
+    } else {
+        # Multiple standalone programs in one folder (e.g. Programs\Init.cs, Programs\NetTool.cs)
+        foreach ($ef in $group.Group) {
+            $targets += [pscustomobject]@{ Entry = $ef; Files = @($ef.FullName) }
+        }
+    }
+}
+
+$seenNames = @{}
+foreach ($t in $targets) {
+    $raw = Get-Content $t.Entry.FullName -Raw
+    if ($raw -match 'namespace\s+SharpOS\.([A-Za-z0-9_]+)\s*[;{]') {
+        $name = $matches[1].ToLower()
+    } else {
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($t.Entry.Name).ToLower()
+    }
+
+    if ($seenNames.ContainsKey($name)) {
+        throw "Duplicate target name '$name' from $($t.Entry.FullName) and $($seenNames[$name])"
+    }
+    $seenNames[$name] = $t.Entry.FullName
 
     $o = Join-Path $obj "$name.o"
     $elf = Join-Path $Out "$name.elf"
     Remove-Item $o, $elf -ErrorAction SilentlyContinue
 
-    Write-Host "bflat: $($dir.Name)" -ForegroundColor Cyan
-    $compileArgs = @("build", "-c", "--os:linux", "--arch:x64", "--stdlib:zero", "--no-pie", "-Os", "-o", $o) + $sharedFiles + $csFiles
+    Write-Host "bflat: $name ($($t.Entry.Name))" -ForegroundColor Cyan
+    $compileArgs = @("build", "-c", "--os:linux", "--arch:x64", "--stdlib:zero", "--no-pie", "-Os", "-o", $o) + $sharedFiles + $t.Files
     & $bflat @compileArgs
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $o)) { throw "bflat failed for $($dir.Name)" }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $o)) { throw "bflat failed for $name" }
 
     Write-Host "link: $name.elf" -ForegroundColor Cyan
     $linkArgs = @(

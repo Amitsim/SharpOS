@@ -49,6 +49,7 @@ public enum RingOperation : uint
     UnmapDma = 42,
     OpenInputSink = 43,
     PostInputEvent = 44,
+    GetDeviceConfig = 45,
 }
 
 public static class MemoryLayout

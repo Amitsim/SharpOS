@@ -181,7 +181,7 @@ internal static unsafe class Program
         Syscall.HandleInfo(processHandle, &info);
 
         Syscall.Print(info.Data0 == 1 ? "exited, code " : "killed, code ");
-        Syscall.PrintInt64((long)info.Data1);
+        Syscall.PrintInt64((long)info.Data1);   
         Syscall.Print("\n");
         Syscall.Close(processHandle);
     }
@@ -553,6 +553,42 @@ internal static unsafe class Program
         Syscall.Close(sink);
     }
 
+    private static void CommandNet(byte* args)
+    {
+        uint devIndex = Ascii.ParseUInt32(args);
+        byte* rest = SkipToNextNumber(args);
+        while (*rest == (byte)' ') rest++;
+
+        int dev = Syscall.OpenDevice(0x020000, devIndex); // network controller class
+        if (dev < 0) { Syscall.Print("no such network device\n"); return; }
+
+        int pair = Syscall.CreateChannel();
+        if (pair < 0) { Syscall.Close(dev); return; }
+
+        int m0 = pair & 0xFFFF;
+        int m1 = pair >> 16;
+
+        int netd = SpawnWithHandles("netd.elf", dev, m1);
+        if (netd < 0)
+        {
+            Syscall.Print("netd failed\n");
+            Syscall.Close(dev); Syscall.Close(m0); Syscall.Close(m1);
+            return;
+        }
+
+        byte* line = stackalloc byte[160];
+        int len = Ascii.Copy("nettool.elf ", line, 160);
+        for (int i = 0; rest[i] != 0 && len < 158; i++) line[len++] = rest[i];
+        line[len] = 0;
+
+        int tool = SpawnWithHandles(line, m0, -1); // m0 is moved: when the tool exits, netd sees Closed and exits
+        if (tool < 0) { Syscall.Print("nettool failed\n"); Syscall.Close(m0); }
+        else WaitAndReportExit(tool);
+
+        Syscall.WaitForProcess(netd);
+        Syscall.Close(netd);
+    }
+
     private static void Main()
     {
         Syscall.Print("init: online, type help for available commands\n");
@@ -571,6 +607,7 @@ internal static unsafe class Program
             }
             else if (Ascii.Equals(lineBuffer, "ls")) CommandLs(lineBuffer + 2);
             else if (Ascii.StartsWith(lineBuffer, "ls ")) CommandLs(lineBuffer + 3);
+            else if (Ascii.StartsWith(lineBuffer, "net ")) CommandNet(lineBuffer + 4);
             else if (Ascii.StartsWith(lineBuffer, "cat ")) CommandCat(lineBuffer + 4);
             else if (Ascii.StartsWith(lineBuffer, "run ")) CommandRun(lineBuffer + 4);
             else if (Ascii.Equals(lineBuffer, "clear")) Syscall.ClearConsole();

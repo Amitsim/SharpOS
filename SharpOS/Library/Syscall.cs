@@ -108,6 +108,9 @@ internal static unsafe class Syscall
     public static int GetDeviceInfo(int deviceHandle, DeviceInfoRecord* record) =>
         Call(RingOperation.GetDeviceInfo, (ulong)deviceHandle, (ulong)record);
 
+    public static int GetDeviceConfig(int deviceHandle, uint offset, uint* value) =>
+        Call(RingOperation.GetDeviceConfig, (ulong)deviceHandle, offset, (ulong)value);
+
     public static int OpenDeviceBar(int deviceHandle, int barIndex) =>
         Call(RingOperation.OpenDeviceBar, (ulong)deviceHandle, (ulong)barIndex);
 
