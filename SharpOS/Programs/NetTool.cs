@@ -82,7 +82,7 @@ internal static unsafe class Program
 
     private static void SendArpRequest(ref NetClient client)
     {
-        byte* f = client.TxBuffer(0);
+        byte* f = stackalloc byte[60];
         for (int i = 0; i < 60; i++) f[i] = 0;
 
         for (int i = 0; i < 6; i++) { f[i] = 0xFF; f[6 + i] = client.Mac[i]; }
@@ -95,7 +95,7 @@ internal static unsafe class Program
         f[28] = 10; f[29] = 0; f[30] = 2; f[31] = 15;   // sender 10.0.2.15
         f[38] = 10; f[39] = 0; f[40] = 2; f[41] = 2;    // target 10.0.2.2 (QEMU gateway)
 
-        int rc = client.Send(0, 60);
+        int rc = client.SendFrame(f, 60);
         if (rc < 0) Fail("send", rc);
         Syscall.Print("arp who-has 10.0.2.2 sent\n");
     }

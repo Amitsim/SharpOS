@@ -14,6 +14,7 @@ public enum HandleKind : uint
     Device = 6,
     Irq = 7,
     InputSink = 8,
+    Timer = 9,
 }
 public enum HandleRights : uint
 {

@@ -254,6 +254,10 @@ internal unsafe struct HandleTable
             case HandleKind.Irq:
                 copy.AsIrq()->CancelWait(owner);
                 break;
+
+            case HandleKind.Timer:
+                copy.AsTimer()->Release(owner);
+                break;
         }
     }
 
@@ -353,6 +357,10 @@ internal unsafe struct HandleTable
                 InterruptObject* irq = handle->AsIrq();
                 record.Data0 = irq->Vector;
                 record.Data1 = irq->PendingCount;
+                break;
+
+            case HandleKind.Timer:
+                record.Data0 = handle->AsTimer()->IsFired;
                 break;
         }
 

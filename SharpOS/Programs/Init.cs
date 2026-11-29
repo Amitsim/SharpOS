@@ -12,6 +12,10 @@ internal static unsafe class Program
     private static int s_fsMaster = -1;
     private static int s_blkdPid = -1;
     private static int s_fatdPid = -1;
+    private static int s_netMaster = -1;
+    private static int s_sockMaster = -1;
+    private static int s_netdPid = -1;
+    private static int s_netstackPid = -1;
 
     private static uint s_inputSlot;
     private static bool s_hasInput;
@@ -589,6 +593,114 @@ internal static unsafe class Program
         Syscall.Close(netd);
     }
 
+    private static int LaunchNetStack()
+    {
+        int rc = NetClient.Connect(s_netMaster, out int nicChan);
+        if (rc < 0)
+        {
+            Syscall.Print("netd connect failed\n");
+            return rc;
+        }
+
+        int pair = Syscall.CreateChannel();
+        if (pair < 0) { Syscall.Close(nicChan); return pair; }
+        int s0 = pair & 0xFFFF;
+        int s1 = pair >> 16;
+
+        int pid = SpawnWithHandles("netstack.elf", nicChan, s1);
+        if (pid < 0)
+        {
+            Syscall.Print("netstack failed\n");
+            Syscall.Close(nicChan); Syscall.Close(s0); Syscall.Close(s1);
+            return pid;
+        }
+
+        s_sockMaster = s0;
+        s_netstackPid = pid;
+        return 0;
+    }
+
+    private static void CommandNetUp(byte* args)
+    {
+        if (s_netdPid >= 0 || s_netstackPid >= 0)
+        {
+            Syscall.Print("net stack already active: run netdown first\n");
+            return;
+        }
+
+        uint devIndex = *args == 0 ? 0u : Ascii.ParseUInt32(args);
+        int dev = Syscall.OpenDevice(0x020000, devIndex);
+        if (dev < 0) { Syscall.Print("no such network device\n"); return; }
+
+        int pair = Syscall.CreateChannel();
+        if (pair < 0) { Syscall.Close(dev); return; }
+        int m0 = pair & 0xFFFF;
+        int m1 = pair >> 16;
+
+        int netd = SpawnWithHandles("netd.elf", dev, m1);
+        if (netd < 0)
+        {
+            Syscall.Print("netd failed\n");
+            Syscall.Close(dev); Syscall.Close(m0); Syscall.Close(m1);
+            return;
+        }
+
+        s_netMaster = m0;
+        s_netdPid = netd;
+
+        if (LaunchNetStack() < 0)
+        {
+            CommandNetDown();
+            return;
+        }
+
+        Syscall.Print("netstack started\n");
+    }
+
+    private static void CommandNetDown()
+    {
+        if (s_sockMaster >= 0) { Syscall.Close(s_sockMaster); s_sockMaster = -1; }
+        if (s_netstackPid >= 0) { Syscall.WaitForProcess(s_netstackPid); Syscall.Close(s_netstackPid); s_netstackPid = -1; }
+        if (s_netMaster >= 0) { Syscall.Close(s_netMaster); s_netMaster = -1; }
+        if (s_netdPid >= 0) { Syscall.WaitForProcess(s_netdPid); Syscall.Close(s_netdPid); s_netdPid = -1; }
+        Syscall.Print("net stack down\n");
+    }
+
+    private static void CommandNetRestart()
+    {
+        if (s_netMaster < 0) { Syscall.Print("run netup first\n"); return; }
+        if (s_sockMaster >= 0) { Syscall.Close(s_sockMaster); s_sockMaster = -1; }
+        if (s_netstackPid >= 0)
+        {
+            Syscall.KillProcess(s_netstackPid);
+            Syscall.WaitForProcess(s_netstackPid);
+            Syscall.Close(s_netstackPid);
+            s_netstackPid = -1;
+        }
+
+        if (LaunchNetStack() == 0)
+        {
+            Syscall.Print("netstack restarted\n");
+        }
+    }
+
+    private static void CommandSock(byte* args)
+    {
+        if (s_sockMaster < 0) { Syscall.Print("start netstack first (netup)\n"); return; }
+
+        int rc = SockClient.NewConnection(s_sockMaster, out int clientChannel);
+        if (rc < 0) { Syscall.Print("connect failed\n"); return; }
+
+        byte* line = stackalloc byte[160];
+        int len = Ascii.Copy("socktool.elf ", line, 160);
+        for (int i = 0; args[i] != 0 && len < 158; i++) line[len++] = args[i];
+        line[len] = 0;
+
+        int pid = SpawnWithHandles(line, clientChannel, -1);
+        if (pid < 0) { Syscall.Close(clientChannel); return; }
+        WaitAndReportExit(pid);
+    }
+
     private static void Main()
     {
         Syscall.Print("init: online, type help for available commands\n");
@@ -603,11 +715,16 @@ internal static unsafe class Program
 
             if (Ascii.Equals(lineBuffer, "help"))
             {
-                Syscall.Print("  ls [path]  cat <path>  run <path>  clear  devs\n  stack <n> <part> [w]  stackdown  fs <cmd>  parts <dev>  exit\n");
+                Syscall.Print("  ls [path]  cat <path>  run <path>  clear  devs\n  stack <n> <part> [w]  stackdown  fs <cmd>  parts <dev>\n  netup [n]  netdown  netrestart  sock <cmd>  net <n> <cmd>  exit\n");
             }
             else if (Ascii.Equals(lineBuffer, "ls")) CommandLs(lineBuffer + 2);
             else if (Ascii.StartsWith(lineBuffer, "ls ")) CommandLs(lineBuffer + 3);
             else if (Ascii.StartsWith(lineBuffer, "net ")) CommandNet(lineBuffer + 4);
+            else if (Ascii.Equals(lineBuffer, "netup")) CommandNetUp(lineBuffer + 5);
+            else if (Ascii.StartsWith(lineBuffer, "netup ")) CommandNetUp(lineBuffer + 6);
+            else if (Ascii.Equals(lineBuffer, "netdown")) CommandNetDown();
+            else if (Ascii.Equals(lineBuffer, "netrestart")) CommandNetRestart();
+            else if (Ascii.StartsWith(lineBuffer, "sock ")) CommandSock(lineBuffer + 5);
             else if (Ascii.StartsWith(lineBuffer, "cat ")) CommandCat(lineBuffer + 4);
             else if (Ascii.StartsWith(lineBuffer, "run ")) CommandRun(lineBuffer + 4);
             else if (Ascii.Equals(lineBuffer, "clear")) Syscall.ClearConsole();

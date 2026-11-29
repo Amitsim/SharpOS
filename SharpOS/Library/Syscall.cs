@@ -195,6 +195,13 @@ internal static unsafe class Syscall
     public static int Sleep(ulong milliseconds) =>
         Call(RingOperation.Sleep, milliseconds);
 
+    public static int CreateTimer() =>
+        Call(RingOperation.CreateTimer);
+
+    /// <summary>Arms a one-shot timer (0 disarms). A fired timer makes WaitAny on its slot ready until the next SetTimer.</summary>
+    public static int SetTimer(int timerHandle, ulong milliseconds) =>
+        Call(RingOperation.SetTimer, (ulong)timerHandle, milliseconds);
+
     public static int Yield() =>
         Call(RingOperation.Yield);
 

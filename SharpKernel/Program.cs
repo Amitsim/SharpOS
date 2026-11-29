@@ -256,6 +256,14 @@ unsafe class Program
             KernelConsole.HaltForever();
         }
 
+        if (!TimerObject.Initialize())
+        {
+            KernelConsole.Write("timer object pool initialization FAILED\n");
+            KernelConsole.HaltForever();
+        }
+
+        Scheduler.Create((void*)(delegate*<ulong, void>)&TimerObject.ThreadMain, 0);
+
         KernelConsole.Write("scheduler running, input thread started\n");
         Clock.Initialize();
         PageTables.EnablePcid();

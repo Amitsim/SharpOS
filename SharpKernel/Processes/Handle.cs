@@ -38,6 +38,7 @@ internal unsafe struct Handle
     public readonly ProcessReference* AsProcessReference() => (ProcessReference*)_object;
     public readonly PciDevice* AsDevice() => (PciDevice*)_object;
     public readonly InterruptObject* AsIrq() => (InterruptObject*)_object;
+    public readonly TimerObject* AsTimer() => (TimerObject*)_object;
 
     public static Handle CreateChannel(Channel* channel, uint side, HandleRights rights) => new()
     {
@@ -84,5 +85,13 @@ internal unsafe struct Handle
     {
         Kind = HandleKind.InputSink,
         Rights = rights,
+    };
+
+    public static Handle CreateTimer(TimerObject* timer, uint generation, HandleRights rights) => new()
+    {
+        Kind = HandleKind.Timer,
+        Rights = rights,
+        Generation = generation,
+        _object = timer,
     };
 }

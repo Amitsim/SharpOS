@@ -69,6 +69,7 @@ internal static unsafe class WaitAny
         HandleKind.Channel => handle->HasRights(HandleRights.Receive) ? KernelResult.Ok : KernelResult.NoCapability,
         HandleKind.Process => handle->HasRights(HandleRights.Wait) ? KernelResult.Ok : KernelResult.NoCapability,
         HandleKind.Irq => handle->HasRights(HandleRights.Wait) ? KernelResult.Ok : KernelResult.NoCapability,
+        HandleKind.Timer => handle->HasRights(HandleRights.Wait) ? KernelResult.Ok : KernelResult.NoCapability,
         _ => KernelResult.WrongType,
     };
 
@@ -77,6 +78,7 @@ internal static unsafe class WaitAny
         HandleKind.Channel => handle->AsChannel()->ArmOrCheckReady(process, handle->Side),
         HandleKind.Process => handle->AsProcessReference()->ArmOrCheckReady(process),
         HandleKind.Irq => handle->AsIrq()->ArmOrCheckReady(process, handle->Generation),
+        HandleKind.Timer => handle->AsTimer()->ArmOrCheckReady(process, handle->Generation),
         _ => (int)KernelResult.WrongType,
     };
 }

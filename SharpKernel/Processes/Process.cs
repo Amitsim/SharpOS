@@ -194,6 +194,10 @@ internal unsafe struct Process
                     case HandleKind.Channel:
                         handle->AsChannel()->CancelWait(self, handle->Side);
                         break;
+
+                    case HandleKind.Timer:
+                        handle->AsTimer()->CancelWait(self);
+                        break;
                 }
             }
         }

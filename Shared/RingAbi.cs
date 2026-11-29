@@ -50,6 +50,8 @@ public enum RingOperation : uint
     OpenInputSink = 43,
     PostInputEvent = 44,
     GetDeviceConfig = 45,
+    CreateTimer = 46,
+    SetTimer = 47,
 }
 
 public static class MemoryLayout
