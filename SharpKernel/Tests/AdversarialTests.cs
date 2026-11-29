@@ -1280,7 +1280,7 @@ public unsafe partial struct SmpTortureTests
         int silentSlot = p1 >> 16;
         int wokenSlot = p2 >> 16;
 
-        MultiWaitState* state = (MultiWaitState*)Scope.Alloc((ulong)sizeof(MultiWaitState));
+        MultiWaitState* state = Scope.Allocate<MultiWaitState>();
         Assert.NotNull(state);
         state->ChannelB = _proc->Handles[wokenSlot].AsChannel();
         state->Done = 0;

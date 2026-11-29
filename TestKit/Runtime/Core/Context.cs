@@ -74,8 +74,10 @@ internal static unsafe class Scope
         d->Fn = fn; d->Arg = arg;
     }
 
+    public static T* Allocate<T>() where T : unmanaged => (T*)Allocate((ulong)sizeof(T));
+
     /// <summary>Zeroed allocation that is freed automatically at the end of the test.</summary>
-    public static void* Alloc(ulong size)
+    public static void* Allocate(ulong size)
     {
         void* p = TestPlatform.Alloc(size);
         if (p != null) Defer(&FreeThunk, p);

@@ -101,7 +101,7 @@ public unsafe partial struct ChannelTests
         Assert.True(pair >= 0);
         int c1 = pair >> 16;
 
-        ulong* state = (ulong*)Scope.Alloc(16);
+        ulong* state = Scope.Allocate<ulong>();
         Assert.NotNull(state);
         state[0] = (ulong)_proc->Handles[c1].AsChannel();
         state[1] = 0;
