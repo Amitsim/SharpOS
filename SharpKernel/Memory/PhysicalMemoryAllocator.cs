@@ -261,11 +261,23 @@ internal static unsafe class PhysicalMemoryAllocator
 
     private static void MarkRangeFree(PhysicalAddress address, ulong pageCount)
     {
+        if (address.IsZero || pageCount == 0)
+            return;
+
         ulong startFrame = address.PageNumber;
+
+        if (startFrame >= TotalFrames)
+            return;
+
+        ulong maxCount = TotalFrames - startFrame;
+        if (pageCount > maxCount)
+            pageCount = maxCount;
+
+        const ulong minUsableFrame = OneMiB / PageSize;
         for (ulong i = 0; i < pageCount; i++)
         {
             ulong frame = startFrame + i;
-            if (frame == 0 || frame >= TotalFrames)
+            if (frame < minUsableFrame)
             {
                 continue;
             }

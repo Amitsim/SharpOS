@@ -220,7 +220,7 @@ internal unsafe struct ProcessReference
             return (int)KernelResult.Invalid;
         }
 
-        if (process->ChargedPages + childQuota > process->PageQuota)
+        if (childQuota > process->PageQuota || process->ChargedPages > process->PageQuota - childQuota)
         {
             return (int)KernelResult.QuotaExceeded;
         }
