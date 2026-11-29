@@ -65,17 +65,31 @@ internal unsafe struct Process
         return s_exitRecords != null;
     }
 
+    private static bool TryReserveLiveSlot()
+    {
+        using (Locks.Registry.Enter())
+        {
+            if (LiveCount >= ProcessReference.MaxProcesses) return false;
+            LiveCount++;
+            return true;
+        }
+    }
+
     /// <summary>Allocates a new process, initializes its handle table, address space, and ring buffers.</summary>
     public static Process* Create()
     {
+        if (!TryReserveLiveSlot()) return null;
+
         if (!KernelHeap.TryAllocateZeroed(out Process* process))
         {
+            AdjustLiveCount(delta: -1);
             return null;
         }
 
         if (!process->Handles.Initialize())
         {
             KernelHeap.Free(process);
+            AdjustLiveCount(delta: -1);
             return null;
         }
 
@@ -84,6 +98,7 @@ internal unsafe struct Process
         {
             process->Handles.Dispose();
             KernelHeap.Free(process);
+            AdjustLiveCount(delta: -1);
             return null;
         }
 
@@ -97,11 +112,11 @@ internal unsafe struct Process
             process->Handles.Dispose();
             PageTables.FreeAddressSpace(process->PageMapAddress);
             KernelHeap.Free(process);
+            AdjustLiveCount(delta: -1);
             return null;
         }
 
-        AdjustLiveCount(delta: 1);
-
+        // (live slot already reserved above; Destroy() releases it)
         if (!RingDispatcher.Attach(process))
         {
             process->Destroy();

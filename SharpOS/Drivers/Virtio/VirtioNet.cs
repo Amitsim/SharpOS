@@ -298,9 +298,11 @@ public unsafe struct VirtioNet
     {
         fixed (VirtioNet* n = &net)
         {
-            if (PopUsed(&n->Tx, out uint head, out _))
+            while (PopUsed(&n->Tx, out uint head, out _))
             {
-                slot = n->RxSlots + head / 2;
+                uint local = head >> 1;
+                if ((head & 1) != 0 || local >= n->TxSlots) continue;   // not a chain head we posted
+                slot = n->RxSlots + local;
                 return true;
             }
         }
@@ -314,9 +316,10 @@ public unsafe struct VirtioNet
     {
         fixed (VirtioNet* n = &net)
         {
-            if (PopUsed(&n->Rx, out uint head, out uint total))
+            while (PopUsed(&n->Rx, out uint head, out uint total))
             {
-                slot = head / 2;
+                if ((head & 1) != 0 || (head >> 1) >= n->RxSlots) continue;
+                slot = head >> 1;
                 length = total > HeaderLength ? total - HeaderLength : 0;
                 if (length > SlotSize) length = SlotSize;
                 return true;

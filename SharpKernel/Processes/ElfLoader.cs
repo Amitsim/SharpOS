@@ -239,6 +239,8 @@ internal static unsafe class ElfLoader
         Process* process = Process.Create();
         if (process == null) { error = ElfError.OutOfMemory; return 0; }
 
+        byte* rawSavedHandles = stackalloc byte[(int)launch.HandleCount * sizeof(Handle)];
+        var savedHandles = (Handle*)rawSavedHandles;
         ulong processId = process->Id;
         processRef = process->Reference;
         Processor.Xadd(&process->Reference->RefCount, 1u);
@@ -262,10 +264,9 @@ internal static unsafe class ElfLoader
             }
             else if (launch.HandleKinds[k] == 3)
             {
-                HandleTable.Transfer(
-                    launch.Parent->Handles.GetPointer(launch.ParentSlots[k]),
-                    process->Handles.GetPointer(k),
-                    (HandleRights)launch.ParentMasks[k]);
+                Handle* src = launch.Parent->Handles.GetPointer(launch.ParentSlots[k]);
+                savedHandles[k] = *src;
+                HandleTable.Transfer(src, process->Handles.GetPointer(k), (HandleRights)launch.ParentMasks[k]);
             }
         }
 
@@ -285,7 +286,7 @@ internal static unsafe class ElfLoader
             for (ulong pageVa = lo; pageVa < hi; pageVa += PhysicalMemoryAllocator.PageSize)
             {
                 PhysicalAddress frame = process->MapNewPage(new VirtualAddress(pageVa), writable, executable);
-                if (frame.IsZero) { error = ElfError.OutOfMemory; process->Destroy(); return 0; }
+                if (frame.IsZero) { error = ElfError.OutOfMemory; DestroyAndReturnHandles(process, in launch, savedHandles); return 0; }
 
                 ulong chunkStart = pageVa > vAddr ? pageVa : vAddr;
                 ulong chunkEnd = pageVa + PhysicalMemoryAllocator.PageSize;
@@ -297,7 +298,7 @@ internal static unsafe class ElfLoader
                     if (!ReadExact(file, pOff + (chunkStart - vAddr), dest, (uint)(chunkEnd - chunkStart)))
                     {
                         error = ElfError.FileReadFailed;
-                        process->Destroy();
+                        DestroyAndReturnHandles(process, in launch, savedHandles);
                         return 0;
                     }
                 }
@@ -313,7 +314,7 @@ internal static unsafe class ElfLoader
             for (uint i = 0; i < TlsPages; i++)
             {
                 PhysicalAddress frame = process->MapNewPage(new VirtualAddress(TlsVa + i * 4096UL), writable: true, executable: false);
-                if (frame.IsZero) { error = ElfError.OutOfMemory; process->Destroy(); return 0; }
+                if (frame.IsZero) { error = ElfError.OutOfMemory; DestroyAndReturnHandles(process, in launch, savedHandles); return 0; }
                 tlsFrames[i] = frame;
             }
 
@@ -333,7 +334,7 @@ internal static unsafe class ElfLoader
                 if (!ReadExact(file, tlsOffset + bytesDone, dest, (uint)take))
                 {
                     error = ElfError.FileReadFailed;
-                    process->Destroy();
+                    DestroyAndReturnHandles(process, in launch, savedHandles);
                     return 0;
                 }
                 bytesDone += take;
@@ -348,7 +349,7 @@ internal static unsafe class ElfLoader
         for (uint i = 0; i < StackPages; i++)
         {
             PhysicalAddress frame = process->MapNewPage(new VirtualAddress(StackLow + i * 4096UL), writable: true, executable: false);
-            if (frame.IsZero) { error = ElfError.OutOfMemory; process->Destroy(); return 0; }
+            if (frame.IsZero) { error = ElfError.OutOfMemory; DestroyAndReturnHandles(process, in launch, savedHandles); return 0; }
             if (i == StackPages - 1) topStackFrame = frame;
         }
 
@@ -363,7 +364,7 @@ internal static unsafe class ElfLoader
         if (StackTop - entryRsp > 4096)
         {
             error = ElfError.BadCommandLine;
-            process->Destroy();
+            DestroyAndReturnHandles(process, in launch, savedHandles);
             return 0;
         }
 
@@ -389,7 +390,7 @@ internal static unsafe class ElfLoader
             if (inputChannel == null)
             {
                 error = ElfError.OutOfMemory;
-                process->Destroy();
+                DestroyAndReturnHandles(process, in launch, savedHandles);
                 return 0;
             }
         }
@@ -399,11 +400,27 @@ internal static unsafe class ElfLoader
         {
             error = ElfError.ThreadCreateFailed;
             InputRouter.ReleaseUnused(inputChannel);
-            process->Destroy();
+            DestroyAndReturnHandles(process, in launch, savedHandles);
             return 0;
         }
 
         return processId;
+    }
+
+    // A failed spawn must not close handles that were moved out of the parent: give them back.
+    private static void DestroyAndReturnHandles(Process* process, in ElfLaunch launch, Handle* saved)
+    {
+        for (uint k = 0; k < launch.HandleCount; k++)
+        {
+            if (launch.HandleKinds[k] != 3) continue;
+
+            if (saved[k].Kind == HandleKind.Channel || saved[k].Kind == HandleKind.Device)
+            {
+                *process->Handles.GetPointer(k) = default;                         // don't let Destroy close it
+                *launch.Parent->Handles.GetPointer(launch.ParentSlots[k]) = saved[k];  // original rights restored
+            }
+        }
+        process->Destroy();
     }
 
     private static bool ReadExact(Handle* file, ulong fileOffset, byte* destination, uint length)

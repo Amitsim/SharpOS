@@ -128,7 +128,8 @@ internal static unsafe class Smp
         *(ulong*)(p + DataEntry) = (ulong)(void*)(delegate*<void>)&ApEntry;
         *(ulong*)(p + DataCr3) = PageTables.KernelPml4.Value;
         *(ulong*)(p + DataCr0) = Processor.ReadCr0();
-        *(uint*)(p + DataCr4) = (uint)(Processor.ReadCr4() & ~(1UL << 17));
+        *(uint*)(p + DataCr4) = (uint)(Processor.ReadCr4() &
+            ~((1UL << 17) | (1UL << 20) | (1UL << 21) | (1UL << 11)));
         ((ulong*)(p + 0x1000))[0] = PageTables.KernelPml4.ToPointer<ulong>()[0];
     }
 

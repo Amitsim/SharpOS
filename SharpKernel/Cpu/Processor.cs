@@ -342,6 +342,32 @@ internal static unsafe class Processor
         return true;
     }
 
+    private const ulong IstStackPages = 4;
+
+    // TSS IST1..IST3 live at +0x24, +0x2C, +0x34
+    private static bool AllocateIstStacks(ulong tssPhysical)
+    {
+        for (ulong i = 0; i < 3; i++)
+        {
+            if (!KernelStack.TryAllocate(IstStackPages, out _, out PhysicalAddress top)) return false;
+            *(ulong*)(tssPhysical + 0x24 + i * 8) = top.Value;
+        }
+        return true;
+    }
+
+    private static void SetIdtIst(int vector, byte ist) =>
+        *((byte*)s_idtPage + vector * 16 + 4) = ist;
+
+    /// <summary>Gives the BSP dedicated #DF/NMI/#MC stacks. Needs paging up (guard pages).</summary>
+    internal static bool EnableIst()
+    {
+        if (!AllocateIstStacks(s_tssPage)) return false;   // TSS first, then the gates
+        SetIdtIst(8, 1);    // #DF
+        SetIdtIst(2, 2);    // NMI
+        SetIdtIst(18, 3);   // #MC
+        return true;
+    }
+
     internal static bool BuildApplicationProcessorTables(PerCpu* cpu)
     {
         PhysicalAddress gdt = PhysicalMemoryAllocator.AllocatePage();
@@ -355,6 +381,13 @@ internal static unsafe class Processor
 
         PhysicalMemoryAllocator.ZeroPages(gdt, 1);
         PhysicalMemoryAllocator.ZeroPages(tss, 1);
+
+        if (!AllocateIstStacks(tss.Value))
+        {
+            PhysicalMemoryAllocator.Free(gdt, 1);
+            PhysicalMemoryAllocator.Free(tss, 1);
+            return false;
+        }
 
         ulong* src = (ulong*)s_gdtPage;
         ulong* dst = gdt.ToPointer<ulong>();
@@ -423,6 +456,7 @@ internal static unsafe class Processor
         EnableSyscallAndNx();
         RemapLegacyPic();
         StartPit(100);
+        EnableCr4Hardening();
     }
 
     internal static void InitializeAp(PerCpu* cpu)
@@ -437,6 +471,20 @@ internal static unsafe class Processor
         {
             WriteCr4(ReadCr4() | (1UL << 17));
         }
+        EnableCr4Hardening();
+    }
+
+    private static void EnableCr4Hardening()
+    {
+        uint* r = stackalloc uint[4];
+        Cpuid(0, r);
+        if (r[0] < 7) return;                 // no leaf 7
+
+        Cpuid(7, r);                          // subleaf 0
+        ulong cr4 = ReadCr4();
+        if ((r[1] & (1u << 7)) != 0) cr4 |= 1UL << 20;   // SMEP
+        if ((r[2] & (1u << 2)) != 0) cr4 |= 1UL << 11;   // UMIP
+        WriteCr4(cr4);
     }
 
     private static void EnableSyscallAndNx()

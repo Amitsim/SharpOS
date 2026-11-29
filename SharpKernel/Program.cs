@@ -193,6 +193,9 @@ unsafe class Program
 
     static void Kernel()
     {
+        if (!Processor.EnableIst())
+            KernelConsole.Write("WARNING: IST stacks unavailable\n");
+
         ulong freed = BootHandoff.ReclaimBootServicesMemory();
         KernelConsole.Write("reclaimed ");
         KernelConsole.WriteDecimal((uint)(freed / 256));
