@@ -1,13 +1,25 @@
 <Project>
-  <PropertyGroup>
-    <TestKitTarget Condition="'$(TestKitTarget)' == ''">Kernel</TestKitTarget>
-    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
-    <CompilerGeneratedFilesOutputPath>$(BaseIntermediateOutputPath)$(Configuration)\testkit</CompilerGeneratedFilesOutputPath>
-    <RunAnalyzersDuringBuild Condition="'$(Configuration)' == 'Test'">true</RunAnalyzersDuringBuild>
-  </PropertyGroup>
-  <ItemGroup>
-    <CompilerVisibleProperty Include="TestKitTarget" />
-    <Compile Include="$(MSBuildThisFileDirectory)..\runtime\Core\**\*.cs" Link="TestKit\Core\%(Filename)%(Extension)" />
-    <Compile Include="$(MSBuildThisFileDirectory)..\runtime\$(TestKitTarget)\**\*.cs" Link="TestKit\$(TestKitTarget)\%(Filename)%(Extension)" />
-  </ItemGroup>
+	<PropertyGroup>
+		<TestKitTarget Condition="'$(TestKitTarget)' == ''">Kernel</TestKitTarget>
+		<EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+		<CompilerGeneratedFilesOutputPath>$(BaseIntermediateOutputPath)$(Configuration)\testkit</CompilerGeneratedFilesOutputPath>
+		<RunAnalyzersDuringBuild Condition="'$(Configuration)' == 'Test'">true</RunAnalyzersDuringBuild>
+	</PropertyGroup>
+	<ItemGroup>
+		<CompilerVisibleProperty Include="TestKitTarget" />
+		<Compile Include="$(MSBuildThisFileDirectory)..\runtime\Core\**\*.cs" Link="TestKit\Core\%(Filename)%(Extension)" />
+		<Compile Include="$(MSBuildThisFileDirectory)..\runtime\$(TestKitTarget)\**\*.cs" Link="TestKit\$(TestKitTarget)\%(Filename)%(Extension)" />
+	</ItemGroup>
+
+	<Target Name="CleanTestKitGenerated"
+			BeforeTargets="CoreCompile"
+			Inputs="@(Compile);$(IntermediateOutputPath)$(MSBuildProjectFile).CoreCompileInputs.cache"
+			Outputs="@(IntermediateAssembly)"
+			Condition="'$(RunAnalyzers)' != 'false' and '$(RunAnalyzersDuringBuild)' != 'false'">
+		<RemoveDir Directories="$(CompilerGeneratedFilesOutputPath)" />
+	</Target>
+
+	<Target Name="CleanTestKitOnClean" AfterTargets="Clean">
+		<RemoveDir Directories="$(CompilerGeneratedFilesOutputPath)" />
+	</Target>
 </Project>
