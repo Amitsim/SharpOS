@@ -26,6 +26,7 @@ internal unsafe struct ProcessReference
     public ulong ExitCode;
     public ProcessExitKind ExitKind;
     public uint RefCount;
+    public uint ChannelsCharged;   // live channels created by this process (kept alive by Channel._chargedTo)
 
     private MutexScope EnterLock()
     {

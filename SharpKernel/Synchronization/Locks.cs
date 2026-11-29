@@ -77,6 +77,8 @@ internal static unsafe class Locks
     public static SpinLockHandle Ipi         => new((SpinLock*)(s_lockPage + 0x300));
     public static MutexHandle Input          => new((Mutex*)(s_lockPage + 0x340));
     public static MutexHandle Loader         => new((Mutex*)(s_lockPage + 0x380));
+    // Lock order: ChannelGraph -> any single Channel mutex. Never take ChannelGraph while holding a Channel mutex.
+    public static MutexHandle ChannelGraph   => new((Mutex*)(s_lockPage + 0x3C0));
     public static MutexHandle DeviceTable    => new((Mutex*)(s_lockPage + 0x400));
 
     internal static string GetName(Mutex* mutex)
@@ -96,6 +98,7 @@ internal static unsafe class Locks
             0x200 => "Registry",
             0x340 => "Input",
             0x380 => "Loader",
+            0x3C0 => "ChannelGraph",
             0x400 => "DeviceTable",
             _ => "other global",
         };

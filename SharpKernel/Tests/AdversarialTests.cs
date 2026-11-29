@@ -1330,3 +1330,123 @@ public unsafe partial struct SmpTortureTests
         Processor.Xchg(&s->Done, 1u);
     }
 }
+
+public static unsafe partial class ChannelSecurityTests
+{
+    [Fact]
+    public static void Channel_reference_cycle_does_not_leak_kernel_heap()
+    {
+        ulong heapBefore = KernelHeap.UsedBytes;
+
+        Process* p = TestProcess.Create();
+        Assert.NotNull(p);
+
+        int p1 = Channel.Create(p);
+        int p2 = Channel.Create(p);
+        Assert.True(p1 >= 0 && p2 >= 0);
+
+        int a0 = p1 & 0xFFFF, a1 = p1 >> 16;
+        int b0 = p2 & 0xFFFF, b1 = p2 >> 16;
+
+        // Cross-channel cycle: b1 queued in a0, a1 queued in b0
+        KernelResult s1 = Channel.Send(p, new SubmissionQueueEntry { Arg0 = (ulong)a0, Arg4 = (ulong)b1 });
+        if (s1 == KernelResult.Ok)
+        {
+            KernelResult s2 = Channel.Send(p, new SubmissionQueueEntry { Arg0 = (ulong)b0, Arg4 = (ulong)a1 });
+            if (s2 != KernelResult.Ok)
+            {
+                HandleTable.Close(p, (ulong)a1);
+            }
+        }
+        else
+        {
+            HandleTable.Close(p, (ulong)b1);
+            HandleTable.Close(p, (ulong)a1);
+        }
+
+        HandleTable.Close(p, (ulong)a0);
+        HandleTable.Close(p, (ulong)b0);
+
+        TestProcess.Destroy(p);
+        Assert.Equal(heapBefore, KernelHeap.UsedBytes);
+    }
+
+    [Fact]
+    public static void Channel_two_process_cycle_does_not_leak_kernel_heap()
+    {
+        ulong heapBefore = KernelHeap.UsedBytes;
+
+        Process* pA = TestProcess.Create();
+        Assert.NotNull(pA);
+        Process* pB = TestProcess.Create();
+        if (pB == null)
+        {
+            TestProcess.Destroy(pA);
+            Assert.NotNull(pB);
+        }
+
+        // Channel 0: pA[0] <-> pB[0], Channel 1: pA[1] <-> pB[1]
+        Assert.True(Channel.CreatePair(pA->Handles.GetPointer(0), pB->Handles.GetPointer(0)));
+        Assert.True(Channel.CreatePair(pA->Handles.GetPointer(1), pB->Handles.GetPointer(1)));
+
+        // Cross-process cycle: pA queues pA[1] into pA[0]; pB queues pB[0] into pB[1]
+        KernelResult s1 = Channel.Send(pA, new SubmissionQueueEntry { Arg0 = 0, Arg4 = 1 });
+        KernelResult s2 = Channel.Send(pB, new SubmissionQueueEntry { Arg0 = 1, Arg4 = 0 });
+
+        if (s1 != KernelResult.Ok) HandleTable.Close(pA, 1);
+        if (s2 != KernelResult.Ok) HandleTable.Close(pB, 0);
+        HandleTable.Close(pA, 0);
+        HandleTable.Close(pB, 1);
+
+        TestProcess.Destroy(pA);
+        TestProcess.Destroy(pB);
+
+        Assert.Equal(heapBefore, KernelHeap.UsedBytes);
+    }
+
+    [Fact]
+    public static void Channel_nested_in_flight_chain_is_bounded_and_freed_without_overflow()
+    {
+        ulong heapBefore = KernelHeap.UsedBytes;
+
+        Process* p = TestProcess.Create();
+        Assert.NotNull(p);
+
+        int pair = Channel.Create(p);
+        Assert.True(pair >= 0);
+        int p0 = pair & 0xFFFF;
+        int p1 = pair >> 16;
+
+        int depth = 0;
+        KernelResult stop = KernelResult.Ok;
+        for (; depth < 250; depth++)
+        {
+            int next = Channel.Create(p);
+            if (next < 0) { stop = (KernelResult)next; break; }
+            int n0 = next & 0xFFFF;
+            int n1 = next >> 16;
+
+            KernelResult sr = Channel.Send(p, new SubmissionQueueEntry { Arg0 = (ulong)n0, Arg4 = (ulong)p1 });
+            if (sr != KernelResult.Ok)
+            {
+                stop = sr;
+                HandleTable.Close(p, (ulong)n0);
+                HandleTable.Close(p, (ulong)n1);
+                break;
+            }
+
+            HandleTable.Close(p, (ulong)p0);
+            p0 = n0;
+            p1 = n1;
+        }
+
+        // Must be refused before 250 levels, by the quota or by the graph cap.
+        Assert.Status(KernelResult.QuotaExceeded, stop);
+        Assert.True(depth > 8);
+
+        HandleTable.Close(p, (ulong)p0);
+        HandleTable.Close(p, (ulong)p1);
+        TestProcess.Destroy(p);
+        Assert.Equal(heapBefore, KernelHeap.UsedBytes);
+    }
+}

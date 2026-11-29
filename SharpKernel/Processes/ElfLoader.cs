@@ -82,6 +82,7 @@ internal unsafe struct ElfLaunch
     public uint* ParentSlots;
     public uint* ParentMasks;
     public ulong Quota;
+    public bool Trusted;     // only the kernel's init launcher sets this
 }
 
 internal static unsafe class ElfLoader
@@ -101,7 +102,7 @@ internal static unsafe class ElfLoader
     private const uint MaxProgramHeaders = 16;
     private const uint MaxImagePages = 8192; // 32 MiB image ceiling
 
-    public static bool PendingInit;
+
 
     public static ulong Build(
         in ElfLaunch launch,
@@ -243,11 +244,7 @@ internal static unsafe class ElfLoader
         Processor.Xadd(&process->Reference->RefCount, 1u);
 
         process->AllowAmbientOpen = launch.AllowAmbientOpen;
-        if (PendingInit)
-        {
-            process->IsTrusted = true;
-            PendingInit = false;
-        }
+        process->IsTrusted = launch.Trusted;
 
         if (launch.Parent != null)
         {

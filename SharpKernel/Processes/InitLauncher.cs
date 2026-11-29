@@ -50,11 +50,10 @@ internal static unsafe class InitLauncher
             HandleCount = 1,
             InputSlot = -1,
             AllowAmbientOpen = false,
+            Trusted = true,
         };
 
-        ElfLoader.PendingInit = true;
         ulong processId = ElfLoader.Build(in launch, out _, out _, out ElfError error);
-        ElfLoader.PendingInit = false;
 
         if (processId == 0)
         {
