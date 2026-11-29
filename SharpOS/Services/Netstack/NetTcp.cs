@@ -1,4 +1,4 @@
-// netstack TCP.
+// netstack TCP engine.
 //
 // Implemented: full state machine (active/passive open, close from both sides, TIME_WAIT), MSS option, 16-bit
 // windows (no scaling), cumulative ACKs, retransmission with RFC 6298-style RTO, slow start / congestion avoidance,
@@ -11,133 +11,177 @@ using SharpKernel.Abi;
 
 namespace SharpOS.Netstack;
 
+internal enum TcpState : uint
+{
+    Closed = 0,
+    Listen = 1,
+    SynSent = 2,
+    SynRcvd = 3,
+    Established = 4,
+    FinWait1 = 5,
+    FinWait2 = 6,
+    CloseWait = 7,
+    Closing = 8,
+    LastAck = 9,
+    TimeWait = 10,
+}
+
+internal enum TcpFlags : byte
+{
+    None = 0,
+    Fin = 0x01,
+    Syn = 0x02,
+    Rst = 0x04,
+    Psh = 0x08,
+    Ack = 0x10,
+}
+
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct Socket
 {
-    public uint InUse, Kind, Owner, State;
-    public uint Parent;                 // listener index + 1 for connections not yet accepted
-    public uint Orphan, Accepted;
-    public int Error;
-    public uint LocalPort, RemotePort, RemoteIp, Backlog;
+    public bool IsInUse;
+    public bool IsOrphan;
+    public bool IsAccepted;
+    public bool HasQueuedFin;
+    public bool IsFinAcknowledged;
+    public bool HasReceivedFin;
+    public bool ShouldAcknowledgeNow;
+    public bool IsRttActive;
 
-    public uint Iss, SndUna, SndNxt, SndMax, SndWnd, Irs, RcvNxt, Mss;
-    public uint Cwnd, Ssthresh, DupAcks;
-    public uint SndPos, SndCount, RcvPos, RcvCount;
-    public uint FinQueued, FinAcked, FinRecv, AckNow, RttActive;
-    public uint RttSeq, Srtt, Rttvar, Rto, Retries;
-    public ulong RttStart, RtxDeadline, TimeoutAt;
+    public SocketKind Kind;
+    public uint Owner;
+    public TcpState State;
+    public uint ParentListenerId;       // listener index + 1 for connections not yet accepted
+    public KernelResult Error;
+    public uint LocalPort, RemotePort, Backlog;
+    public IPv4Address RemoteIp;
+
+    public uint InitialSendSeq, SendUnacked, SendNext, SendMax, SendWindow;
+    public uint InitialReceiveSeq, ReceiveNext, MaxSegmentSize;
+    public uint CongestionWindow, SlowStartThreshold, DuplicateAcks;
+    public uint SendHead, SendCount, ReceiveHead, ReceiveCount;
+    public uint RttSeq, SmoothedRtt, RttVariance, RetransmitTimeout, Retries;
+    public ulong RttStartMs, RetransmitDeadlineMs, TimeoutAtMs;
 
     public uint UdpHead, UdpCount;
-    public byte* SndBuf;
-    public byte* RcvBuf;
+    public byte* SendBuffer;
+    public byte* ReceiveBuffer;
+
+    public readonly uint ReceiveWindow
+    {
+        get
+        {
+            uint available = TcpEngine.ReceiveBufferSize - ReceiveCount;
+            return available > 65535 ? 65535 : available;
+        }
+    }
 }
 
-internal static unsafe partial class Program
+internal unsafe struct TcpEngine
 {
-    private const uint KindUdp = 1, KindTcp = 2;
-    private const uint NoOwner = 0xFFFFFFFFu;
+    public const uint NoOwner = 0xFFFFFFFFu;
+    public const uint SendBufferSize = 8192;
+    public const uint ReceiveBufferSize = 8192;
+    public const uint SendMask = SendBufferSize - 1;
+    public const uint ReceiveMask = ReceiveBufferSize - 1;
+    public const uint DefaultMss = 1460;
 
-    private const uint TcpClosed = 0, TcpListen = 1, TcpSynSent = 2, TcpSynRcvd = 3, TcpEstablished = 4,
-                       TcpFinWait1 = 5, TcpFinWait2 = 6, TcpCloseWait = 7, TcpClosing = 8, TcpLastAck = 9, TcpTimeWait = 10;
+    public Socket* Sockets;
+    public byte* SocketBuffers;
+    private uint _nextPort;
+    private uint _nextInitialSequence;
 
-    private const uint FlagFin = 0x01, FlagSyn = 0x02, FlagRst = 0x04, FlagPsh = 0x08, FlagAck = 0x10;
-
-    private const uint SndBufSize = 8192, RcvBufSize = 8192, SndMask = 8191, RcvMask = 8191;
-    private const uint DefaultMss = 1460;
-
-    private static uint s_nextPort = 49152;
-    private static uint s_isn = 0x1000;
+    public void Initialize(Socket* sockets, byte* socketBuffers)
+    {
+        Sockets = sockets;
+        SocketBuffers = socketBuffers;
+        _nextPort = 49152;
+        _nextInitialSequence = 0x1000;
+    }
 
     // ------------------------------------------------------------ Sequence arithmetic
 
     private static bool SeqLt(uint a, uint b) => unchecked((int)(a - b)) < 0;
-    private static bool SeqLe(uint a, uint b) => unchecked((int)(a - b)) <= 0;
     private static bool SeqGt(uint a, uint b) => unchecked((int)(a - b)) > 0;
     private static bool SeqGe(uint a, uint b) => unchecked((int)(a - b)) >= 0;
 
     // ------------------------------------------------------------ Socket table
 
-    private static Socket* AllocSocket(uint kind, uint owner)
+    public Socket* AllocateSocket(SocketKind kind, uint owner)
     {
-        for (int i = 0; i < MaxSockets; i++)
+        for (int index = 0; index < NetworkStackServer.MaxSockets; index++)
         {
-            Socket* s = s_sockets + i;
-            if (s->InUse != 0) continue;
+            Socket* socket = Sockets + index;
+            if (socket->IsInUse) continue;
 
-            byte* buffer = s_sockBuffers + (ulong)i * 0x4000;
-            MemoryOperations.Zero(s, (ulong)sizeof(Socket));
-            s->InUse = 1;
-            s->Kind = kind;
-            s->Owner = owner;
-            s->SndBuf = buffer;
-            s->RcvBuf = buffer + 0x2000;
-            s->Rto = 1000;
-            s->Mss = 536;
-            return s;
+            byte* buffer = SocketBuffers + (ulong)index * 0x4000;
+            MemoryOperations.Zero(socket, (ulong)sizeof(Socket));
+            socket->IsInUse = true;
+            socket->Kind = kind;
+            socket->Owner = owner;
+            socket->SendBuffer = buffer;
+            socket->ReceiveBuffer = buffer + 0x2000;
+            socket->RetransmitTimeout = 1000;
+            socket->MaxSegmentSize = 536;
+            return socket;
         }
 
         return null;
     }
 
-    private static bool PortInUse(uint kind, uint port)
+    public readonly bool PortInUse(SocketKind kind, uint port)
     {
-        for (int i = 0; i < MaxSockets; i++)
+        for (int index = 0; index < NetworkStackServer.MaxSockets; index++)
         {
-            Socket* s = s_sockets + i;
-            if (s->InUse != 0 && s->Kind == kind && s->LocalPort == port) return true;
+            Socket* socket = Sockets + index;
+            if (socket->IsInUse && socket->Kind == kind && socket->LocalPort == port) return true;
         }
         return false;
     }
 
-    private static uint AllocPort(uint kind)
+    public uint AllocatePort(SocketKind kind)
     {
-        for (uint tries = 0; tries < 16384; tries++)
+        for (uint attempt = 0; attempt < 16384; attempt++)
         {
-            uint port = s_nextPort++;
-            if (s_nextPort > 65535) s_nextPort = 49152;
+            uint port = _nextPort++;
+            if (_nextPort > 65535) _nextPort = 49152;
             if (!PortInUse(kind, port)) return port;
         }
         return 0;
     }
 
-    private static void FreeSocket(Socket* s)
+    public void FreeSocket(Socket* socket)
     {
-        if (s->Kind == KindTcp && s->State == TcpListen)
+        if (socket->Kind == SocketKind.Tcp && socket->State == TcpState.Listen)
         {
-            uint listener = (uint)(s - s_sockets) + 1;
-            for (int i = 0; i < MaxSockets; i++)
+            uint listenerId = (uint)(socket - Sockets) + 1;
+            for (int index = 0; index < NetworkStackServer.MaxSockets; index++)
             {
-                Socket* c = s_sockets + i;
-                if (c->InUse != 0 && c->Parent == listener && c->Accepted == 0) c->InUse = 0;
+                Socket* child = Sockets + index;
+                if (child->IsInUse && child->ParentListenerId == listenerId && !child->IsAccepted) child->IsInUse = false;
             }
         }
 
-        s->InUse = 0;
+        socket->IsInUse = false;
     }
 
-    private static uint NewIss()
+    private uint NewInitialSequence(ulong nowMs)
     {
-        s_isn += 64097 + (uint)NowMs();
-        return s_isn;
+        _nextInitialSequence += 64097 + (uint)nowMs;
+        return _nextInitialSequence;
     }
 
-    private static uint RcvWindow(Socket* s)
+    public readonly Socket* AcceptReady(Socket* listener)
     {
-        uint w = RcvBufSize - s->RcvCount;
-        return w > 65535 ? 65535 : w;
-    }
-
-    private static Socket* AcceptReady(Socket* listener)
-    {
-        uint id = (uint)(listener - s_sockets) + 1;
-        for (int i = 0; i < MaxSockets; i++)
+        uint listenerId = (uint)(listener - Sockets) + 1;
+        for (int index = 0; index < NetworkStackServer.MaxSockets; index++)
         {
-            Socket* c = s_sockets + i;
-            if (c->InUse != 0 && c->Parent == id && c->Accepted == 0 && c->State >= TcpEstablished)
+            Socket* child = Sockets + index;
+            if (child->IsInUse && child->ParentListenerId == listenerId && !child->IsAccepted && child->State >= TcpState.Established)
             {
-                c->Accepted = 1;
-                c->Parent = 0;
-                return c;
+                child->IsAccepted = true;
+                child->ParentListenerId = 0;
+                return child;
             }
         }
         return null;
@@ -145,336 +189,366 @@ internal static unsafe partial class Program
 
     // ------------------------------------------------------------ Segment output
 
-    private static int TcpSegment(uint dstIp, uint sourcePort, uint destinationPort, uint seq, uint ack, uint flags, uint window,
-                                  bool mssOption, Socket* data, uint dataOffset, uint dataLength)
+    private static KernelResult SendSegment(
+        NetworkStackServer* server,
+        IPv4Address destinationIp,
+        uint sourcePort,
+        uint destinationPort,
+        uint sequence,
+        uint acknowledgement,
+        TcpFlags flags,
+        uint window,
+        bool includeMssOption,
+        Socket* dataSocket,
+        uint dataOffset,
+        uint dataLength)
     {
-        byte* t = s_tx + 34;
-        uint header = mssOption ? 24u : 20u;
+        byte* tcpHeader = server->TransmitFrame + 34;
+        uint headerLength = includeMssOption ? 24u : 20u;
 
-        Put16(t, sourcePort);
-        Put16(t + 2, destinationPort);
-        Put32(t + 4, seq);
-        Put32(t + 8, ack);
-        t[12] = (byte)((header / 4) << 4);
-        t[13] = (byte)flags;
-        Put16(t + 14, window);
-        Put16(t + 16, 0);
-        Put16(t + 18, 0);
+        NetworkEncoding.WriteUInt16(tcpHeader, sourcePort);
+        NetworkEncoding.WriteUInt16(tcpHeader + 2, destinationPort);
+        NetworkEncoding.WriteUInt32(tcpHeader + 4, sequence);
+        NetworkEncoding.WriteUInt32(tcpHeader + 8, acknowledgement);
+        tcpHeader[12] = (byte)((headerLength / 4) << 4);
+        tcpHeader[13] = (byte)flags;
+        NetworkEncoding.WriteUInt16(tcpHeader + 14, window);
+        NetworkEncoding.WriteUInt16(tcpHeader + 16, 0);
+        NetworkEncoding.WriteUInt16(tcpHeader + 18, 0);
 
-        if (mssOption)
+        if (includeMssOption)
         {
-            t[20] = 2;
-            t[21] = 4;
-            Put16(t + 22, DefaultMss);
+            tcpHeader[20] = 2;
+            tcpHeader[21] = 4;
+            NetworkEncoding.WriteUInt16(tcpHeader + 22, DefaultMss);
         }
 
-        for (uint i = 0; i < dataLength; i++)
+        for (uint index = 0; index < dataLength; index++)
         {
-            t[header + i] = data->SndBuf[(data->SndPos + dataOffset + i) & SndMask];
+            tcpHeader[headerLength + index] = dataSocket->SendBuffer[(dataSocket->SendHead + dataOffset + index) & SendMask];
         }
 
-        uint total = header + dataLength;
-        Put16(t + 16, Finish(PartialSum(t, total, PseudoSum(s_localIp, dstIp, 6, total))));
-        return SendIpv4(dstIp, 6, total);
+        uint totalLength = headerLength + dataLength;
+        NetworkEncoding.WriteUInt16(
+            tcpHeader + 16,
+            NetworkEncoding.ChecksumFinish(NetworkEncoding.ChecksumPartial(tcpHeader, totalLength, NetworkEncoding.PseudoHeaderSum(server->LocalIp, destinationIp, 6, totalLength))));
+        return server->SendIpv4(destinationIp, 6, totalLength);
     }
 
-    private static void TcpEmit(Socket* s, uint seq, uint flags, uint dataOffset, uint dataLength)
+    private static void Emit(NetworkStackServer* server, Socket* socket, uint sequence, TcpFlags flags, uint dataOffset, uint dataLength)
     {
-        TcpSegment(
-            s->RemoteIp, s->LocalPort, s->RemotePort,
-            seq,
-            (flags & FlagAck) != 0 ? s->RcvNxt : 0,
+        SendSegment(
+            server,
+            socket->RemoteIp, socket->LocalPort, socket->RemotePort,
+            sequence,
+            (flags & TcpFlags.Ack) != 0 ? socket->ReceiveNext : 0,
             flags,
-            RcvWindow(s),
-            (flags & FlagSyn) != 0,
-            s, dataOffset, dataLength);
+            socket->ReceiveWindow,
+            (flags & TcpFlags.Syn) != 0,
+            socket, dataOffset, dataLength);
     }
 
     /// <summary>RFC 793 reset for a segment that matches no connection.</summary>
-    private static void SendRstFor(uint remoteIp, uint remotePort, uint localPort, uint seq, uint ack, uint flags, uint dataLength)
+    private static void SendRstFor(
+        NetworkStackServer* server,
+        IPv4Address remoteIp,
+        uint remotePort,
+        uint localPort,
+        uint sequence,
+        uint acknowledgement,
+        TcpFlags flags,
+        uint dataLength)
     {
-        if ((flags & FlagAck) != 0)
+        if ((flags & TcpFlags.Ack) != 0)
         {
-            TcpSegment(remoteIp, localPort, remotePort, ack, 0, FlagRst, 0, false, null, 0, 0);
+            SendSegment(server, remoteIp, localPort, remotePort, acknowledgement, 0, TcpFlags.Rst, 0, false, null, 0, 0);
         }
         else
         {
-            uint next = seq + dataLength + ((flags & FlagSyn) != 0 ? 1u : 0u) + ((flags & FlagFin) != 0 ? 1u : 0u);
-            TcpSegment(remoteIp, localPort, remotePort, 0, next, FlagRst | FlagAck, 0, false, null, 0, 0);
+            uint nextSequence = sequence + dataLength + ((flags & TcpFlags.Syn) != 0 ? 1u : 0u) + ((flags & TcpFlags.Fin) != 0 ? 1u : 0u);
+            SendSegment(server, remoteIp, localPort, remotePort, 0, nextSequence, TcpFlags.Rst | TcpFlags.Ack, 0, false, null, 0, 0);
         }
     }
 
-    private static void TcpOutput(Socket* s)
+    private static void FlushOutput(NetworkStackServer* server, Socket* socket, ulong nowMs)
     {
-        ulong now = NowMs();
-        uint state = s->State;
+        TcpState state = socket->State;
 
-        bool canSend = state == TcpEstablished || state == TcpCloseWait || state == TcpFinWait1 ||
-                       state == TcpLastAck || state == TcpClosing;
+        bool canSend = state == TcpState.Established || state == TcpState.CloseWait || state == TcpState.FinWait1 ||
+                       state == TcpState.LastAck || state == TcpState.Closing;
 
         if (canSend)
         {
-            uint window = s->SndWnd < s->Cwnd ? s->SndWnd : s->Cwnd;
+            uint window = socket->SendWindow < socket->CongestionWindow ? socket->SendWindow : socket->CongestionWindow;
 
             while (true)
             {
-                uint inFlight = s->SndNxt - s->SndUna;
-                bool finSent = s->FinQueued != 0 && SeqGt(s->SndNxt, s->SndUna + s->SndCount);
+                uint inFlight = socket->SendNext - socket->SendUnacked;
+                bool finSent = socket->HasQueuedFin && SeqGt(socket->SendNext, socket->SendUnacked + socket->SendCount);
                 uint dataSent = finSent ? inFlight - 1 : inFlight;
-                uint unsent = s->SndCount - dataSent;
+                uint unsent = socket->SendCount - dataSent;
 
                 if (unsent != 0)
                 {
                     if (inFlight >= window)
                     {
-                        if (inFlight == 0 && s->RtxDeadline == 0) s->RtxDeadline = now + s->Rto; // persist timer
+                        if (inFlight == 0 && socket->RetransmitDeadlineMs == 0) socket->RetransmitDeadlineMs = nowMs + socket->RetransmitTimeout;
                         break;
                     }
 
                     uint chunk = unsent;
                     uint room = window - inFlight;
                     if (chunk > room) chunk = room;
-                    if (chunk > s->Mss) chunk = s->Mss;
+                    if (chunk > socket->MaxSegmentSize) chunk = socket->MaxSegmentSize;
 
-                    TcpEmit(s, s->SndNxt, FlagAck | (chunk == unsent ? FlagPsh : 0u), dataSent, chunk);
+                    Emit(server, socket, socket->SendNext, TcpFlags.Ack | (chunk == unsent ? TcpFlags.Psh : TcpFlags.None), dataSent, chunk);
 
-                    if (s->RttActive == 0)
+                    if (!socket->IsRttActive)
                     {
-                        s->RttActive = 1;
-                        s->RttSeq = s->SndNxt + chunk;
-                        s->RttStart = now;
+                        socket->IsRttActive = true;
+                        socket->RttSeq = socket->SendNext + chunk;
+                        socket->RttStartMs = nowMs;
                     }
 
-                    s->SndNxt += chunk;
-                    if (SeqGt(s->SndNxt, s->SndMax)) s->SndMax = s->SndNxt;
-                    if (s->RtxDeadline == 0) s->RtxDeadline = now + s->Rto;
-                    s->AckNow = 0;
+                    socket->SendNext += chunk;
+                    if (SeqGt(socket->SendNext, socket->SendMax)) socket->SendMax = socket->SendNext;
+                    if (socket->RetransmitDeadlineMs == 0) socket->RetransmitDeadlineMs = nowMs + socket->RetransmitTimeout;
+                    socket->ShouldAcknowledgeNow = false;
                     continue;
                 }
 
-                if (s->FinQueued != 0 && s->FinAcked == 0 && !finSent)
+                if (socket->HasQueuedFin && !socket->IsFinAcknowledged && !finSent)
                 {
-                    TcpEmit(s, s->SndNxt, FlagFin | FlagAck, 0, 0);
-                    s->SndNxt++;
-                    if (SeqGt(s->SndNxt, s->SndMax)) s->SndMax = s->SndNxt;
-                    if (s->RtxDeadline == 0) s->RtxDeadline = now + s->Rto;
-                    s->AckNow = 0;
+                    Emit(server, socket, socket->SendNext, TcpFlags.Fin | TcpFlags.Ack, 0, 0);
+                    socket->SendNext++;
+                    if (SeqGt(socket->SendNext, socket->SendMax)) socket->SendMax = socket->SendNext;
+                    if (socket->RetransmitDeadlineMs == 0) socket->RetransmitDeadlineMs = nowMs + socket->RetransmitTimeout;
+                    socket->ShouldAcknowledgeNow = false;
                 }
 
                 break;
             }
         }
 
-        if (s->AckNow != 0)
+        if (socket->ShouldAcknowledgeNow)
         {
-            TcpEmit(s, s->SndNxt, FlagAck, 0, 0);
-            s->AckNow = 0;
+            Emit(server, socket, socket->SendNext, TcpFlags.Ack, 0, 0);
+            socket->ShouldAcknowledgeNow = false;
         }
     }
 
     // ------------------------------------------------------------ Open / close / abort
 
-    private static void InitCongestion(Socket* s)
+    private static void InitCongestion(Socket* socket)
     {
-        s->Cwnd = 4 * s->Mss;
-        s->Ssthresh = 65535;
-        s->DupAcks = 0;
-        s->RttActive = 0;
+        socket->CongestionWindow = 4 * socket->MaxSegmentSize;
+        socket->SlowStartThreshold = 65535;
+        socket->DuplicateAcks = 0;
+        socket->IsRttActive = false;
     }
 
-    private static void TcpConnect(Socket* s, uint ip, uint port, ulong now)
+    public void Connect(NetworkStackServer* server, Socket* socket, IPv4Address ip, uint port, ulong nowMs)
     {
-        s->RemoteIp = ip;
-        s->RemotePort = port;
-        s->Iss = NewIss();
-        s->SndUna = s->Iss;
-        s->SndNxt = s->Iss + 1;
-        s->SndMax = s->SndNxt;
-        s->Mss = DefaultMss;
-        s->SndWnd = 1;
-        InitCongestion(s);
-        s->State = TcpSynSent;
-        s->Rto = 1000;
-        s->Retries = 0;
-        s->RtxDeadline = now + s->Rto;
-        TcpEmit(s, s->Iss, FlagSyn, 0, 0);
+        socket->RemoteIp = ip;
+        socket->RemotePort = port;
+        socket->InitialSendSeq = NewInitialSequence(nowMs);
+        socket->SendUnacked = socket->InitialSendSeq;
+        socket->SendNext = socket->InitialSendSeq + 1;
+        socket->SendMax = socket->SendNext;
+        socket->MaxSegmentSize = DefaultMss;
+        socket->SendWindow = 1;
+        InitCongestion(socket);
+        socket->State = TcpState.SynSent;
+        socket->RetransmitTimeout = 1000;
+        socket->Retries = 0;
+        socket->RetransmitDeadlineMs = nowMs + socket->RetransmitTimeout;
+        Emit(server, socket, socket->InitialSendSeq, TcpFlags.Syn, 0, 0);
     }
 
-    private static void TcpEnterClosed(Socket* s)
+    private void EnterClosed(Socket* socket)
     {
-        s->State = TcpClosed;
-        s->RtxDeadline = 0;
-        s->TimeoutAt = 0;
-        if (s->Orphan != 0 || (s->Parent != 0 && s->Accepted == 0)) FreeSocket(s);
+        socket->State = TcpState.Closed;
+        socket->RetransmitDeadlineMs = 0;
+        socket->TimeoutAtMs = 0;
+        if (socket->IsOrphan || (socket->ParentListenerId != 0 && !socket->IsAccepted)) FreeSocket(socket);
     }
 
-    private static void TcpEnterTimeWait(Socket* s, ulong now)
+    private static void EnterTimeWait(Socket* socket, ulong nowMs)
     {
-        s->State = TcpTimeWait;
-        s->RtxDeadline = 0;
-        s->TimeoutAt = now + 4000;
+        socket->State = TcpState.TimeWait;
+        socket->RetransmitDeadlineMs = 0;
+        socket->TimeoutAtMs = nowMs + 4000;
     }
 
-    private static void TcpAbort(Socket* s, int error, ulong now)
+    public void Abort(Socket* socket, KernelResult error)
     {
-        s->Error = error;
-        TcpEnterClosed(s);
+        socket->Error = error;
+        EnterClosed(socket);
     }
 
     /// <summary>Application close. Data already written is still delivered; the connection finishes in the background.</summary>
-    private static void CloseSocket(Socket* s, ulong now)
+    public void CloseSocket(NetworkStackServer* server, Socket* socket, ulong nowMs)
     {
-        if (s->Kind == KindUdp)
+        if (socket->Kind == SocketKind.Udp)
         {
-            FreeSocket(s);
+            FreeSocket(socket);
             return;
         }
 
-        uint state = s->State;
-        if (state == TcpClosed || state == TcpListen || state == TcpSynSent || state == TcpSynRcvd)
+        TcpState state = socket->State;
+        if (state == TcpState.Closed || state == TcpState.Listen || state == TcpState.SynSent || state == TcpState.SynRcvd)
         {
-            FreeSocket(s);
+            FreeSocket(socket);
             return;
         }
 
-        s->Orphan = 1;
-        s->Owner = NoOwner;
-        s->RcvCount = 0;
+        socket->IsOrphan = true;
+        socket->Owner = NoOwner;
+        socket->ReceiveCount = 0;
 
-        if (state == TcpEstablished || state == TcpCloseWait)
+        if (state == TcpState.Established || state == TcpState.CloseWait)
         {
-            s->FinQueued = 1;
-            s->State = state == TcpEstablished ? TcpFinWait1 : TcpLastAck;
-            TcpOutput(s);
+            socket->HasQueuedFin = true;
+            socket->State = state == TcpState.Established ? TcpState.FinWait1 : TcpState.LastAck;
+            FlushOutput(server, socket, nowMs);
         }
-        else if (s->TimeoutAt == 0 && state != TcpTimeWait)
+        else if (socket->TimeoutAtMs == 0 && state != TcpState.TimeWait)
         {
-            s->TimeoutAt = now + 30000; // do not wait forever for a silent peer
+            socket->TimeoutAtMs = nowMs + 30000; // do not wait forever for a silent peer
         }
     }
 
     // ------------------------------------------------------------ Application data
 
-    private static uint TcpWrite(Socket* s, byte* source, uint length, ulong now)
+    public uint Write(NetworkStackServer* server, Socket* socket, byte* source, uint length, ulong nowMs)
     {
-        uint space = SndBufSize - s->SndCount;
-        uint n = length < space ? length : space;
-        for (uint i = 0; i < n; i++)
+        uint space = SendBufferSize - socket->SendCount;
+        uint bytesCopied = length < space ? length : space;
+        for (uint index = 0; index < bytesCopied; index++)
         {
-            s->SndBuf[(s->SndPos + s->SndCount + i) & SndMask] = source[i];
+            socket->SendBuffer[(socket->SendHead + socket->SendCount + index) & SendMask] = source[index];
         }
 
-        s->SndCount += n;
-        TcpOutput(s);
-        return n;
+        socket->SendCount += bytesCopied;
+        FlushOutput(server, socket, nowMs);
+        return bytesCopied;
     }
 
-    private static uint TcpRead(Socket* s, byte* destination, uint maxLength)
+    public uint Read(NetworkStackServer* server, Socket* socket, byte* destination, uint maxLength, ulong nowMs)
     {
-        uint n = maxLength < s->RcvCount ? maxLength : s->RcvCount;
-        uint before = RcvWindow(s);
-        for (uint i = 0; i < n; i++)
+        uint bytesCopied = maxLength < socket->ReceiveCount ? maxLength : socket->ReceiveCount;
+        uint windowBefore = socket->ReceiveWindow;
+        for (uint index = 0; index < bytesCopied; index++)
         {
-            destination[i] = s->RcvBuf[(s->RcvPos + i) & RcvMask];
+            destination[index] = socket->ReceiveBuffer[(socket->ReceiveHead + index) & ReceiveMask];
         }
 
-        s->RcvPos = (s->RcvPos + n) & RcvMask;
-        s->RcvCount -= n;
+        socket->ReceiveHead = (socket->ReceiveHead + bytesCopied) & ReceiveMask;
+        socket->ReceiveCount -= bytesCopied;
 
-        if (before < s->Mss && RcvWindow(s) >= s->Mss && s->State >= TcpEstablished && s->State != TcpClosed)
+        if (windowBefore < socket->MaxSegmentSize &&
+            socket->ReceiveWindow >= socket->MaxSegmentSize &&
+            socket->State >= TcpState.Established &&
+            socket->State != TcpState.Closed)
         {
-            s->AckNow = 1; // window update
-            TcpOutput(s);
+            socket->ShouldAcknowledgeNow = true; // window update
+            FlushOutput(server, socket, nowMs);
         }
 
-        return n;
+        return bytesCopied;
     }
 
     // ------------------------------------------------------------ Timers
 
-    private static void TcpTimer(Socket* s, ulong now)
+    public void OnTimer(NetworkStackServer* server, Socket* socket, ulong nowMs)
     {
-        if (s->TimeoutAt != 0 && now >= s->TimeoutAt)
+        if (socket->TimeoutAtMs != 0 && nowMs >= socket->TimeoutAtMs)
         {
-            s->TimeoutAt = 0;
-            if (s->State == TcpTimeWait || s->Orphan != 0)
+            socket->TimeoutAtMs = 0;
+            if (socket->State == TcpState.TimeWait || socket->IsOrphan)
             {
-                TcpEnterClosed(s);
+                EnterClosed(socket);
                 return;
             }
         }
 
-        if (s->RtxDeadline == 0 || now < s->RtxDeadline) return;
+        if (socket->RetransmitDeadlineMs == 0 || nowMs < socket->RetransmitDeadlineMs) return;
 
-        if (s->State == TcpSynSent || s->State == TcpSynRcvd)
+        if (socket->State == TcpState.SynSent || socket->State == TcpState.SynRcvd)
         {
-            if (++s->Retries > 5)
+            if (++socket->Retries > 5)
             {
-                TcpAbort(s, ErrTimeout, now);
+                Abort(socket, KernelResult.Timeout);
                 return;
             }
 
-            if (s->State == TcpSynSent) TcpEmit(s, s->Iss, FlagSyn, 0, 0);
-            else TcpEmit(s, s->Iss, FlagSyn | FlagAck, 0, 0);
+            if (socket->State == TcpState.SynSent) Emit(server, socket, socket->InitialSendSeq, TcpFlags.Syn, 0, 0);
+            else Emit(server, socket, socket->InitialSendSeq, TcpFlags.Syn | TcpFlags.Ack, 0, 0);
 
-            if (s->Rto < 8000) s->Rto *= 2;
-            s->RtxDeadline = now + s->Rto;
+            if (socket->RetransmitTimeout < 8000) socket->RetransmitTimeout *= 2;
+            socket->RetransmitDeadlineMs = nowMs + socket->RetransmitTimeout;
             return;
         }
 
-        uint flight = s->SndNxt - s->SndUna;
+        uint flight = socket->SendNext - socket->SendUnacked;
 
-        if (flight == 0 && s->SndCount != 0 && s->SndWnd == 0)
+        if (flight == 0 && socket->SendCount != 0 && socket->SendWindow == 0)
         {
             // Zero-window probe: push one byte; it either gets accepted or answered with the current window.
-            TcpEmit(s, s->SndNxt, FlagAck, 0, 1);
-            s->SndNxt++;
-            if (SeqGt(s->SndNxt, s->SndMax)) s->SndMax = s->SndNxt;
-            s->RtxDeadline = now + s->Rto;
+            Emit(server, socket, socket->SendNext, TcpFlags.Ack, 0, 1);
+            socket->SendNext++;
+            if (SeqGt(socket->SendNext, socket->SendMax)) socket->SendMax = socket->SendNext;
+            socket->RetransmitDeadlineMs = nowMs + socket->RetransmitTimeout;
             return;
         }
 
-        if (++s->Retries > 8)
+        if (++socket->Retries > 8)
         {
-            TcpAbort(s, ErrTimeout, now);
+            Abort(socket, KernelResult.Timeout);
             return;
         }
 
-        uint half = flight / 2;
-        s->Ssthresh = half > 2 * s->Mss ? half : 2 * s->Mss;
-        s->Cwnd = s->Mss;
-        s->DupAcks = 0;
-        s->RttActive = 0; // Karn: no samples from retransmissions
-        s->SndNxt = s->SndUna;
-        if (s->Rto < 8000) s->Rto *= 2;
+        uint halfFlight = flight / 2;
+        socket->SlowStartThreshold = halfFlight > 2 * socket->MaxSegmentSize ? halfFlight : 2 * socket->MaxSegmentSize;
+        socket->CongestionWindow = socket->MaxSegmentSize;
+        socket->DuplicateAcks = 0;
+        socket->IsRttActive = false; // Karn: no samples from retransmissions
+        socket->SendNext = socket->SendUnacked;
+        if (socket->RetransmitTimeout < 8000) socket->RetransmitTimeout *= 2;
 
-        s->RtxDeadline = 0;
-        TcpOutput(s); // go-back-N: resends from SndUna and re-arms the timer
-        if (s->RtxDeadline == 0 && s->SndUna != s->SndNxt) s->RtxDeadline = now + s->Rto;
+        socket->RetransmitDeadlineMs = 0;
+        FlushOutput(server, socket, nowMs); // go-back-N: resends from SendUnacked and re-arms the timer
+        if (socket->RetransmitDeadlineMs == 0 && socket->SendUnacked != socket->SendNext)
+        {
+            socket->RetransmitDeadlineMs = nowMs + socket->RetransmitTimeout;
+        }
     }
 
     // ------------------------------------------------------------ Input
 
-    private static Socket* FindTcp(uint localPort, uint remoteIp, uint remotePort)
+    private readonly Socket* FindConnection(uint localPort, IPv4Address remoteIp, uint remotePort)
     {
-        for (int i = 0; i < MaxSockets; i++)
+        for (int index = 0; index < NetworkStackServer.MaxSockets; index++)
         {
-            Socket* s = s_sockets + i;
-            if (s->InUse != 0 && s->Kind == KindTcp && s->State != TcpClosed && s->State != TcpListen &&
-                s->LocalPort == localPort && s->RemoteIp == remoteIp && s->RemotePort == remotePort)
+            Socket* socket = Sockets + index;
+            if (socket->IsInUse && socket->Kind == SocketKind.Tcp && socket->State != TcpState.Closed && socket->State != TcpState.Listen &&
+                socket->LocalPort == localPort && socket->RemoteIp.RawValue == remoteIp.RawValue && socket->RemotePort == remotePort)
             {
-                return s;
+                return socket;
             }
         }
         return null;
     }
 
-    private static Socket* FindListener(uint localPort)
+    private readonly Socket* FindListener(uint localPort)
     {
-        for (int i = 0; i < MaxSockets; i++)
+        for (int index = 0; index < NetworkStackServer.MaxSockets; index++)
         {
-            Socket* s = s_sockets + i;
-            if (s->InUse != 0 && s->Kind == KindTcp && s->State == TcpListen && s->LocalPort == localPort) return s;
+            Socket* socket = Sockets + index;
+            if (socket->IsInUse && socket->Kind == SocketKind.Tcp && socket->State == TcpState.Listen && socket->LocalPort == localPort)
+            {
+                return socket;
+            }
         }
         return null;
     }
@@ -482,18 +556,18 @@ internal static unsafe partial class Program
     private static uint ParseMss(byte* segment, uint headerLength)
     {
         uint mss = 536;
-        uint i = 20;
-        while (i < headerLength)
+        uint offset = 20;
+        while (offset < headerLength)
         {
-            uint kind = segment[i];
-            if (kind == 0) break;
-            if (kind == 1) { i++; continue; }
-            if (i + 1 >= headerLength) break;
+            uint optionKind = segment[offset];
+            if (optionKind == 0) break;
+            if (optionKind == 1) { offset++; continue; }
+            if (offset + 1 >= headerLength) break;
 
-            uint len = segment[i + 1];
-            if (len < 2 || i + len > headerLength) break;
-            if (kind == 2 && len == 4) mss = Get16(segment + i + 2);
-            i += len;
+            uint optionLength = segment[offset + 1];
+            if (optionLength < 2 || offset + optionLength > headerLength) break;
+            if (optionKind == 2 && optionLength == 4) mss = NetworkEncoding.ReadUInt16(segment + offset + 2);
+            offset += optionLength;
         }
 
         if (mss > DefaultMss) mss = DefaultMss;
@@ -501,261 +575,272 @@ internal static unsafe partial class Program
         return mss;
     }
 
-    private static void TcpPassiveOpen(Socket* listener, uint srcIp, uint srcPort, uint seq, uint window, byte* segment, uint headerLength, ulong now)
+    private void PassiveOpen(
+        NetworkStackServer* server,
+        Socket* listener,
+        IPv4Address sourceIp,
+        uint sourcePort,
+        uint sequence,
+        uint window,
+        byte* segment,
+        uint headerLength,
+        ulong nowMs)
     {
-        uint id = (uint)(listener - s_sockets) + 1;
-        uint waiting = 0;
-        for (int i = 0; i < MaxSockets; i++)
+        uint listenerId = (uint)(listener - Sockets) + 1;
+        uint waitingCount = 0;
+        for (int index = 0; index < NetworkStackServer.MaxSockets; index++)
         {
-            Socket* c = s_sockets + i;
-            if (c->InUse != 0 && c->Parent == id && c->Accepted == 0) waiting++;
+            Socket* existing = Sockets + index;
+            if (existing->IsInUse && existing->ParentListenerId == listenerId && !existing->IsAccepted) waitingCount++;
         }
 
-        if (waiting >= listener->Backlog) return; // drop the SYN; the peer will retry
+        if (waitingCount >= listener->Backlog) return; // drop the SYN; the peer will retry
 
-        Socket* child = AllocSocket(KindTcp, listener->Owner);
+        Socket* child = AllocateSocket(SocketKind.Tcp, listener->Owner);
         if (child == null) return;
 
-        child->State = TcpSynRcvd;
-        child->Parent = id;
+        child->State = TcpState.SynRcvd;
+        child->ParentListenerId = listenerId;
         child->LocalPort = listener->LocalPort;
-        child->RemoteIp = srcIp;
-        child->RemotePort = srcPort;
-        child->Irs = seq;
-        child->RcvNxt = seq + 1;
-        child->Iss = NewIss();
-        child->SndUna = child->Iss;
-        child->SndNxt = child->Iss + 1;
-        child->SndMax = child->SndNxt;
-        child->SndWnd = window;
-        child->Mss = ParseMss(segment, headerLength);
+        child->RemoteIp = sourceIp;
+        child->RemotePort = sourcePort;
+        child->InitialReceiveSeq = sequence;
+        child->ReceiveNext = sequence + 1;
+        child->InitialSendSeq = NewInitialSequence(nowMs);
+        child->SendUnacked = child->InitialSendSeq;
+        child->SendNext = child->InitialSendSeq + 1;
+        child->SendMax = child->SendNext;
+        child->SendWindow = window;
+        child->MaxSegmentSize = ParseMss(segment, headerLength);
         InitCongestion(child);
-        child->Rto = 1000;
-        child->RtxDeadline = now + child->Rto;
-        TcpEmit(child, child->Iss, FlagSyn | FlagAck, 0, 0);
+        child->RetransmitTimeout = 1000;
+        child->RetransmitDeadlineMs = nowMs + child->RetransmitTimeout;
+        Emit(server, child, child->InitialSendSeq, TcpFlags.Syn | TcpFlags.Ack, 0, 0);
     }
 
-    private static void HandleTcp(uint src, uint dst, byte* p, uint length)
+    public void HandleSegment(NetworkStackServer* server, IPv4Address sourceIp, IPv4Address destinationIp, byte* segment, uint length, ulong nowMs)
     {
         if (length < 20) return;
-        if (Finish(PartialSum(p, length, PseudoSum(src, dst, 6, length))) != 0) return;
+        if (NetworkEncoding.ChecksumFinish(NetworkEncoding.ChecksumPartial(segment, length, NetworkEncoding.PseudoHeaderSum(sourceIp, destinationIp, 6, length))) != 0) return;
 
-        uint sourcePort = Get16(p);
-        uint destinationPort = Get16(p + 2);
-        uint seq = Get32(p + 4);
-        uint ack = Get32(p + 8);
-        uint headerLength = (uint)(p[12] >> 4) * 4;
-        uint flags = p[13];
-        uint window = Get16(p + 14);
+        uint sourcePort = NetworkEncoding.ReadUInt16(segment);
+        uint destinationPort = NetworkEncoding.ReadUInt16(segment + 2);
+        uint sequence = NetworkEncoding.ReadUInt32(segment + 4);
+        uint acknowledgement = NetworkEncoding.ReadUInt32(segment + 8);
+        uint headerLength = (uint)(segment[12] >> 4) * 4;
+        var flags = (TcpFlags)segment[13];
+        uint window = NetworkEncoding.ReadUInt16(segment + 14);
         if (headerLength < 20 || headerLength > length) return;
 
-        byte* data = p + headerLength;
+        byte* data = segment + headerLength;
         uint dataLength = length - headerLength;
-        ulong now = NowMs();
 
-        Socket* s = FindTcp(destinationPort, src, sourcePort);
-        if (s == null)
+        Socket* socket = FindConnection(destinationPort, sourceIp, sourcePort);
+        if (socket == null)
         {
             Socket* listener = FindListener(destinationPort);
-            if (listener != null && (flags & FlagSyn) != 0 && (flags & (FlagAck | FlagRst)) == 0)
+            if (listener != null && (flags & TcpFlags.Syn) != 0 && (flags & (TcpFlags.Ack | TcpFlags.Rst)) == 0)
             {
-                TcpPassiveOpen(listener, src, sourcePort, seq, window, p, headerLength, now);
+                PassiveOpen(server, listener, sourceIp, sourcePort, sequence, window, segment, headerLength, nowMs);
                 return;
             }
 
-            if ((flags & FlagRst) == 0) SendRstFor(src, sourcePort, destinationPort, seq, ack, flags, dataLength);
+            if ((flags & TcpFlags.Rst) == 0) SendRstFor(server, sourceIp, sourcePort, destinationPort, sequence, acknowledgement, flags, dataLength);
             return;
         }
 
         // ---- SYN_SENT
-        if (s->State == TcpSynSent)
+        if (socket->State == TcpState.SynSent)
         {
-            if ((flags & FlagAck) != 0 && ack != s->SndNxt)
+            if ((flags & TcpFlags.Ack) != 0 && acknowledgement != socket->SendNext)
             {
-                if ((flags & FlagRst) == 0) SendRstFor(src, sourcePort, destinationPort, seq, ack, flags, dataLength);
+                if ((flags & TcpFlags.Rst) == 0) SendRstFor(server, sourceIp, sourcePort, destinationPort, sequence, acknowledgement, flags, dataLength);
                 return;
             }
 
-            if ((flags & FlagRst) != 0)
+            if ((flags & TcpFlags.Rst) != 0)
             {
-                if ((flags & FlagAck) != 0) TcpAbort(s, ErrClosed, now);
+                if ((flags & TcpFlags.Ack) != 0) Abort(socket, KernelResult.Closed);
                 return;
             }
 
-            if ((flags & FlagSyn) != 0 && (flags & FlagAck) != 0)
+            if ((flags & TcpFlags.Syn) != 0 && (flags & TcpFlags.Ack) != 0)
             {
-                s->Irs = seq;
-                s->RcvNxt = seq + 1;
-                s->SndUna = ack;
-                s->SndWnd = window;
-                s->Mss = ParseMss(p, headerLength);
-                InitCongestion(s);
-                s->State = TcpEstablished;
-                s->RtxDeadline = 0;
-                s->Retries = 0;
-                s->AckNow = 1;
-                TcpOutput(s);
+                socket->InitialReceiveSeq = sequence;
+                socket->ReceiveNext = sequence + 1;
+                socket->SendUnacked = acknowledgement;
+                socket->SendWindow = window;
+                socket->MaxSegmentSize = ParseMss(segment, headerLength);
+                InitCongestion(socket);
+                socket->State = TcpState.Established;
+                socket->RetransmitDeadlineMs = 0;
+                socket->Retries = 0;
+                socket->ShouldAcknowledgeNow = true;
+                FlushOutput(server, socket, nowMs);
             }
 
             return;
         }
 
         // ---- synchronized states
-        if ((flags & FlagRst) != 0)
+        if ((flags & TcpFlags.Rst) != 0)
         {
-            if (SeqGe(seq, s->RcvNxt) && SeqLt(seq, s->RcvNxt + RcvWindow(s) + 1)) TcpAbort(s, ErrClosed, now);
-            return;
-        }
-
-        if ((flags & FlagSyn) != 0)
-        {
-            if (s->State == TcpSynRcvd) TcpEmit(s, s->Iss, FlagSyn | FlagAck, 0, 0);
-            else { s->AckNow = 1; TcpOutput(s); }
-            return;
-        }
-
-        if ((flags & FlagAck) == 0) return;
-
-        if (s->State == TcpSynRcvd)
-        {
-            if (ack != s->SndNxt)
+            if (SeqGe(sequence, socket->ReceiveNext) && SeqLt(sequence, socket->ReceiveNext + socket->ReceiveWindow + 1))
             {
-                SendRstFor(src, sourcePort, destinationPort, seq, ack, flags, dataLength);
+                Abort(socket, KernelResult.Closed);
+            }
+            return;
+        }
+
+        if ((flags & TcpFlags.Syn) != 0)
+        {
+            if (socket->State == TcpState.SynRcvd) Emit(server, socket, socket->InitialSendSeq, TcpFlags.Syn | TcpFlags.Ack, 0, 0);
+            else { socket->ShouldAcknowledgeNow = true; FlushOutput(server, socket, nowMs); }
+            return;
+        }
+
+        if ((flags & TcpFlags.Ack) == 0) return;
+
+        if (socket->State == TcpState.SynRcvd)
+        {
+            if (acknowledgement != socket->SendNext)
+            {
+                SendRstFor(server, sourceIp, sourcePort, destinationPort, sequence, acknowledgement, flags, dataLength);
                 return;
             }
 
-            s->SndUna = ack;
-            s->SndWnd = window;
-            s->State = TcpEstablished;
-            s->RtxDeadline = 0;
-            s->Retries = 0;
-            s->Cwnd = 4 * s->Mss;
+            socket->SendUnacked = acknowledgement;
+            socket->SendWindow = window;
+            socket->State = TcpState.Established;
+            socket->RetransmitDeadlineMs = 0;
+            socket->Retries = 0;
+            socket->CongestionWindow = 4 * socket->MaxSegmentSize;
         }
 
         // ---- ACK processing
-        bool finAcked = false;
+        bool finAcknowledged = false;
 
-        if (SeqGt(ack, s->SndMax))
+        if (SeqGt(acknowledgement, socket->SendMax))
         {
-            s->AckNow = 1;
-            TcpOutput(s);
+            socket->ShouldAcknowledgeNow = true;
+            FlushOutput(server, socket, nowMs);
             return;
         }
 
-        if (SeqGe(ack, s->SndUna))
+        if (SeqGe(acknowledgement, socket->SendUnacked))
         {
-            uint newly = ack - s->SndUna;
-            if (newly != 0)
+            uint newlyAcknowledged = acknowledgement - socket->SendUnacked;
+            if (newlyAcknowledged != 0)
             {
-                if (s->FinQueued != 0 && s->FinAcked == 0 && SeqGt(ack, s->SndUna + s->SndCount))
+                if (socket->HasQueuedFin && !socket->IsFinAcknowledged && SeqGt(acknowledgement, socket->SendUnacked + socket->SendCount))
                 {
-                    finAcked = true;
-                    s->FinAcked = 1;
+                    finAcknowledged = true;
+                    socket->IsFinAcknowledged = true;
                 }
 
-                uint dataAcked = newly < s->SndCount ? newly : s->SndCount;
-                s->SndPos = (s->SndPos + dataAcked) & SndMask;
-                s->SndCount -= dataAcked;
-                s->SndUna = ack;
-                if (SeqLt(s->SndNxt, ack)) s->SndNxt = ack;
-                s->DupAcks = 0;
-                s->Retries = 0;
+                uint dataAcked = newlyAcknowledged < socket->SendCount ? newlyAcknowledged : socket->SendCount;
+                socket->SendHead = (socket->SendHead + dataAcked) & SendMask;
+                socket->SendCount -= dataAcked;
+                socket->SendUnacked = acknowledgement;
+                if (SeqLt(socket->SendNext, acknowledgement)) socket->SendNext = acknowledgement;
+                socket->DuplicateAcks = 0;
+                socket->Retries = 0;
 
-                if (s->RttActive != 0 && SeqGe(ack, s->RttSeq))
+                if (socket->IsRttActive && SeqGe(acknowledgement, socket->RttSeq))
                 {
-                    uint sample = (uint)(now - s->RttStart);
+                    uint sample = (uint)(nowMs - socket->RttStartMs);
                     if (sample == 0) sample = 1;
-                    if (s->Srtt == 0)
+                    if (socket->SmoothedRtt == 0)
                     {
-                        s->Srtt = sample;
-                        s->Rttvar = sample / 2;
+                        socket->SmoothedRtt = sample;
+                        socket->RttVariance = sample / 2;
                     }
                     else
                     {
-                        uint diff = sample > s->Srtt ? sample - s->Srtt : s->Srtt - sample;
-                        s->Rttvar = (3 * s->Rttvar + diff) / 4;
-                        s->Srtt = (7 * s->Srtt + sample) / 8;
+                        uint diff = sample > socket->SmoothedRtt ? sample - socket->SmoothedRtt : socket->SmoothedRtt - sample;
+                        socket->RttVariance = (3 * socket->RttVariance + diff) / 4;
+                        socket->SmoothedRtt = (7 * socket->SmoothedRtt + sample) / 8;
                     }
 
-                    uint rto = s->Srtt + 4 * s->Rttvar;
-                    s->Rto = rto < 200 ? 200 : (rto > 8000 ? 8000 : rto);
-                    s->RttActive = 0;
+                    uint rto = socket->SmoothedRtt + 4 * socket->RttVariance;
+                    socket->RetransmitTimeout = rto < 200 ? 200 : (rto > 8000 ? 8000 : rto);
+                    socket->IsRttActive = false;
                 }
 
-                if (s->Cwnd < s->Ssthresh)
+                if (socket->CongestionWindow < socket->SlowStartThreshold)
                 {
-                    s->Cwnd += dataAcked < s->Mss ? dataAcked : s->Mss;
+                    socket->CongestionWindow += dataAcked < socket->MaxSegmentSize ? dataAcked : socket->MaxSegmentSize;
                 }
-                else if (s->Cwnd != 0)
+                else if (socket->CongestionWindow != 0)
                 {
-                    uint inc = s->Mss * s->Mss / s->Cwnd;
-                    s->Cwnd += inc == 0 ? 1 : inc;
+                    uint increment = socket->MaxSegmentSize * socket->MaxSegmentSize / socket->CongestionWindow;
+                    socket->CongestionWindow += increment == 0 ? 1 : increment;
                 }
 
-                s->RtxDeadline = s->SndUna == s->SndNxt ? 0 : now + s->Rto;
+                socket->RetransmitDeadlineMs = socket->SendUnacked == socket->SendNext ? 0 : nowMs + socket->RetransmitTimeout;
             }
-            else if (dataLength == 0 && (flags & FlagFin) == 0 && s->SndNxt != s->SndUna && window == s->SndWnd)
+            else if (dataLength == 0 && (flags & TcpFlags.Fin) == 0 && socket->SendNext != socket->SendUnacked && window == socket->SendWindow)
             {
-                if (++s->DupAcks == 3)
+                if (++socket->DuplicateAcks == 3)
                 {
-                    uint flight = s->SndNxt - s->SndUna;
-                    uint half = flight / 2;
-                    s->Ssthresh = half > 2 * s->Mss ? half : 2 * s->Mss;
-                    s->Cwnd = s->Ssthresh;
-                    s->RttActive = 0;
-                    s->SndNxt = s->SndUna;
-                    TcpOutput(s);
+                    uint flight = socket->SendNext - socket->SendUnacked;
+                    uint halfFlight = flight / 2;
+                    socket->SlowStartThreshold = halfFlight > 2 * socket->MaxSegmentSize ? halfFlight : 2 * socket->MaxSegmentSize;
+                    socket->CongestionWindow = socket->SlowStartThreshold;
+                    socket->IsRttActive = false;
+                    socket->SendNext = socket->SendUnacked;
+                    FlushOutput(server, socket, nowMs);
                 }
             }
 
-            s->SndWnd = window;
+            socket->SendWindow = window;
         }
 
-        if (finAcked)
+        if (finAcknowledged)
         {
-            if (s->State == TcpFinWait1)
+            if (socket->State == TcpState.FinWait1)
             {
-                s->State = TcpFinWait2;
-                if (s->Orphan != 0 && s->TimeoutAt == 0) s->TimeoutAt = now + 30000;
+                socket->State = TcpState.FinWait2;
+                if (socket->IsOrphan && socket->TimeoutAtMs == 0) socket->TimeoutAtMs = nowMs + 30000;
             }
-            else if (s->State == TcpClosing)
+            else if (socket->State == TcpState.Closing)
             {
-                TcpEnterTimeWait(s, now);
+                EnterTimeWait(socket, nowMs);
             }
-            else if (s->State == TcpLastAck)
+            else if (socket->State == TcpState.LastAck)
             {
-                TcpEnterClosed(s);
+                EnterClosed(socket);
                 return;
             }
         }
 
         // ---- data and FIN
-        bool canReceive = s->State == TcpEstablished || s->State == TcpFinWait1 || s->State == TcpFinWait2;
-        bool fin = (flags & FlagFin) != 0;
-        uint segSeq = seq;
+        bool canReceive = socket->State == TcpState.Established || socket->State == TcpState.FinWait1 || socket->State == TcpState.FinWait2;
+        bool hasFin = (flags & TcpFlags.Fin) != 0;
+        uint segmentSeq = sequence;
 
-        if (SeqLt(segSeq, s->RcvNxt))
+        if (SeqLt(segmentSeq, socket->ReceiveNext))
         {
-            uint skip = s->RcvNxt - segSeq;
+            uint skip = socket->ReceiveNext - segmentSeq;
             if (skip < dataLength)
             {
                 data += skip;
                 dataLength -= skip;
-                segSeq = s->RcvNxt;
+                segmentSeq = socket->ReceiveNext;
             }
             else
             {
-                bool finIsNew = fin && (segSeq + dataLength) == s->RcvNxt;
+                bool finIsNew = hasFin && (segmentSeq + dataLength) == socket->ReceiveNext;
                 dataLength = 0;
-                segSeq = s->RcvNxt;
-                if (!finIsNew) { fin = false; s->AckNow = 1; }
+                segmentSeq = socket->ReceiveNext;
+                if (!finIsNew) { hasFin = false; socket->ShouldAcknowledgeNow = true; }
             }
         }
 
-        if (segSeq != s->RcvNxt)
+        if (segmentSeq != socket->ReceiveNext)
         {
-            s->AckNow = 1; // out of order: duplicate ACK, the peer retransmits
-            TcpOutput(s);
+            socket->ShouldAcknowledgeNow = true; // out of order: duplicate ACK, the peer retransmits
+            FlushOutput(server, socket, nowMs);
             return;
         }
 
@@ -763,41 +848,41 @@ internal static unsafe partial class Program
         {
             if (!canReceive)
             {
-                s->AckNow = 1;
-                fin = false;
+                socket->ShouldAcknowledgeNow = true;
+                hasFin = false;
             }
-            else if (s->Orphan != 0)
+            else if (socket->IsOrphan)
             {
-                s->RcvNxt += dataLength;
-                s->AckNow = 1;
+                socket->ReceiveNext += dataLength;
+                socket->ShouldAcknowledgeNow = true;
             }
             else
             {
-                uint space = RcvBufSize - s->RcvCount;
-                uint n = dataLength < space ? dataLength : space;
-                for (uint i = 0; i < n; i++)
+                uint space = ReceiveBufferSize - socket->ReceiveCount;
+                uint bytesToCopy = dataLength < space ? dataLength : space;
+                for (uint index = 0; index < bytesToCopy; index++)
                 {
-                    s->RcvBuf[(s->RcvPos + s->RcvCount + i) & RcvMask] = data[i];
+                    socket->ReceiveBuffer[(socket->ReceiveHead + socket->ReceiveCount + index) & ReceiveMask] = data[index];
                 }
 
-                s->RcvCount += n;
-                s->RcvNxt += n;
-                s->AckNow = 1;
-                if (n < dataLength) fin = false;
+                socket->ReceiveCount += bytesToCopy;
+                socket->ReceiveNext += bytesToCopy;
+                socket->ShouldAcknowledgeNow = true;
+                if (bytesToCopy < dataLength) hasFin = false;
             }
         }
 
-        if (fin && canReceive)
+        if (hasFin && canReceive)
         {
-            s->RcvNxt++;
-            s->FinRecv = 1;
-            s->AckNow = 1;
+            socket->ReceiveNext++;
+            socket->HasReceivedFin = true;
+            socket->ShouldAcknowledgeNow = true;
 
-            if (s->State == TcpEstablished) s->State = TcpCloseWait;
-            else if (s->State == TcpFinWait1) s->State = TcpClosing;
-            else if (s->State == TcpFinWait2) TcpEnterTimeWait(s, now);
+            if (socket->State == TcpState.Established) socket->State = TcpState.CloseWait;
+            else if (socket->State == TcpState.FinWait1) socket->State = TcpState.Closing;
+            else if (socket->State == TcpState.FinWait2) EnterTimeWait(socket, nowMs);
         }
 
-        TcpOutput(s);
+        FlushOutput(server, socket, nowMs);
     }
 }

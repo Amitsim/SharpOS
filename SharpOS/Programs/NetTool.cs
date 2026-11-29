@@ -6,12 +6,12 @@ namespace SharpOS.Nettool;
 
 internal static unsafe class Program
 {
-    private static void Fail(string operation, int statusCode)
+    private static void Fail(string operation, KernelResult status)
     {
         Syscall.Print("nettool: ");
         Syscall.Print(operation);
         Syscall.Print(" failed: ");
-        Syscall.PrintInt64(statusCode);
+        Syscall.PrintInt64((int)status);
         Syscall.Print("\n");
         Syscall.Exit(1);
     }
@@ -60,18 +60,21 @@ internal static unsafe class Program
         Syscall.Print("\n");
     }
 
-    private static void Listen(ref NetClient client, uint maxPackets, ulong milliseconds)
+    private static void Listen(ref NetworkClient client, uint maxPackets, ulong milliseconds)
     {
         Deadline end = Deadline.AfterMilliseconds(milliseconds);
         uint seen = 0;
 
         while (seen < maxPackets && !end.IsExpired)
         {
-            int r = client.TryReceive(out uint slot, out uint length);
-            if (r < 0) break;
-            if (r == 0) { Syscall.Sleep(5); continue; }
+            if (!client.TryReceive(out uint slot, out uint length, out KernelResult status))
+            {
+                if (status != KernelResult.Ok) break;
+                Syscall.Sleep(5);
+                continue;
+            }
 
-            Describe(client.RxBuffer(slot), length);
+            Describe(client.GetReceiveBuffer(slot), length);
             client.Release(slot);
             seen++;
         }
@@ -80,7 +83,7 @@ internal static unsafe class Program
         Syscall.Print(" frames received\n");
     }
 
-    private static void SendArpRequest(ref NetClient client)
+    private static void SendArpRequest(ref NetworkClient client)
     {
         byte* f = stackalloc byte[60];
         for (int i = 0; i < 60; i++) f[i] = 0;
@@ -95,8 +98,8 @@ internal static unsafe class Program
         f[28] = 10; f[29] = 0; f[30] = 2; f[31] = 15;   // sender 10.0.2.15
         f[38] = 10; f[39] = 0; f[40] = 2; f[41] = 2;    // target 10.0.2.2 (QEMU gateway)
 
-        int rc = client.SendFrame(f, 60);
-        if (rc < 0) Fail("send", rc);
+        KernelResult rc = client.SendFrame(f, 60);
+        if (rc != KernelResult.Ok) Fail("send", rc);
         Syscall.Print("arp who-has 10.0.2.2 sent\n");
     }
 
@@ -110,17 +113,17 @@ internal static unsafe class Program
             Syscall.Exit(2);
         }
 
-        int rc = NetClient.Open(channel: 0, out NetClient client);
-        if (rc < 0) Fail("open", rc);
+        KernelResult rc = NetworkClient.Open(channel: 0, out NetworkClient client);
+        if (rc != KernelResult.Ok) Fail("open", rc);
 
         rc = client.Attach(pages: 8);
-        if (rc < 0) Fail("attach", rc);
+        if (rc != KernelResult.Ok) Fail("attach", rc);
 
         if (Ascii.Equals(cmd, "info"))
         {
             Syscall.Print("mac ");
             PrintMac(client.Mac);
-            Syscall.Print(client.LinkUp ? ", link up, rx/tx slots " : ", link down, rx/tx slots ");
+            Syscall.Print(client.IsLinkUp ? ", link up, rx/tx slots " : ", link down, rx/tx slots ");
             Syscall.PrintInt64(client.RxSlots);
             Syscall.Print("/");
             Syscall.PrintInt64(client.TxSlots);
@@ -142,6 +145,7 @@ internal static unsafe class Program
             Syscall.Exit(2);
         }
 
-        Syscall.Exit(0); // closing the channels makes netd shut down
+        client.Dispose();
+        Syscall.Exit(0);
     }
 }

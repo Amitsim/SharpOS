@@ -1,11 +1,10 @@
 // Tagged synchronous RPC request/reply helper over IPC channels.
 
-using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 
 namespace SharpOS;
 
-public static unsafe class ChannelRPC
+public static unsafe class ChannelRpc
 {
     public const uint ReplyFlag = 0x80;
 
@@ -67,7 +66,7 @@ public static unsafe class ChannelRPC
 
             if (status < 0)
             {
-                return status; // EClosed or error
+                return status; // Closed or error
             }
 
             Syscall.WaitForChannel(channel);

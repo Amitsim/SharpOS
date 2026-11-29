@@ -5,7 +5,69 @@ using SharpKernel.Abi;
 
 namespace SharpOS;
 
-public enum NetOperation : uint
+public readonly unsafe struct IPv4Address
+{
+    public static readonly IPv4Address None = new(0);
+    public static readonly IPv4Address Loopback = new(0x7F000001u);
+    public static readonly IPv4Address Broadcast = new(0xFFFFFFFFu);
+
+    public readonly uint RawValue;
+
+    public IPv4Address(uint rawValue) => RawValue = rawValue;
+
+    public IPv4Address(byte octet0, byte octet1, byte octet2, byte octet3) =>
+        RawValue = ((uint)octet0 << 24) | ((uint)octet1 << 16) | ((uint)octet2 << 8) | octet3;
+
+    public bool IsNone => RawValue == 0;
+    public byte Octet0 => (byte)(RawValue >> 24);
+    public byte Octet1 => (byte)(RawValue >> 16);
+    public byte Octet2 => (byte)(RawValue >> 8);
+    public byte Octet3 => (byte)RawValue;
+
+    public static bool TryParse(byte* text, uint length, out IPv4Address address)
+    {
+        address = None;
+        uint packed = 0;
+        uint octets = 0, value = 0, digits = 0;
+
+        for (uint i = 0; i <= length; i++)
+        {
+            byte ch = i < length ? text[i] : (byte)'.';
+            if (ch >= (byte)'0' && ch <= (byte)'9')
+            {
+                value = value * 10 + (uint)(ch - (byte)'0');
+                digits++;
+                if (value > 255 || digits > 3) return false;
+            }
+            else if (ch == (byte)'.')
+            {
+                if (digits == 0) return false;
+                packed = (packed << 8) | value;
+                octets++;
+                value = 0;
+                digits = 0;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (octets != 4) return false;
+        address = new IPv4Address(packed);
+        return true;
+    }
+
+    public void Print()
+    {
+        Syscall.PrintInt64(Octet0); Syscall.Print(".");
+        Syscall.PrintInt64(Octet1); Syscall.Print(".");
+        Syscall.PrintInt64(Octet2); Syscall.Print(".");
+        Syscall.PrintInt64(Octet3);
+    }
+}
+
+public enum NetworkOperation : uint
 {
     Info = 1,
     Attach = 2,
@@ -17,7 +79,7 @@ public enum NetOperation : uint
 }
 
 [StructLayout(LayoutKind.Sequential, Size = 24)]
-public struct NetRequest
+public struct NetworkRequest
 {
     public uint Tag;
     public uint Slot;
@@ -27,7 +89,7 @@ public struct NetRequest
 }
 
 [StructLayout(LayoutKind.Sequential, Size = 32)]
-public struct NetReply
+public struct NetworkReply
 {
     public uint Tag;
     public int Status;
@@ -36,24 +98,23 @@ public struct NetReply
     public ulong Arg2;
 }
 
-public unsafe struct NetClient
+public unsafe struct NetworkClient
 {
-    public const ulong DefaultBufferVa = MemoryLayout.MapRangeStart + (1UL << 36);
+    public const ulong DefaultBufferVirtualAddress = MemoryLayout.MapRangeStart + (1UL << 36);
     public const uint SlotSize = 2048;
-    public const uint MaxRxBatch = 12;
-    private const uint ReleaseBatch = 8;
+    public const uint MaxReceiveBatch = 12;
+    private const uint ReleaseBatchThreshold = 8;
 
-    private static uint s_nextTag;
-
+    private uint _nextTag;
     public int Channel;
     public int EventChannel;
     public int BufferHandle;
-    public byte* BufferVa;
+    public byte* BufferVirtualAddress;
     public uint BufferPages;
     public uint RxSlots;
     public uint TxSlots;
     public uint MaxFrame;
-    public bool LinkUp;
+    public bool IsLinkUp;
     public ulong TxCompleted;
     public ulong TxBusy;          // conservative: bit j set = TX slot j may still be owned by the device
     public uint NextTx;
@@ -64,66 +125,66 @@ public unsafe struct NetClient
     public fixed byte Mac[6];
 
     /// <summary>Asks <paramref name="channel"/> (any netd channel) for a new control channel.</summary>
-    public static int Connect(int channel, out int newChannel)
+    public static KernelResult Connect(int channel, out int newChannel)
     {
         newChannel = -1;
-        var req = new NetRequest { Tag = ++s_nextTag };
-        int rc = ChannelRPC.Call(channel, (uint)NetOperation.Connect, in req, sendHandle: -1, out NetReply rep, out int handle);
-        if (rc < 0) return rc;
+        var req = new NetworkRequest { Tag = 1 };
+        int rc = ChannelRpc.Call(channel, (uint)NetworkOperation.Connect, in req, sendHandle: -1, out NetworkReply rep, out int handle);
+        if (rc < 0) return (KernelResult)rc;
         if (rep.Status < 0)
         {
             if (handle >= 0) Syscall.Close(handle);
-            return rep.Status;
+            return (KernelResult)rep.Status;
         }
 
-        if (handle < 0) return (int)KernelResult.Invalid;
+        if (handle < 0) return KernelResult.Invalid;
         newChannel = handle;
-        return 0;
+        return KernelResult.Ok;
     }
 
-    public static int Open(int channel, out NetClient client)
+    public static KernelResult Open(int channel, out NetworkClient client)
     {
         client = default;
         client.Channel = channel;
         client.EventChannel = -1;
         client.BufferHandle = -1;
 
-        var req = new NetRequest { Tag = ++s_nextTag };
-        int rc = ChannelRPC.Call(channel, (uint)NetOperation.Info, in req, out NetReply rep);
-        if (rc < 0) return rc;
-        if (rep.Status < 0) return rep.Status;
+        var req = new NetworkRequest { Tag = ++client._nextTag };
+        int rc = ChannelRpc.Call(channel, (uint)NetworkOperation.Info, in req, out NetworkReply rep);
+        if (rc < 0) return (KernelResult)rc;
+        if (rep.Status < 0) return (KernelResult)rep.Status;
 
         for (int i = 0; i < 6; i++) client.Mac[i] = (byte)(rep.Arg0 >> (8 * i));
-        client.LinkUp = ((rep.Arg0 >> 48) & 1) != 0;
+        client.IsLinkUp = ((rep.Arg0 >> 48) & 1) != 0;
         client.MaxFrame = (uint)rep.Arg1;
         client.TxCompleted = rep.Arg2;
-        return 0;
+        return KernelResult.Ok;
     }
 
-    public int Attach(uint pages, ulong virtualAddress = DefaultBufferVa)
+    public KernelResult Attach(uint pages, ulong virtualAddress = DefaultBufferVirtualAddress)
     {
         int handle = Syscall.CreateMemory(pages);
-        if (handle < 0) return handle;
+        if (handle < 0) return (KernelResult)handle;
 
         int rc = Syscall.MapMemory(handle, virtualAddress, writable: true);
         if (rc < 0)
         {
             Syscall.Close(handle);
-            return rc;
+            return (KernelResult)rc;
         }
 
-        var req = new NetRequest { Tag = ++s_nextTag };
-        rc = ChannelRPC.Call(Channel, (uint)NetOperation.Attach, in req, handle, out NetReply rep, out int eventChannel);
+        var req = new NetworkRequest { Tag = ++_nextTag };
+        rc = ChannelRpc.Call(Channel, (uint)NetworkOperation.Attach, in req, handle, out NetworkReply rep, out int eventChannel);
         if (rc < 0 || rep.Status < 0 || eventChannel < 0)
         {
             if (eventChannel >= 0) Syscall.Close(eventChannel);
             Syscall.Close(handle);
-            return rc < 0 ? rc : (rep.Status < 0 ? rep.Status : (int)KernelResult.Invalid);
+            return rc < 0 ? (KernelResult)rc : (rep.Status < 0 ? (KernelResult)rep.Status : KernelResult.Invalid);
         }
 
         BufferHandle = handle;
         EventChannel = eventChannel;
-        BufferVa = (byte*)virtualAddress;
+        BufferVirtualAddress = (byte*)virtualAddress;
         BufferPages = pages;
         RxSlots = (uint)rep.Arg0;
         TxSlots = (uint)rep.Arg1;
@@ -132,16 +193,16 @@ public unsafe struct NetClient
         PendingRelease = 0;
         BatchCount = 0;
         BatchIndex = 0;
-        return 0;
+        return KernelResult.Ok;
     }
 
-    public byte* TxBuffer(uint index) => BufferVa + (ulong)(RxSlots + index) * SlotSize;
-    public byte* RxBuffer(uint slot) => BufferVa + (ulong)slot * SlotSize;
+    public readonly byte* GetTransmitBuffer(uint index) => BufferVirtualAddress + (ulong)(RxSlots + index) * SlotSize;
+    public readonly byte* GetReceiveBuffer(uint slot) => BufferVirtualAddress + (ulong)slot * SlotSize;
 
-    /// <summary>Copies <paramref name="frame"/> into a free TX slot and queues it. Returns 0 or a negative error.</summary>
-    public int SendFrame(byte* frame, uint length)
+    /// <summary>Copies <paramref name="frame"/> into a free TX slot and queues it.</summary>
+    public KernelResult SendFrame(byte* frame, uint length)
     {
-        if (TxSlots == 0 || length == 0 || length > MaxFrame) return (int)KernelResult.OutOfRange;
+        if (TxSlots == 0 || length == 0 || length > MaxFrame) return KernelResult.OutOfRange;
 
         for (int attempt = 0; attempt < 200; attempt++)
         {
@@ -161,15 +222,15 @@ public unsafe struct NetClient
 
             if (!found)
             {
-                int pr = SendSlot(0, 0); // poll: refresh the busy mask
-                if (pr < 0) return pr;
-                if (TxBusy == ~0UL || BusyCount() >= TxSlots) Syscall.Sleep(1);
+                KernelResult pollResult = SendSlot(0, 0); // poll: refresh the busy mask
+                if (pollResult != KernelResult.Ok) return pollResult;
+                if (TxBusy == ~0UL || CountBusySlots() >= TxSlots) Syscall.Sleep(1);
                 continue;
             }
 
-            MemoryOperations.Copy(TxBuffer(index), frame, length);
-            int rc = SendSlot(index, length);
-            if (rc == (int)KernelResult.Busy)
+            MemoryOperations.Copy(GetTransmitBuffer(index), frame, length);
+            KernelResult rc = SendSlot(index, length);
+            if (rc == KernelResult.Busy)
             {
                 TxBusy |= 1UL << (int)index;
                 continue;
@@ -179,10 +240,10 @@ public unsafe struct NetClient
             return rc;
         }
 
-        return (int)KernelResult.Busy;
+        return KernelResult.Busy;
     }
 
-    private uint BusyCount()
+    private readonly uint CountBusySlots()
     {
         uint n = 0;
         for (uint i = 0; i < TxSlots; i++)
@@ -192,19 +253,22 @@ public unsafe struct NetClient
         return n;
     }
 
-    private int SendSlot(uint index, uint length)
+    private KernelResult SendSlot(uint index, uint length)
     {
-        var req = new NetRequest { Tag = ++s_nextTag, Slot = RxSlots + index, Length = length };
-        int rc = ChannelRPC.Call(Channel, (uint)NetOperation.Send, in req, out NetReply rep);
-        if (rc < 0) return rc;
+        var req = new NetworkRequest { Tag = ++_nextTag, Slot = RxSlots + index, Length = length };
+        int rc = ChannelRpc.Call(Channel, (uint)NetworkOperation.Send, in req, out NetworkReply rep);
+        if (rc < 0) return (KernelResult)rc;
 
         TxCompleted = rep.Arg0;
         TxBusy = rep.Arg1;
-        return rep.Status;
+        return (KernelResult)rep.Status;
     }
 
-    /// <summary>Returns 1 with a received frame, 0 if none is pending, or a negative error if netd is gone.</summary>
-    public int TryReceive(out uint slot, out uint length)
+    /// <summary>
+    /// Attempts to dequeue a received frame. Returns <c>true</c> if a frame was dequeued;
+    /// otherwise <c>false</c>, with <paramref name="status"/> set to <see cref="KernelResult.Ok"/> if empty or an error if closed.
+    /// </summary>
+    public bool TryReceive(out uint slot, out uint length, out KernelResult status)
     {
         slot = 0;
         length = 0;
@@ -216,7 +280,8 @@ public unsafe struct NetClient
                 uint word = Batch[BatchIndex++];
                 slot = word & 0xFFFF;
                 length = word >> 16;
-                return 1;
+                status = KernelResult.Ok;
+                return true;
             }
 
             BatchIndex = 0;
@@ -224,28 +289,37 @@ public unsafe struct NetClient
 
             ChannelMessageRecord record = default;
             int r = Syscall.ReceiveChannel(EventChannel, &record);
-            if (r != 1) return r;
+            if (r == 0)
+            {
+                status = KernelResult.Ok;
+                return false;
+            }
+            if (r < 0)
+            {
+                status = (KernelResult)r;
+                return false;
+            }
 
             if (record.HandleSlot >= 0) Syscall.Close(record.HandleSlot);
 
             uint* words = (uint*)record.Data;
-            if (record.Type == (uint)NetOperation.LinkChange)
+            if (record.Type == (uint)NetworkOperation.LinkChange)
             {
-                if (record.Length >= 4) LinkUp = words[0] != 0;
+                if (record.Length >= 4) IsLinkUp = words[0] != 0;
                 continue;
             }
 
-            if (record.Type != (uint)NetOperation.RxPacket) continue;
+            if (record.Type != (uint)NetworkOperation.RxPacket) continue;
 
             uint count = record.Length / 4;
-            if (count > MaxRxBatch) count = MaxRxBatch;
+            if (count > MaxReceiveBatch) count = MaxReceiveBatch;
             for (uint i = 0; i < count; i++) Batch[i] = words[i];
             BatchCount = count;
         }
     }
 
     /// <summary>Marks an RX slot as consumed; slots are returned to the device in batches.</summary>
-    public int Release(uint slot)
+    public KernelResult Release(uint slot)
     {
         PendingRelease |= 1UL << (int)slot;
 
@@ -255,16 +329,28 @@ public unsafe struct NetClient
             if (((PendingRelease >> (int)i) & 1) != 0) pending++;
         }
 
-        return pending >= ReleaseBatch ? FlushReleases() : 0;
+        return pending >= ReleaseBatchThreshold ? FlushReleases() : KernelResult.Ok;
     }
 
-    public int FlushReleases()
+    public KernelResult FlushReleases()
     {
-        if (PendingRelease == 0) return 0;
+        if (PendingRelease == 0) return KernelResult.Ok;
 
-        var req = new NetRequest { Tag = ++s_nextTag, Arg0 = PendingRelease };
+        var req = new NetworkRequest { Tag = ++_nextTag, Arg0 = PendingRelease };
         PendingRelease = 0;
-        int rc = ChannelRPC.Call(Channel, (uint)NetOperation.Release, in req, out NetReply rep);
-        return rc < 0 ? rc : rep.Status;
+        int rc = ChannelRpc.Call(Channel, (uint)NetworkOperation.Release, in req, out NetworkReply rep);
+        return rc < 0 ? (KernelResult)rc : (KernelResult)rep.Status;
+    }
+
+    public void Dispose()
+    {
+        FlushReleases();
+        if (EventChannel >= 0) { Syscall.Close(EventChannel); EventChannel = -1; }
+        if (BufferHandle >= 0) { Syscall.Close(BufferHandle); BufferHandle = -1; }
+        if (Channel >= 0) { Syscall.Close(Channel); Channel = -1; }
+        BufferVirtualAddress = null;
+        BufferPages = 0;
+        RxSlots = 0;
+        TxSlots = 0;
     }
 }

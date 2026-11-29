@@ -11,6 +11,37 @@ using SharpKernel.Abi;
 
 namespace SharpOS.Netd;
 
+internal enum ReceiveSlotState : byte
+{
+    Posted = 0,
+    Pending = 1,
+    OwnedByClient = 2,
+}
+
+internal enum ClientSessionState : uint
+{
+    Free = 0,
+    Active = 1,
+    Closing = 2,
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct ClientSession
+{
+    public int Slot;
+    public ClientSessionState State;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NetworkDaemonState
+{
+    public fixed ulong DmaFrames[(int)VirtioNet.MaxBufferPages];
+    public fixed byte TxBusy[128];
+    public fixed byte RxState[128];
+    public fixed ushort RxLength[128];
+    public fixed byte RxFifo[128];
+}
+
 internal static unsafe class Program
 {
     private const int MaxClients = 4;
@@ -18,23 +49,9 @@ internal static unsafe class Program
     private const uint FifoMask = 127;
     private const uint MaxBatch = 12;
 
-    private const byte RxPosted = 0, RxPending = 1, RxClient = 2;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Session
-    {
-        public int Slot;
-        public uint State; // 0 free, 1 live, 2 closing
-    }
-
     private static VirtioNet s_net;
-    private static ulong* s_frames;
-
-    private static byte* s_rxState;
-    private static ushort* s_rxLength;
-    private static byte* s_rxFifo;
-    private static byte* s_txBusy;
-    private static Session* s_clients;
+    private static NetworkDaemonState* s_state;
+    private static ClientSession* s_clients;
     private static uint s_fifoHead, s_fifoTail;
 
     private static int s_owner = -1;
@@ -54,21 +71,24 @@ internal static unsafe class Program
         Syscall.Exit(1);
     }
 
-    private static int SendReply(int ci, uint op, uint tag, int status, ulong a0 = 0, ulong a1 = 0, ulong a2 = 0, int attachedHandle = -1)
-    {
-        if (s_clients[ci].State != 1) return (int)KernelResult.Closed;
+    private static KernelResult SendReply(int ci, uint op, uint tag, KernelResult status, ulong a0 = 0, ulong a1 = 0, ulong a2 = 0, int attachedHandle = -1) =>
+        SendReplyRaw(ci, op, tag, (int)status, a0, a1, a2, attachedHandle);
 
-        var reply = new NetReply { Tag = tag, Status = status, Arg0 = a0, Arg1 = a1, Arg2 = a2 };
+    private static KernelResult SendReplyRaw(int ci, uint op, uint tag, int status, ulong a0 = 0, ulong a1 = 0, ulong a2 = 0, int attachedHandle = -1)
+    {
+        if (s_clients[ci].State != ClientSessionState.Active) return KernelResult.Closed;
+
+        var reply = new NetworkReply { Tag = tag, Status = status, Arg0 = a0, Arg1 = a1, Arg2 = a2 };
         int rc = Syscall.SendChannel(
             s_clients[ci].Slot,
             &reply,
-            sizeof(NetReply),
-            op | ChannelRPC.ReplyFlag,
+            sizeof(NetworkReply),
+            op | ChannelRpc.ReplyFlag,
             attachedHandle,
             rightsMask: 0);
 
-        if (rc < 0) s_clients[ci].State = 2; // dead or non-draining client
-        return rc;
+        if (rc < 0) s_clients[ci].State = ClientSessionState.Closing; // dead or non-draining client
+        return (KernelResult)rc;
     }
 
     private static ulong TxBusyMask()
@@ -76,63 +96,63 @@ internal static unsafe class Program
         ulong mask = 0;
         for (uint j = 0; j < s_net.TxSlots && j < 64; j++)
         {
-            if (s_txBusy[s_net.RxSlots + j] != 0) mask |= 1UL << (int)j;
+            if (s_state->TxBusy[s_net.RxSlots + j] != 0) mask |= 1UL << (int)j;
         }
         return mask;
     }
 
     // ------------------------------------------------------------ Request handlers
 
-    private static void HandleInfo(int ci, NetRequest* request)
+    private static void HandleInfo(int ci, NetworkRequest* request)
     {
         byte* mac = stackalloc byte[6];
-        VirtioNet.CopyMac(ref s_net, mac);
+        s_net.CopyMac(mac);
 
         ulong packed = 0;
         for (int i = 0; i < 6; i++) packed |= (ulong)mac[i] << (8 * i);
         if (s_linkUp) packed |= 1UL << 48;
 
-        SendReply(ci, (uint)NetOperation.Info, request->Tag, 0, packed, VirtioNet.MaxFrameLength, s_txCompleted);
+        SendReply(ci, (uint)NetworkOperation.Info, request->Tag, KernelResult.Ok, packed, VirtioNet.MaxFrameLength, s_txCompleted);
     }
 
-    private static void HandleConnect(int ci, NetRequest* request)
+    private static void HandleConnect(int ci, NetworkRequest* request)
     {
-        uint op = (uint)NetOperation.Connect;
+        uint op = (uint)NetworkOperation.Connect;
 
         int fresh = -1;
         for (int i = 0; i < MaxClients; i++)
         {
-            if (s_clients[i].State == 0) { fresh = i; break; }
+            if (s_clients[i].State == ClientSessionState.Free) { fresh = i; break; }
         }
 
-        if (fresh < 0) { SendReply(ci, op, request->Tag, (int)KernelResult.Full); return; }
+        if (fresh < 0) { SendReply(ci, op, request->Tag, KernelResult.Full); return; }
 
         int pair = Syscall.CreateChannel();
-        if (pair < 0) { SendReply(ci, op, request->Tag, pair); return; }
+        if (pair < 0) { SendReply(ci, op, request->Tag, (KernelResult)pair); return; }
 
         int serverSlot = pair & 0xFFFF;
         int clientSlot = pair >> 16;
         s_clients[fresh].Slot = serverSlot;
-        s_clients[fresh].State = 1;
+        s_clients[fresh].State = ClientSessionState.Active;
 
-        if (SendReply(ci, op, request->Tag, 0, 0, 0, 0, clientSlot) < 0)
+        if (SendReply(ci, op, request->Tag, KernelResult.Ok, 0, 0, 0, clientSlot) != KernelResult.Ok)
         {
             Syscall.Close(clientSlot);
             Syscall.Close(serverSlot);
-            s_clients[fresh].State = 0;
+            s_clients[fresh].State = ClientSessionState.Free;
         }
     }
 
-    private static void HandleAttach(int ci, NetRequest* request, int handle)
+    private static void HandleAttach(int ci, NetworkRequest* request, int handle)
     {
         uint tag = request->Tag;
-        uint op = (uint)NetOperation.Attach;
+        uint op = (uint)NetworkOperation.Attach;
 
-        if (handle < 0) { SendReply(ci, op, tag, (int)KernelResult.Invalid); return; }
+        if (handle < 0) { SendReply(ci, op, tag, KernelResult.Invalid); return; }
         if (s_owner >= 0)
         {
             Syscall.Close(handle);
-            SendReply(ci, op, tag, (int)KernelResult.Busy);
+            SendReply(ci, op, tag, KernelResult.Busy);
             return;
         }
 
@@ -141,7 +161,7 @@ internal static unsafe class Program
             info.Data0 == 0 || info.Data0 > VirtioNet.MaxBufferPages)
         {
             Syscall.Close(handle);
-            SendReply(ci, op, tag, (int)KernelResult.WrongType);
+            SendReply(ci, op, tag, KernelResult.WrongType);
             return;
         }
 
@@ -149,26 +169,26 @@ internal static unsafe class Program
         if (pair < 0)
         {
             Syscall.Close(handle);
-            SendReply(ci, op, tag, pair);
+            SendReply(ci, op, tag, (KernelResult)pair);
             return;
         }
 
         int serverSlot = pair & 0xFFFF;
         int clientSlot = pair >> 16;
 
-        int pages = Syscall.MapDma(0, handle, s_frames, VirtioNet.MaxBufferPages);
+        int pages = Syscall.MapDma(0, handle, s_state->DmaFrames, VirtioNet.MaxBufferPages);
         if (pages <= 0 || pages > (int)VirtioNet.MaxBufferPages)
         {
             if (pages > 0) Syscall.UnmapDma(0, handle);
             Syscall.Close(handle);
             Syscall.Close(serverSlot);
             Syscall.Close(clientSlot);
-            SendReply(ci, op, tag, pages < 0 ? pages : (int)KernelResult.OutOfRange);
+            SendReply(ci, op, tag, pages < 0 ? (KernelResult)pages : KernelResult.OutOfRange);
             return;
         }
 
-        int rc = VirtioNet.AttachBuffers(ref s_net, s_frames, (uint)pages);
-        if (rc < 0)
+        KernelResult rc = s_net.AttachBuffers(s_state->DmaFrames, (uint)pages);
+        if (rc != KernelResult.Ok)
         {
             Syscall.UnmapDma(0, handle);
             Syscall.Close(handle);
@@ -184,62 +204,62 @@ internal static unsafe class Program
         s_owner = ci;
         s_linkDirty = false;
 
-        if (SendReply(ci, op, tag, 0, s_net.RxSlots, s_net.TxSlots, s_txCompleted, clientSlot) < 0)
+        if (SendReply(ci, op, tag, KernelResult.Ok, s_net.RxSlots, s_net.TxSlots, s_txCompleted, clientSlot) != KernelResult.Ok)
         {
             Syscall.Close(clientSlot); // not transferred; the owner is torn down by the closing state
         }
     }
 
-    private static void HandleSend(int ci, NetRequest* request)
+    private static void HandleSend(int ci, NetworkRequest* request)
     {
-        uint op = (uint)NetOperation.Send;
+        uint op = (uint)NetworkOperation.Send;
         uint slot = request->Slot;
 
-        if (ci != s_owner) { SendReply(ci, op, request->Tag, (int)KernelResult.Invalid); return; }
+        if (ci != s_owner) { SendReply(ci, op, request->Tag, KernelResult.Invalid); return; }
 
         ReapTransmits();
 
         if (request->Length == 0) // poll
         {
-            SendReply(ci, op, request->Tag, 0, s_txCompleted, TxBusyMask());
+            SendReply(ci, op, request->Tag, KernelResult.Ok, s_txCompleted, TxBusyMask());
             return;
         }
 
         if (slot < s_net.RxSlots || slot >= s_net.RxSlots + s_net.TxSlots)
         {
-            SendReply(ci, op, request->Tag, (int)KernelResult.OutOfRange, s_txCompleted, TxBusyMask());
+            SendReply(ci, op, request->Tag, KernelResult.OutOfRange, s_txCompleted, TxBusyMask());
             return;
         }
 
-        if (s_txBusy[slot] != 0)
+        if (s_state->TxBusy[slot] != 0)
         {
-            SendReply(ci, op, request->Tag, (int)KernelResult.Busy, s_txCompleted, TxBusyMask());
+            SendReply(ci, op, request->Tag, KernelResult.Busy, s_txCompleted, TxBusyMask());
             return;
         }
 
-        int rc = VirtioNet.Transmit(ref s_net, slot, request->Length);
-        if (rc == 0) s_txBusy[slot] = 1;
+        KernelResult rc = s_net.Transmit(slot, request->Length);
+        if (rc == KernelResult.Ok) s_state->TxBusy[slot] = 1;
         SendReply(ci, op, request->Tag, rc, s_txCompleted, TxBusyMask());
     }
 
-    private static void HandleRelease(int ci, NetRequest* request)
+    private static void HandleRelease(int ci, NetworkRequest* request)
     {
-        uint op = (uint)NetOperation.Release;
-        if (ci != s_owner) { SendReply(ci, op, request->Tag, (int)KernelResult.Invalid); return; }
+        uint op = (uint)NetworkOperation.Release;
+        if (ci != s_owner) { SendReply(ci, op, request->Tag, KernelResult.Invalid); return; }
 
         ulong mask = request->Arg0;
         uint released = 0;
         for (uint slot = 0; slot < s_net.RxSlots && slot < 64; slot++)
         {
-            if (((mask >> (int)slot) & 1) == 0 || s_rxState[slot] != RxClient) continue;
+            if (((mask >> (int)slot) & 1) == 0 || s_state->RxState[slot] != (byte)ReceiveSlotState.OwnedByClient) continue;
 
-            s_rxState[slot] = RxPosted;
-            VirtioNet.PostReceive(ref s_net, slot);
+            s_state->RxState[slot] = (byte)ReceiveSlotState.Posted;
+            s_net.PostReceive(slot);
             released++;
         }
 
-        if (released != 0) VirtioNet.KickReceive(ref s_net);
-        SendReply(ci, op, request->Tag, (int)released);
+        if (released != 0) s_net.KickReceive();
+        SendReplyRaw(ci, op, request->Tag, (int)released);
     }
 
     private static void Dispatch(int ci, in ChannelMessageRecord record)
@@ -249,16 +269,16 @@ internal static unsafe class Program
 
         fixed (byte* dataPtr = record.Data)
         {
-            var request = (NetRequest*)dataPtr;
+            var request = (NetworkRequest*)dataPtr;
 
-            if (record.Length < (uint)sizeof(NetRequest))
+            if (record.Length < (uint)sizeof(NetworkRequest))
             {
-                SendReply(ci, op, record.Length >= 4 ? request->Tag : 0, (int)KernelResult.Invalid);
+                SendReply(ci, op, record.Length >= 4 ? request->Tag : 0, KernelResult.Invalid);
                 if (handle >= 0) Syscall.Close(handle);
                 return;
             }
 
-            if (op == (uint)NetOperation.Attach)
+            if (op == (uint)NetworkOperation.Attach)
             {
                 HandleAttach(ci, request, handle);
                 return;
@@ -266,11 +286,11 @@ internal static unsafe class Program
 
             if (handle >= 0) Syscall.Close(handle);
 
-            if (op == (uint)NetOperation.Info) HandleInfo(ci, request);
-            else if (op == (uint)NetOperation.Connect) HandleConnect(ci, request);
-            else if (op == (uint)NetOperation.Send) HandleSend(ci, request);
-            else if (op == (uint)NetOperation.Release) HandleRelease(ci, request);
-            else SendReply(ci, op, request->Tag, (int)KernelResult.Invalid);
+            if (op == (uint)NetworkOperation.Info) HandleInfo(ci, request);
+            else if (op == (uint)NetworkOperation.Connect) HandleConnect(ci, request);
+            else if (op == (uint)NetworkOperation.Send) HandleSend(ci, request);
+            else if (op == (uint)NetworkOperation.Release) HandleRelease(ci, request);
+            else SendReply(ci, op, request->Tag, KernelResult.Invalid);
         }
     }
 
@@ -280,10 +300,10 @@ internal static unsafe class Program
     {
         for (int i = 0; i < 128; i++)
         {
-            s_txBusy[i] = 0;
-            s_rxState[i] = RxPosted;
-            s_rxLength[i] = 0;
-            s_rxFifo[i] = 0;
+            s_state->TxBusy[i] = 0;
+            s_state->RxState[i] = (byte)ReceiveSlotState.Posted;
+            s_state->RxLength[i] = 0;
+            s_state->RxFifo[i] = 0;
         }
 
         s_fifoHead = 0;
@@ -292,10 +312,10 @@ internal static unsafe class Program
 
     private static void ReapTransmits()
     {
-        while (VirtioNet.TryReapTransmit(ref s_net, out uint txSlot))
+        while (s_net.TryReapTransmit(out uint txSlot))
         {
-            if (s_txBusy[txSlot] == 0) continue;
-            s_txBusy[txSlot] = 0;
+            if (s_state->TxBusy[txSlot] == 0) continue;
+            s_state->TxBusy[txSlot] = 0;
             s_txCompleted++;
         }
     }
@@ -304,32 +324,35 @@ internal static unsafe class Program
     {
         ReapTransmits();
 
-        while (VirtioNet.TryReceive(ref s_net, out uint rxSlot, out uint length))
+        while (s_net.TryReceive(out uint rxSlot, out uint length))
         {
-            if (rxSlot >= s_net.RxSlots || s_rxState[rxSlot] != RxPosted) continue;
+            if (rxSlot >= s_net.RxSlots || s_state->RxState[rxSlot] != (byte)ReceiveSlotState.Posted) continue;
 
             if (length == 0)
             {
-                VirtioNet.PostReceive(ref s_net, rxSlot);
-                VirtioNet.KickReceive(ref s_net);
+                s_net.PostReceive(rxSlot);
+                s_net.KickReceive();
                 continue;
             }
 
-            s_rxState[rxSlot] = RxPending;
-            s_rxLength[rxSlot] = (ushort)length;
-            s_rxFifo[s_fifoTail & FifoMask] = (byte)rxSlot;
+            s_state->RxState[rxSlot] = (byte)ReceiveSlotState.Pending;
+            s_state->RxLength[rxSlot] = (ushort)length;
+            s_state->RxFifo[s_fifoTail & FifoMask] = (byte)rxSlot;
             s_fifoTail++;
         }
     }
 
     private static void MarkOwnerClosing()
     {
-        if (s_owner >= 0 && s_clients[s_owner].State == 1) s_clients[s_owner].State = 2;
+        if (s_owner >= 0 && s_clients[s_owner].State == ClientSessionState.Active)
+        {
+            s_clients[s_owner].State = ClientSessionState.Closing;
+        }
     }
 
     private static void DeliverPending()
     {
-        if (s_owner < 0 || s_event < 0 || s_clients[s_owner].State != 1) return;
+        if (s_owner < 0 || s_event < 0 || s_clients[s_owner].State != ClientSessionState.Active) return;
 
         uint* words = stackalloc uint[(int)MaxBatch];
 
@@ -339,18 +362,18 @@ internal static unsafe class Program
             uint head = s_fifoHead;
             while (head != s_fifoTail && count < MaxBatch)
             {
-                uint slot = s_rxFifo[head & FifoMask];
-                words[count++] = slot | ((uint)s_rxLength[slot] << 16);
+                uint slot = s_state->RxFifo[head & FifoMask];
+                words[count++] = slot | ((uint)s_state->RxLength[slot] << 16);
                 head++;
             }
 
-            int rc = Syscall.SendChannel(s_event, words, (int)(count * 4), (uint)NetOperation.RxPacket);
+            int rc = Syscall.SendChannel(s_event, words, (int)(count * 4), (uint)NetworkOperation.RxPacket);
             if (rc == (int)KernelResult.Full) return; // client is behind; frames stay queued
             if (rc < 0) { MarkOwnerClosing(); return; }
 
             for (uint i = 0; i < count; i++)
             {
-                s_rxState[s_rxFifo[s_fifoHead & FifoMask]] = RxClient;
+                s_state->RxState[s_state->RxFifo[s_fifoHead & FifoMask]] = (byte)ReceiveSlotState.OwnedByClient;
                 s_fifoHead++;
             }
         }
@@ -358,7 +381,7 @@ internal static unsafe class Program
         if (s_linkDirty)
         {
             uint up = s_linkUp ? 1u : 0u;
-            int rc = Syscall.SendChannel(s_event, &up, 4, (uint)NetOperation.LinkChange);
+            int rc = Syscall.SendChannel(s_event, &up, 4, (uint)NetworkOperation.LinkChange);
             if (rc == 0) s_linkDirty = false;
             else if (rc != (int)KernelResult.Full) MarkOwnerClosing();
         }
@@ -366,7 +389,7 @@ internal static unsafe class Program
 
     private static void CheckLink()
     {
-        bool up = VirtioNet.IsLinkUp(ref s_net);
+        bool up = s_net.IsLinkUp;
         if (up != s_linkUp)
         {
             s_linkUp = up;
@@ -389,8 +412,8 @@ internal static unsafe class Program
     {
         if (s_owner < 0) return;
 
-        int rc = VirtioNet.Reset(ref s_net);
-        if (rc < 0) Fail("VirtioNet.Reset", rc);
+        KernelResult rc = s_net.Reset();
+        if (rc != KernelResult.Ok) Fail("VirtioNet.Reset", (int)rc);
 
         Syscall.UnmapDma(0, s_bufferHandle);
         Syscall.Close(s_bufferHandle);
@@ -406,7 +429,7 @@ internal static unsafe class Program
     {
         if (ci == s_owner) DetachOwner();
         Syscall.Close(s_clients[ci].Slot);
-        s_clients[ci].State = 0;
+        s_clients[ci].State = ClientSessionState.Free;
         s_clients[ci].Slot = -1;
     }
 
@@ -414,7 +437,7 @@ internal static unsafe class Program
     {
         byte* mac = stackalloc byte[6];
         byte* hex = stackalloc byte[3];
-        VirtioNet.CopyMac(ref s_net, mac);
+        s_net.CopyMac(mac);
 
         for (int i = 0; i < 6; i++)
         {
@@ -434,24 +457,20 @@ internal static unsafe class Program
 
         bool forcePolling = Syscall.Argc >= 2 && Syscall.Argv[1][0] == (byte)'-' && Syscall.Argv[1][1] == (byte)'p';
 
-        ulong* frames = stackalloc ulong[(int)VirtioNet.MaxBufferPages];
-        s_frames = frames;
-        
-        byte* block = stackalloc byte[704];
-        for (int i = 0; i < 704; i++) block[i] = 0;
-        s_txBusy = block;                       // 0   .. 128
-        s_rxState = block + 128;                // 128 .. 256
-        s_rxLength = (ushort*)(block + 256);    // 256 .. 512
-        s_rxFifo = block + 512;                 // 512 .. 640
-        s_clients = (Session*)(block + 640);    // 640 .. 672
+        byte* rawState = stackalloc byte[sizeof(NetworkDaemonState)];
+        MemoryOperations.Zero(rawState, (ulong)sizeof(NetworkDaemonState));
+        s_state = (NetworkDaemonState*)rawState;
 
+        byte* rawClients = stackalloc byte[sizeof(ClientSession) * MaxClients];
+        MemoryOperations.Zero(rawClients, (ulong)(sizeof(ClientSession) * MaxClients));
+        s_clients = (ClientSession*)rawClients;
         s_clients[0].Slot = MasterSlot;
-        s_clients[0].State = 1;
+        s_clients[0].State = ClientSessionState.Active;
 
-        int rc = VirtioNet.Initialize(out s_net, deviceHandle: 0, allowInterrupts: !forcePolling);
-        if (rc < 0) Fail("VirtioNet.Initialize", rc);
+        KernelResult rc = VirtioNet.Initialize(out s_net, deviceHandle: 0, allowInterrupts: !forcePolling);
+        if (rc != KernelResult.Ok) Fail("VirtioNet.Initialize", (int)rc);
 
-        s_linkUp = VirtioNet.IsLinkUp(ref s_net);
+        s_linkUp = s_net.IsLinkUp;
 
         Syscall.Print("netd: virtio-net ");
         PrintMac();
@@ -472,11 +491,11 @@ internal static unsafe class Program
             int live = 0;
             for (int ci = 0; ci < MaxClients; ci++)
             {
-                if (s_clients[ci].State == 2) TeardownClient(ci);
-                if (s_clients[ci].State == 0) continue;
+                if (s_clients[ci].State == ClientSessionState.Closing) TeardownClient(ci);
+                if (s_clients[ci].State == ClientSessionState.Free) continue;
                 live++;
 
-                while (s_clients[ci].State == 1)
+                while (s_clients[ci].State == ClientSessionState.Active)
                 {
                     int r = Syscall.ReceiveChannel(s_clients[ci].Slot, &record);
                     if (r == 1)
@@ -485,11 +504,11 @@ internal static unsafe class Program
                         continue;
                     }
 
-                    if (r == (int)KernelResult.Closed) s_clients[ci].State = 2;
+                    if (r == (int)KernelResult.Closed) s_clients[ci].State = ClientSessionState.Closing;
                     break;
                 }
 
-                if (s_clients[ci].State == 2) { TeardownClient(ci); live--; }
+                if (s_clients[ci].State == ClientSessionState.Closing) { TeardownClient(ci); live--; }
             }
 
             if (live == 0) break;
@@ -507,13 +526,13 @@ internal static unsafe class Program
             if (s_event >= 0) waitMask |= 1UL << s_event;
             for (int ci = 0; ci < MaxClients; ci++)
             {
-                if (s_clients[ci].State == 1) waitMask |= 1UL << s_clients[ci].Slot;
+                if (s_clients[ci].State == ClientSessionState.Active) waitMask |= 1UL << s_clients[ci].Slot;
             }
 
             Syscall.WaitAny(waitMask);
         }
 
-        VirtioNet.Stop(ref s_net);
+        s_net.Dispose();
         Syscall.Print("netd: no clients remaining, exit\n");
         Syscall.Exit(0);
     }

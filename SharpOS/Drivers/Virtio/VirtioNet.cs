@@ -12,6 +12,30 @@ using SharpKernel.Abi;
 
 namespace SharpOS;
 
+internal enum VirtioDeviceStatus : byte
+{
+    Reset = 0,
+    Acknowledge = 1,
+    Driver = 2,
+    DriverOk = 4,
+    FeaturesOk = 8,
+}
+
+internal enum VirtioNetFeatures : ulong
+{
+    None = 0,
+    Mac = 1UL << 5,
+    Status = 1UL << 16,
+    Version1 = 1UL << 32,
+}
+
+internal enum VirtQueueDescriptorFlags : ushort
+{
+    None = 0,
+    Next = 1,
+    Write = 2,
+}
+
 public unsafe struct VirtQueue
 {
     public DmaBuffer Memory;
@@ -38,12 +62,6 @@ public unsafe struct VirtioNet
     private const uint TimeoutMs = 1000;
     private const ushort NoVector = 0xFFFF;
 
-    private const byte StatusAcknowledge = 1, StatusDriver = 2, StatusDriverOk = 4, StatusFeaturesOk = 8;
-
-    private const ulong FeatureMac = 1UL << 5;
-    private const ulong FeatureStatus = 1UL << 16;
-    private const ulong FeatureVersion1 = 1UL << 32;
-
     private const uint CfgDeviceFeatureSelect = 0x00;
     private const uint CfgDeviceFeature = 0x04;
     private const uint CfgDriverFeatureSelect = 0x08;
@@ -60,8 +78,6 @@ public unsafe struct VirtioNet
     private const uint CfgQueueDriver = 0x28;
     private const uint CfgQueueDevice = 0x30;
 
-    private const ushort DescNext = 1, DescWrite = 2;
-
     public int DeviceHandle;
     public int IrqHandle;          // queue interrupt, -1 = polled
     public int ConfigIrqHandle;    // config-change interrupt, -1 = none
@@ -73,8 +89,10 @@ public unsafe struct VirtioNet
 
     public VirtQueue Rx, Tx;
     public DmaBuffer HeaderPool;
-    public bool BuffersAttached;
+    public bool HasAttachedBuffers;
     public uint RxSlots, TxSlots;
+
+    public readonly bool IsLinkUp => !HasLinkStatus || (Read16(DeviceCfg, 6) & 1) != 0;
 
     // ------------------------------------------------------------ Register helpers (natural-width accesses)
 
@@ -91,9 +109,9 @@ public unsafe struct VirtioNet
         Write32(b, o + 4, (uint)(v >> 32));
     }
 
-    // ------------------------------------------------------------ Initialization
+    // ------------------------------------------------------------ Initialization & Lifecycle
 
-    public static int Initialize(out VirtioNet net, int deviceHandle, bool allowInterrupts)
+    public static KernelResult Initialize(out VirtioNet net, int deviceHandle, bool allowInterrupts)
     {
         net = default;
         net.DeviceHandle = deviceHandle;
@@ -102,26 +120,26 @@ public unsafe struct VirtioNet
 
         DeviceInfoRecord info = default;
         int rc = Syscall.GetDeviceInfo(deviceHandle, &info);
-        if (rc < 0) return rc;
+        if (rc < 0) return (KernelResult)rc;
 
         uint pciId = (uint)info.PciId;
         uint vendor = pciId & 0xFFFF;
         uint deviceId = pciId >> 16;
         if (vendor != 0x1AF4 || (deviceId != 0x1041 && deviceId != 0x1000))
         {
-            return (int)KernelResult.Unsupported;
+            return KernelResult.Unsupported;
         }
 
         rc = Syscall.SetDeviceControl(deviceHandle, DeviceControlFlags.MemoryDecode | DeviceControlFlags.BusMaster);
-        if (rc < 0) return rc;
+        if (rc < 0) return (KernelResult)rc;
 
         fixed (VirtioNet* n = &net)
         {
             ulong* mappedBars = stackalloc ulong[6];
             for (int i = 0; i < 6; i++) mappedBars[i] = 0;
 
-            rc = FindCapabilities(n, &info, mappedBars);
-            if (rc < 0) return rc;
+            KernelResult capResult = FindCapabilities(n, &info, mappedBars);
+            if (capResult != KernelResult.Ok) return capResult;
 
             if (allowInterrupts)
             {
@@ -137,47 +155,49 @@ public unsafe struct VirtioNet
     }
 
     /// <summary>Full device (re)initialization: reset, feature negotiation, queues, vectors, DRIVER_OK.</summary>
-    private static int Setup(VirtioNet* n)
+    private static KernelResult Setup(VirtioNet* n)
     {
         byte* c = n->Common;
 
-        Write8(c, CfgStatus, 0);
-        if (!WaitStatus(c, 0)) return (int)KernelResult.Timeout;
-        Write8(c, CfgStatus, StatusAcknowledge);
-        Write8(c, CfgStatus, StatusAcknowledge | StatusDriver);
+        Write8(c, CfgStatus, (byte)VirtioDeviceStatus.Reset);
+        if (!WaitStatus(c, (byte)VirtioDeviceStatus.Reset)) return KernelResult.Timeout;
+        Write8(c, CfgStatus, (byte)VirtioDeviceStatus.Acknowledge);
+        Write8(c, CfgStatus, (byte)(VirtioDeviceStatus.Acknowledge | VirtioDeviceStatus.Driver));
 
         Write32(c, CfgDeviceFeatureSelect, 0);
-        ulong offered = Read32(c, CfgDeviceFeature);
+        ulong offeredRaw = Read32(c, CfgDeviceFeature);
         Write32(c, CfgDeviceFeatureSelect, 1);
-        offered |= (ulong)Read32(c, CfgDeviceFeature) << 32;
+        offeredRaw |= (ulong)Read32(c, CfgDeviceFeature) << 32;
+        var offered = (VirtioNetFeatures)offeredRaw;
 
-        if ((offered & FeatureVersion1) == 0 || (offered & FeatureMac) == 0)
+        if ((offered & (VirtioNetFeatures.Version1 | VirtioNetFeatures.Mac)) != (VirtioNetFeatures.Version1 | VirtioNetFeatures.Mac))
         {
-            return (int)KernelResult.Unsupported;
+            return KernelResult.Unsupported;
         }
 
-        ulong accepted = FeatureVersion1 | FeatureMac | (offered & FeatureStatus);
+        var accepted = VirtioNetFeatures.Version1 | VirtioNetFeatures.Mac | (offered & VirtioNetFeatures.Status);
         Write32(c, CfgDriverFeatureSelect, 0);
-        Write32(c, CfgDriverFeature, (uint)accepted);
+        Write32(c, CfgDriverFeature, (uint)(ulong)accepted);
         Write32(c, CfgDriverFeatureSelect, 1);
-        Write32(c, CfgDriverFeature, (uint)(accepted >> 32));
+        Write32(c, CfgDriverFeature, (uint)((ulong)accepted >> 32));
 
-        Write8(c, CfgStatus, StatusAcknowledge | StatusDriver | StatusFeaturesOk);
-        if ((Read8(c, CfgStatus) & StatusFeaturesOk) == 0) return (int)KernelResult.Unsupported;
+        var featuresOk = VirtioDeviceStatus.Acknowledge | VirtioDeviceStatus.Driver | VirtioDeviceStatus.FeaturesOk;
+        Write8(c, CfgStatus, (byte)featuresOk);
+        if ((Read8(c, CfgStatus) & (byte)VirtioDeviceStatus.FeaturesOk) == 0) return KernelResult.Unsupported;
 
-        n->Features = accepted;
-        n->HasLinkStatus = (accepted & FeatureStatus) != 0;
+        n->Features = (ulong)accepted;
+        n->HasLinkStatus = (accepted & VirtioNetFeatures.Status) != 0;
         for (uint i = 0; i < 6; i++) n->Mac[i] = Read8(n->DeviceCfg, i);
 
-        if (Read16(c, CfgNumQueues) < 2) return (int)KernelResult.Unsupported;
+        if (Read16(c, CfgNumQueues) < 2) return KernelResult.Unsupported;
 
-        int rc = DmaBuffer.Allocate(n->DeviceHandle, 1, out n->HeaderPool);
-        if (rc < 0) return rc;
+        int headerRc = DmaBuffer.Allocate(n->DeviceHandle, 1, out n->HeaderPool);
+        if (headerRc < 0) return (KernelResult)headerRc;
 
-        rc = AllocateQueue(n, &n->Rx, 0);
-        if (rc < 0) return rc;
+        KernelResult rc = AllocateQueue(n, &n->Rx, 0);
+        if (rc != KernelResult.Ok) return rc;
         rc = AllocateQueue(n, &n->Tx, 1);
-        if (rc < 0) return rc;
+        if (rc != KernelResult.Ok) return rc;
 
         // Config-change vector (entry 1). The spec requires reading the value back.
         ushort configVector = n->ConfigIrqHandle >= 0 ? (ushort)1 : NoVector;
@@ -202,29 +222,29 @@ public unsafe struct VirtioNet
         }
 
         rc = EnableQueue(n, &n->Rx);
-        if (rc < 0) return rc;
+        if (rc != KernelResult.Ok) return rc;
         rc = EnableQueue(n, &n->Tx);
-        if (rc < 0) return rc;
+        if (rc != KernelResult.Ok) return rc;
 
-        n->BuffersAttached = false;
+        n->HasAttachedBuffers = false;
         n->RxSlots = 0;
         n->TxSlots = 0;
-        Write8(c, CfgStatus, StatusAcknowledge | StatusDriver | StatusFeaturesOk | StatusDriverOk);
-        return 0;
+        Write8(c, CfgStatus, (byte)(featuresOk | VirtioDeviceStatus.DriverOk));
+        return KernelResult.Ok;
     }
 
     /// <summary>
-    /// Resets the device (it stops all DMA), drops the buffer attachment and brings the device back up with empty
+    /// Resets the device (stopping all DMA), drops the buffer attachment, and brings the device back up with empty
     /// queues. Call this before unpinning client memory. Interrupt bindings are kept.
     /// </summary>
-    public static int Reset(ref VirtioNet net)
+    public KernelResult Reset()
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
-            Write8(n->Common, CfgStatus, 0);
-            if (!WaitStatus(n->Common, 0)) return (int)KernelResult.Timeout;
+            Write8(n->Common, CfgStatus, (byte)VirtioDeviceStatus.Reset);
+            if (!WaitStatus(n->Common, (byte)VirtioDeviceStatus.Reset)) return KernelResult.Timeout;
 
-            n->BuffersAttached = false;
+            n->HasAttachedBuffers = false;
             n->RxSlots = 0;
             n->TxSlots = 0;
             DmaBuffer.Free(n->DeviceHandle, ref n->Rx.Memory);
@@ -236,50 +256,42 @@ public unsafe struct VirtioNet
         }
     }
 
-    public static void Stop(ref VirtioNet net)
+    public void Dispose()
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
             if (n->Common != null)
             {
-                Write8(n->Common, CfgStatus, 0);
-                WaitStatus(n->Common, 0);
+                Write8(n->Common, CfgStatus, (byte)VirtioDeviceStatus.Reset);
+                WaitStatus(n->Common, (byte)VirtioDeviceStatus.Reset);
             }
 
             if (n->IrqHandle >= 0) { Syscall.Close(n->IrqHandle); n->IrqHandle = -1; }
             if (n->ConfigIrqHandle >= 0) { Syscall.Close(n->ConfigIrqHandle); n->ConfigIrqHandle = -1; }
 
-            n->BuffersAttached = false;
+            n->HasAttachedBuffers = false;
             DmaBuffer.Free(n->DeviceHandle, ref n->Rx.Memory);
             DmaBuffer.Free(n->DeviceHandle, ref n->Tx.Memory);
             DmaBuffer.Free(n->DeviceHandle, ref n->HeaderPool);
         }
     }
 
-    public static bool IsLinkUp(ref VirtioNet net)
+    public void CopyMac(byte* destination)
     {
-        fixed (VirtioNet* n = &net)
+        fixed (byte* mac = Mac)
         {
-            return !n->HasLinkStatus || (Read16(n->DeviceCfg, 6) & 1) != 0;
-        }
-    }
-
-    public static void CopyMac(ref VirtioNet net, byte* destination)
-    {
-        fixed (VirtioNet* n = &net)
-        {
-            for (int i = 0; i < 6; i++) destination[i] = n->Mac[i];
+            for (int i = 0; i < 6; i++) destination[i] = mac[i];
         }
     }
 
     // ------------------------------------------------------------ Data path
 
-    public static int AttachBuffers(ref VirtioNet net, ulong* frames, uint pageCount)
+    public KernelResult AttachBuffers(ulong* frames, uint pageCount)
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
-            if (n->BuffersAttached) return (int)KernelResult.Busy;
-            if (pageCount == 0 || pageCount > MaxBufferPages) return (int)KernelResult.OutOfRange;
+            if (n->HasAttachedBuffers) return KernelResult.Busy;
+            if (pageCount == 0 || pageCount > MaxBufferPages) return KernelResult.OutOfRange;
 
             uint rxSlots = pageCount;
             uint txSlots = pageCount;
@@ -290,44 +302,44 @@ public unsafe struct VirtioNet
 
             for (uint i = 0; i < rxSlots; i++)
             {
-                SetDescriptor(&n->Rx, 2 * i, headerBus + i * 16, HeaderLength, (ushort)(DescNext | DescWrite), (ushort)(2 * i + 1));
-                SetDescriptor(&n->Rx, 2 * i + 1, SlotBus(frames, i), SlotSize, DescWrite, 0);
+                SetDescriptor(&n->Rx, 2 * i, headerBus + i * 16, HeaderLength, VirtQueueDescriptorFlags.Next | VirtQueueDescriptorFlags.Write, (ushort)(2 * i + 1));
+                SetDescriptor(&n->Rx, 2 * i + 1, SlotBus(frames, i), SlotSize, VirtQueueDescriptorFlags.Write, 0);
                 Post(&n->Rx, 2 * i);
             }
 
             for (uint j = 0; j < txSlots; j++)
             {
-                SetDescriptor(&n->Tx, 2 * j, headerBus + 2048, HeaderLength, DescNext, (ushort)(2 * j + 1));
-                SetDescriptor(&n->Tx, 2 * j + 1, SlotBus(frames, rxSlots + j), 0, 0, 0);
+                SetDescriptor(&n->Tx, 2 * j, headerBus + 2048, HeaderLength, VirtQueueDescriptorFlags.Next, (ushort)(2 * j + 1));
+                SetDescriptor(&n->Tx, 2 * j + 1, SlotBus(frames, rxSlots + j), 0, VirtQueueDescriptorFlags.None, 0);
             }
 
             n->RxSlots = rxSlots;
             n->TxSlots = txSlots;
-            n->BuffersAttached = true;
+            n->HasAttachedBuffers = true;
             Kick(&n->Rx);
-            return 0;
+            return KernelResult.Ok;
         }
     }
 
-    public static int Transmit(ref VirtioNet net, uint slot, uint length)
+    public KernelResult Transmit(uint slot, uint length)
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
-            if (!n->BuffersAttached) return (int)KernelResult.Invalid;
-            if (slot < n->RxSlots || slot >= n->RxSlots + n->TxSlots) return (int)KernelResult.OutOfRange;
-            if (length < MinFrameLength || length > MaxFrameLength) return (int)KernelResult.OutOfRange;
+            if (!n->HasAttachedBuffers) return KernelResult.Invalid;
+            if (slot < n->RxSlots || slot >= n->RxSlots + n->TxSlots) return KernelResult.OutOfRange;
+            if (length < MinFrameLength || length > MaxFrameLength) return KernelResult.OutOfRange;
 
             uint local = slot - n->RxSlots;
             *(uint*)(n->Tx.Desc + (2 * local + 1) * 16 + 8) = length;
             Post(&n->Tx, 2 * local);
             Kick(&n->Tx);
-            return 0;
+            return KernelResult.Ok;
         }
     }
 
-    public static bool TryReapTransmit(ref VirtioNet net, out uint slot)
+    public bool TryReapTransmit(out uint slot)
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
             if (PopUsed(&n->Tx, out uint head, out _))
             {
@@ -340,9 +352,9 @@ public unsafe struct VirtioNet
         return false;
     }
 
-    public static bool TryReceive(ref VirtioNet net, out uint slot, out uint length)
+    public bool TryReceive(out uint slot, out uint length)
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
             if (PopUsed(&n->Rx, out uint head, out uint total))
             {
@@ -359,17 +371,17 @@ public unsafe struct VirtioNet
     }
 
     /// <summary>Hands an RX slot back to the device without notifying it (call <see cref="KickReceive"/> afterwards).</summary>
-    public static void PostReceive(ref VirtioNet net, uint slot)
+    public void PostReceive(uint slot)
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
             Post(&n->Rx, 2 * slot);
         }
     }
 
-    public static void KickReceive(ref VirtioNet net)
+    public void KickReceive()
     {
-        fixed (VirtioNet* n = &net)
+        fixed (VirtioNet* n = &this)
         {
             Kick(&n->Rx);
         }
@@ -410,14 +422,14 @@ public unsafe struct VirtioNet
         return (byte*)va;
     }
 
-    private static int FindCapabilities(VirtioNet* n, DeviceInfoRecord* info, ulong* mapped)
+    private static KernelResult FindCapabilities(VirtioNet* n, DeviceInfoRecord* info, ulong* mapped)
     {
         if (!ReadConfig(n->DeviceHandle, 0x04, out uint statusWord) || ((statusWord >> 16) & 0x10) == 0)
         {
-            return (int)KernelResult.Unsupported;
+            return KernelResult.Unsupported;
         }
 
-        if (!ReadConfig(n->DeviceHandle, 0x34, out uint pointerWord)) return (int)KernelResult.DeviceError;
+        if (!ReadConfig(n->DeviceHandle, 0x34, out uint pointerWord)) return KernelResult.DeviceError;
         uint pointer = pointerWord & 0xFC;
 
         for (int guard = 0; guard < 48 && pointer >= 0x40; guard++)
@@ -469,17 +481,17 @@ public unsafe struct VirtioNet
         }
 
         return n->Common != null && n->NotifyBase != null && n->DeviceCfg != null
-            ? 0
-            : (int)KernelResult.Unsupported;
+            ? KernelResult.Ok
+            : KernelResult.Unsupported;
     }
 
-    private static int AllocateQueue(VirtioNet* n, VirtQueue* q, uint index)
+    private static KernelResult AllocateQueue(VirtioNet* n, VirtQueue* q, uint index)
     {
         byte* c = n->Common;
         Write16(c, CfgQueueSelect, (ushort)index);
 
         uint size = Read16(c, CfgQueueSize);
-        if (size < 2) return (int)KernelResult.Unsupported;
+        if (size < 2) return KernelResult.Unsupported;
         if (size > MaxQueueSize) size = MaxQueueSize;
         Write16(c, CfgQueueSize, (ushort)size);
 
@@ -488,7 +500,7 @@ public unsafe struct VirtioNet
         uint totalBytes = usedOffset + 6 + 8 * size;
 
         int rc = DmaBuffer.Allocate(n->DeviceHandle, (totalBytes + 4095) / 4096, out q->Memory);
-        if (rc < 0) return rc;
+        if (rc < 0) return (KernelResult)rc;
 
         q->Size = size;
         q->Id = index;
@@ -500,7 +512,7 @@ public unsafe struct VirtioNet
         q->DescBus = q->Memory.PhysicalAddress;
         q->AvailBus = q->DescBus + availOffset;
         q->UsedBus = q->DescBus + usedOffset;
-        return 0;
+        return KernelResult.Ok;
     }
 
     private static bool AssignVectors(VirtioNet* n, ushort vector)
@@ -515,7 +527,7 @@ public unsafe struct VirtioNet
         return true;
     }
 
-    private static int EnableQueue(VirtioNet* n, VirtQueue* q)
+    private static KernelResult EnableQueue(VirtioNet* n, VirtQueue* q)
     {
         byte* c = n->Common;
         Write16(c, CfgQueueSelect, (ushort)q->Id);
@@ -524,23 +536,23 @@ public unsafe struct VirtioNet
         Write64(c, CfgQueueDevice, q->UsedBus);
 
         ulong notifyOffset = (ulong)Read16(c, CfgQueueNotifyOff) * n->NotifyMultiplier;
-        if (notifyOffset + 2 > n->NotifyLength) return (int)KernelResult.DeviceError;
+        if (notifyOffset + 2 > n->NotifyLength) return KernelResult.DeviceError;
         q->Notify = (ushort*)(n->NotifyBase + notifyOffset);
 
         Write16(c, CfgQueueEnable, 1);
-        return 0;
+        return KernelResult.Ok;
     }
 
     private static ulong SlotBus(ulong* frames, uint slot) =>
         frames[slot >> 1] + (ulong)(slot & 1) * SlotSize;
 
-    private static void SetDescriptor(VirtQueue* q, uint index, ulong address, uint length, ushort flags, ushort next)
+    private static void SetDescriptor(VirtQueue* q, uint index, ulong address, uint length, VirtQueueDescriptorFlags flags, ushort next)
     {
         uint* d = (uint*)(q->Desc + index * 16);
         d[0] = (uint)address;
         d[1] = (uint)(address >> 32);
         d[2] = length;
-        d[3] = (uint)flags | ((uint)next << 16);
+        d[3] = (uint)(ushort)flags | ((uint)next << 16);
     }
 
     private static void Post(VirtQueue* q, uint head)

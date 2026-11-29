@@ -50,7 +50,7 @@ internal static unsafe class Program
             if (recvStatus == 1)
             {
                 BlockReply* reply = (BlockReply*)record.Data;
-                if (record.Type != ((uint)BlockOperation.Read | ChannelRPC.ReplyFlag) || reply->Status != 0)
+                if (record.Type != ((uint)BlockOperation.Read | ChannelRpc.ReplyFlag) || reply->Status != 0)
                 {
                     return reply->Status < 0 ? reply->Status : (int)KernelResult.IoError;
                 }

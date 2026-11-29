@@ -595,11 +595,11 @@ internal static unsafe class Program
 
     private static int LaunchNetStack()
     {
-        int rc = NetClient.Connect(s_netMaster, out int nicChan);
-        if (rc < 0)
+        KernelResult rc = NetworkClient.Connect(s_netMaster, out int nicChan);
+        if (rc != KernelResult.Ok)
         {
             Syscall.Print("netd connect failed\n");
-            return rc;
+            return (int)rc;
         }
 
         int pair = Syscall.CreateChannel();
@@ -688,8 +688,8 @@ internal static unsafe class Program
     {
         if (s_sockMaster < 0) { Syscall.Print("start netstack first (netup)\n"); return; }
 
-        int rc = SockClient.NewConnection(s_sockMaster, out int clientChannel);
-        if (rc < 0) { Syscall.Print("connect failed\n"); return; }
+        KernelResult rc = SocketClient.Connect(s_sockMaster, out int clientChannel);
+        if (rc != KernelResult.Ok) { Syscall.Print("connect failed\n"); return; }
 
         byte* line = stackalloc byte[160];
         int len = Ascii.Copy("socktool.elf ", line, 160);

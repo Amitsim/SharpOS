@@ -1,444 +1,399 @@
-// netstack UDP, DHCP client and DNS resolver.
+// netstack DHCP client and DNS resolver.
 
 using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 
 namespace SharpOS.Netstack;
 
+internal enum DhcpState : uint
+{
+    Idle = 0,
+    Selecting = 1,
+    Requesting = 2,
+    Bound = 3,
+    Renewing = 4,
+}
+
 [StructLayout(LayoutKind.Sequential)]
 internal struct DnsCacheEntry
 {
     public uint Hash;
-    public uint Ip;
-    public ulong Expires;
+    public IPv4Address Ip;
+    public ulong ExpiresMs;
 }
 
-internal static unsafe partial class Program
+internal unsafe struct DhcpClient
 {
-    private const uint DnsLocalPort = 5300;
+    public DhcpState State;
+    private uint _transactionId;
+    private uint _retries;
+    private IPv4Address _offeredIp;
+    private IPv4Address _serverIp;
+    private ulong _deadlineMs;     // retransmit deadline (Selecting/Requesting/Renewing)
+    private ulong _renewAtMs;      // T1
+    private ulong _expireAtMs;     // lease end
 
-    private const uint DhcpIdle = 0, DhcpSelecting = 1, DhcpRequesting = 2, DhcpBound = 3, DhcpRenewing = 4;
-
-    private static uint s_dhcpState;
-    private static uint s_dhcpXid;
-    private static uint s_dhcpRetries;
-    private static uint s_offeredIp;
-    private static uint s_dhcpServer;
-    private static ulong s_dhcpDeadline;     // retransmit deadline (Selecting/Requesting/Renewing)
-    private static ulong s_dhcpRenewAt;      // T1
-    private static ulong s_dhcpExpireAt;     // lease end
-    private static uint s_dnsId;
-    private static int s_dnsCacheNext;
-
-    // ------------------------------------------------------------ UDP
-
-    private static int SendUdpData(uint dst, uint sourcePort, uint destinationPort, uint dataLength)
+    public void Start(NetworkStackServer* server, ulong nowMs)
     {
-        byte* u = s_tx + 34;
-        uint total = 8 + dataLength;
-        Put16(u, sourcePort);
-        Put16(u + 2, destinationPort);
-        Put16(u + 4, total);
-        Put16(u + 6, 0);
-
-        uint checksum = Finish(PartialSum(u, total, PseudoSum(s_localIp, dst, 17, total)));
-        if (checksum == 0) checksum = 0xFFFF;
-        Put16(u + 6, checksum);
-        return SendIpv4(dst, 17, total);
+        server->LocalIp = IPv4Address.None;
+        server->Netmask = IPv4Address.None;
+        server->Gateway = IPv4Address.None;
+        server->DnsServer = IPv4Address.None;
+        _transactionId = (uint)nowMs ^ (uint)server->MacAddress ^ 0x5A5A0000u;
+        _retries = 0;
+        State = DhcpState.Selecting;
+        SendMessage(server, 1, IPv4Address.None, IPv4Address.None, IPv4Address.None);
+        _deadlineMs = nowMs + 2000;
     }
 
-    private static void HandleUdp(uint src, uint dst, byte* p, uint length)
+    private void SendMessage(
+        NetworkStackServer* server,
+        uint messageType,
+        IPv4Address requestedIp,
+        IPv4Address serverId,
+        IPv4Address clientIp)
     {
-        if (length < 8) return;
+        byte* dhcpPayload = server->TransmitFrame + 42;
+        MemoryOperations.Zero(dhcpPayload, 300);
 
-        uint sourcePort = Get16(p);
-        uint destinationPort = Get16(p + 2);
-        uint udpLength = Get16(p + 4);
-        if (udpLength < 8 || udpLength > length) return;
+        dhcpPayload[0] = 1;   // BOOTREQUEST
+        dhcpPayload[1] = 1;   // Ethernet
+        dhcpPayload[2] = 6;
+        NetworkEncoding.WriteUInt32(dhcpPayload + 4, _transactionId);
+        NetworkEncoding.WriteUInt16(dhcpPayload + 10, 0x8000); // ask for a broadcast reply
+        NetworkEncoding.WriteUInt32(dhcpPayload + 12, clientIp.RawValue);
+        NetworkEncoding.WriteMac(dhcpPayload + 28, server->MacAddress);
+        dhcpPayload[236] = 99; dhcpPayload[237] = 130; dhcpPayload[238] = 83; dhcpPayload[239] = 99;
 
-        if (Get16(p + 6) != 0 && Finish(PartialSum(p, udpLength, PseudoSum(src, dst, 17, udpLength))) != 0) return;
+        byte* options = dhcpPayload + 240;
+        *options++ = 53; *options++ = 1; *options++ = (byte)messageType;
+        if (!requestedIp.IsNone) { *options++ = 50; *options++ = 4; NetworkEncoding.WriteUInt32(options, requestedIp.RawValue); options += 4; }
+        if (!serverId.IsNone) { *options++ = 54; *options++ = 4; NetworkEncoding.WriteUInt32(options, serverId.RawValue); options += 4; }
+        *options++ = 55; *options++ = 5; *options++ = 1; *options++ = 3; *options++ = 6; *options++ = 51; *options++ = 58;
+        *options++ = 255;
 
-        byte* data = p + 8;
-        uint dataLength = udpLength - 8;
-
-        if (destinationPort == 68)
-        {
-            HandleDhcp(data, dataLength);
-            return;
-        }
-
-        if (s_localIp == 0) return;
-
-        if (destinationPort == DnsLocalPort && sourcePort == 53)
-        {
-            HandleDns(data, dataLength);
-            return;
-        }
-
-        for (int i = 0; i < MaxSockets; i++)
-        {
-            Socket* s = s_sockets + i;
-            if (s->InUse == 0 || s->Kind != KindUdp || s->LocalPort != destinationPort) continue;
-            if (s->RemoteIp != 0 && (s->RemoteIp != src || s->RemotePort != sourcePort)) continue;
-
-            if (s->UdpCount >= 4 || dataLength > 2040) return; // queue full: drop
-            byte* slot = s->RcvBuf + ((s->UdpHead + s->UdpCount) & 3) * 2048;
-            *(uint*)slot = src;
-            *(ushort*)(slot + 4) = (ushort)sourcePort;
-            *(ushort*)(slot + 6) = (ushort)dataLength;
-            MemoryOperations.Copy(slot + 8, data, dataLength);
-            s->UdpCount++;
-            return;
-        }
-    }
-
-    // ------------------------------------------------------------ DHCP
-
-    private static void StartDhcp(ulong now)
-    {
-        s_localIp = 0;
-        s_netmask = 0;
-        s_gateway = 0;
-        s_dns = 0;
-        s_dhcpXid = (uint)now ^ (uint)s_mac ^ 0x5A5A0000u;
-        s_dhcpRetries = 0;
-        s_dhcpState = DhcpSelecting;
-        SendDhcp(1, 0, 0, 0);
-        s_dhcpDeadline = now + 2000;
-    }
-
-    private static void SendDhcp(uint messageType, uint requestedIp, uint serverId, uint clientIp)
-    {
-        byte* d = s_tx + 42;
-        MemoryOperations.Zero(d, 300);
-
-        d[0] = 1;   // BOOTREQUEST
-        d[1] = 1;   // Ethernet
-        d[2] = 6;
-        Put32(d + 4, s_dhcpXid);
-        Put16(d + 10, 0x8000); // ask for a broadcast reply (we have no address yet)
-        Put32(d + 12, clientIp);
-        WriteMac(d + 28, s_mac);
-        d[236] = 99; d[237] = 130; d[238] = 83; d[239] = 99;
-
-        byte* o = d + 240;
-        *o++ = 53; *o++ = 1; *o++ = (byte)messageType;
-        if (requestedIp != 0) { *o++ = 50; *o++ = 4; Put32(o, requestedIp); o += 4; }
-        if (serverId != 0) { *o++ = 54; *o++ = 4; Put32(o, serverId); o += 4; }
-        *o++ = 55; *o++ = 5; *o++ = 1; *o++ = 3; *o++ = 6; *o++ = 51; *o++ = 58;
-        *o++ = 255;
-
-        uint length = (uint)(o - d);
+        uint length = (uint)(options - dhcpPayload);
         if (length < 300) length = 300;
-        SendUdpData(0xFFFFFFFFu, 68, 67, length);
+        server->SendUdpData(IPv4Address.Broadcast, 68, 67, length);
     }
 
-    private static void HandleDhcp(byte* d, uint length)
+    public void HandlePacket(NetworkStackServer* server, byte* dhcpPayload, uint length, ulong nowMs)
     {
-        if (length < 241 || d[0] != 2) return;
-        if (Get32(d + 4) != s_dhcpXid) return;
-        if (ReadMac(d + 28) != s_mac) return;
-        if (d[236] != 99 || d[237] != 130 || d[238] != 83 || d[239] != 99) return;
+        if (length < 241 || dhcpPayload[0] != 2) return;
+        if (NetworkEncoding.ReadUInt32(dhcpPayload + 4) != _transactionId) return;
+        if (NetworkEncoding.ReadMac(dhcpPayload + 28) != server->MacAddress) return;
+        if (dhcpPayload[236] != 99 || dhcpPayload[237] != 130 || dhcpPayload[238] != 83 || dhcpPayload[239] != 99) return;
 
-        uint messageType = 0, mask = 0, router = 0, dns = 0, server = 0, lease = 0, renew = 0;
+        uint messageType = 0, mask = 0, router = 0, dns = 0, dhcpServer = 0, leaseSeconds = 0, renewSeconds = 0;
 
-        uint i = 240;
-        while (i < length)
+        uint offset = 240;
+        while (offset < length)
         {
-            uint code = d[i];
+            uint code = dhcpPayload[offset];
             if (code == 255) break;
-            if (code == 0) { i++; continue; }
-            if (i + 1 >= length) break;
+            if (code == 0) { offset++; continue; }
+            if (offset + 1 >= length) break;
 
-            uint len = d[i + 1];
-            if (i + 2 + len > length) break;
-            byte* v = d + i + 2;
+            uint optionLength = dhcpPayload[offset + 1];
+            if (offset + 2 + optionLength > length) break;
+            byte* optionValue = dhcpPayload + offset + 2;
 
-            if (code == 53 && len >= 1) messageType = v[0];
-            else if (code == 1 && len >= 4) mask = Get32(v);
-            else if (code == 3 && len >= 4) router = Get32(v);
-            else if (code == 6 && len >= 4) dns = Get32(v);
-            else if (code == 54 && len >= 4) server = Get32(v);
-            else if (code == 51 && len >= 4) lease = Get32(v);
-            else if (code == 58 && len >= 4) renew = Get32(v);
+            if (code == 53 && optionLength >= 1) messageType = optionValue[0];
+            else if (code == 1 && optionLength >= 4) mask = NetworkEncoding.ReadUInt32(optionValue);
+            else if (code == 3 && optionLength >= 4) router = NetworkEncoding.ReadUInt32(optionValue);
+            else if (code == 6 && optionLength >= 4) dns = NetworkEncoding.ReadUInt32(optionValue);
+            else if (code == 54 && optionLength >= 4) dhcpServer = NetworkEncoding.ReadUInt32(optionValue);
+            else if (code == 51 && optionLength >= 4) leaseSeconds = NetworkEncoding.ReadUInt32(optionValue);
+            else if (code == 58 && optionLength >= 4) renewSeconds = NetworkEncoding.ReadUInt32(optionValue);
 
-            i += 2 + len;
+            offset += 2 + optionLength;
         }
 
-        ulong now = NowMs();
-        uint yiaddr = Get32(d + 16);
+        var assignedIp = new IPv4Address(NetworkEncoding.ReadUInt32(dhcpPayload + 16));
 
-        if (messageType == 2 && s_dhcpState == DhcpSelecting)
+        if (messageType == 2 && State == DhcpState.Selecting)
         {
-            s_offeredIp = yiaddr;
-            s_dhcpServer = server;
-            s_dhcpState = DhcpRequesting;
-            s_dhcpRetries = 0;
-            SendDhcp(3, yiaddr, server, 0);
-            s_dhcpDeadline = now + 2000;
+            _offeredIp = assignedIp;
+            _serverIp = new IPv4Address(dhcpServer);
+            State = DhcpState.Requesting;
+            _retries = 0;
+            SendMessage(server, 3, assignedIp, _serverIp, IPv4Address.None);
+            _deadlineMs = nowMs + 2000;
         }
-        else if (messageType == 5 && (s_dhcpState == DhcpRequesting || s_dhcpState == DhcpRenewing))
+        else if (messageType == 5 && (State == DhcpState.Requesting || State == DhcpState.Renewing))
         {
-            bool changed = s_localIp != yiaddr;
-            s_localIp = yiaddr;
-            s_netmask = mask != 0 ? mask : 0xFFFFFF00u;
-            s_gateway = router;
-            s_dns = dns;
+            bool changed = server->LocalIp.RawValue != assignedIp.RawValue;
+            server->LocalIp = assignedIp;
+            server->Netmask = new IPv4Address(mask != 0 ? mask : 0xFFFFFF00u);
+            server->Gateway = new IPv4Address(router);
+            server->DnsServer = new IPv4Address(dns);
 
-            ulong leaseMs = lease == 0 ? 3_600_000UL : (lease == 0xFFFFFFFFu ? 0xFFFFFFFFUL * 1000 : (ulong)lease * 1000);
-            ulong renewMs = renew != 0 ? (ulong)renew * 1000 : leaseMs / 2;
-            s_dhcpRenewAt = now + renewMs;
-            s_dhcpExpireAt = now + leaseMs;
-            s_dhcpState = DhcpBound;
+            ulong leaseMs = leaseSeconds == 0 ? 3_600_000UL : (leaseSeconds == 0xFFFFFFFFu ? 0xFFFFFFFFUL * 1000 : (ulong)leaseSeconds * 1000);
+            ulong renewMs = renewSeconds != 0 ? (ulong)renewSeconds * 1000 : leaseMs / 2;
+            _renewAtMs = nowMs + renewMs;
+            _expireAtMs = nowMs + leaseMs;
+            State = DhcpState.Bound;
 
             if (changed)
             {
                 Syscall.Print("netstack: dhcp ");
-                PrintIp(s_localIp);
+                server->LocalIp.Print();
                 Syscall.Print("/");
-                PrintIp(s_netmask);
+                server->Netmask.Print();
                 Syscall.Print(" gw ");
-                PrintIp(s_gateway);
+                server->Gateway.Print();
                 Syscall.Print(" dns ");
-                PrintIp(s_dns);
+                server->DnsServer.Print();
                 Syscall.Print("\n");
             }
         }
         else if (messageType == 6)
         {
-            s_localIp = 0;
-            s_dhcpState = DhcpIdle;
-            s_dhcpDeadline = now + 1000; // restart discovery shortly
+            server->LocalIp = IPv4Address.None;
+            State = DhcpState.Idle;
+            _deadlineMs = nowMs + 1000; // restart discovery shortly
         }
     }
 
-    private static void DhcpTick(ulong now)
+    public void Tick(NetworkStackServer* server, ulong nowMs)
     {
-        if (s_dhcpState == DhcpIdle)
+        if (State == DhcpState.Idle)
         {
-            if (s_dhcpDeadline != 0 && now >= s_dhcpDeadline) StartDhcp(now);
+            if (_deadlineMs != 0 && nowMs >= _deadlineMs) Start(server, nowMs);
             return;
         }
 
-        if (s_dhcpState == DhcpBound)
+        if (State == DhcpState.Bound)
         {
-            if (now >= s_dhcpRenewAt)
+            if (nowMs >= _renewAtMs)
             {
-                s_dhcpState = DhcpRenewing;
-                s_dhcpRetries = 0;
-                SendDhcp(3, s_localIp, s_dhcpServer, s_localIp);
-                s_dhcpDeadline = now + 5000;
+                State = DhcpState.Renewing;
+                _retries = 0;
+                SendMessage(server, 3, server->LocalIp, _serverIp, server->LocalIp);
+                _deadlineMs = nowMs + 5000;
             }
             return;
         }
 
-        if (s_dhcpState == DhcpRenewing && now >= s_dhcpExpireAt)
+        if (State == DhcpState.Renewing && nowMs >= _expireAtMs)
         {
-            StartDhcp(now);
+            Start(server, nowMs);
             return;
         }
 
-        if (now < s_dhcpDeadline) return;
+        if (nowMs < _deadlineMs) return;
 
-        s_dhcpRetries++;
-        ulong backoff = 2000UL << (int)(s_dhcpRetries < 3 ? s_dhcpRetries : 3);
+        _retries++;
+        ulong backoff = 2000UL << (int)(_retries < 3 ? _retries : 3);
 
-        if (s_dhcpState == DhcpSelecting)
+        if (State == DhcpState.Selecting)
         {
-            SendDhcp(1, 0, 0, 0);
+            SendMessage(server, 1, IPv4Address.None, IPv4Address.None, IPv4Address.None);
         }
-        else if (s_dhcpState == DhcpRequesting)
+        else if (State == DhcpState.Requesting)
         {
-            if (s_dhcpRetries > 3) { StartDhcp(now); return; }
-            SendDhcp(3, s_offeredIp, s_dhcpServer, 0);
+            if (_retries > 3) { Start(server, nowMs); return; }
+            SendMessage(server, 3, _offeredIp, _serverIp, IPv4Address.None);
         }
         else
         {
-            SendDhcp(3, s_localIp, s_dhcpServer, s_localIp);
+            SendMessage(server, 3, server->LocalIp, _serverIp, server->LocalIp);
             backoff = 5000;
         }
 
-        s_dhcpDeadline = now + backoff;
+        _deadlineMs = nowMs + backoff;
     }
 
-    private static ulong DhcpDeadline()
+    public readonly ulong NextDeadline() => State == DhcpState.Bound ? _renewAtMs : _deadlineMs;
+}
+
+internal unsafe struct DnsResolver
+{
+    public const uint LocalPort = 5300;
+    public const int CacheCapacity = 4;
+
+    public DnsCacheEntry* Cache;
+    private uint _nextQueryId;
+    private int _cacheNext;
+
+    public void Initialize(DnsCacheEntry* cache)
     {
-        if (s_dhcpState == DhcpBound) return s_dhcpRenewAt;
-        return s_dhcpDeadline;
+        Cache = cache;
+        _nextQueryId = 0;
+        _cacheNext = 0;
     }
 
-    // ------------------------------------------------------------ DNS
-
-    private static uint NextDnsId()
+    public uint GenerateId(ulong nowMs)
     {
-        s_dnsId = s_dnsId * 1103515245u + 12345u + (uint)NowMs();
-        return (s_dnsId >> 8) & 0xFFFF;
+        _nextQueryId = _nextQueryId * 1103515245u + 12345u + (uint)nowMs;
+        return (_nextQueryId >> 8) & 0xFFFF;
     }
 
     private static uint HashName(byte* name, uint length)
     {
-        uint h = 2166136261u;
-        for (uint i = 0; i < length; i++)
+        uint hash = 2166136261u;
+        for (uint index = 0; index < length; index++)
         {
-            uint c = name[i];
-            if (c >= 'A' && c <= 'Z') c += 32;
-            h = (h ^ c) * 16777619u;
+            uint ch = name[index];
+            if (ch >= 'A' && ch <= 'Z') ch += 32;
+            hash = (hash ^ ch) * 16777619u;
         }
-        return h | 1;
+        return hash | 1;
     }
 
-    private static bool DnsCacheLookup(byte* name, uint length, ulong now, out uint ip)
+    public readonly bool TryLookupCache(byte* name, uint length, ulong nowMs, out IPv4Address address)
     {
-        uint h = HashName(name, length);
-        for (int i = 0; i < DnsCacheEntries; i++)
+        uint hash = HashName(name, length);
+        for (int index = 0; index < CacheCapacity; index++)
         {
-            if (s_dnsCache[i].Hash == h && now < s_dnsCache[i].Expires)
+            if (Cache[index].Hash == hash && nowMs < Cache[index].ExpiresMs)
             {
-                ip = s_dnsCache[i].Ip;
+                address = Cache[index].Ip;
                 return true;
             }
         }
 
-        ip = 0;
+        address = IPv4Address.None;
         return false;
     }
 
-    private static void DnsCacheStore(byte* name, uint length, uint ip, uint ttlSeconds, ulong now)
+    public void StoreCache(byte* name, uint length, IPv4Address ip, uint ttlSeconds, ulong nowMs)
     {
         if (ttlSeconds > 300) ttlSeconds = 300;
         if (ttlSeconds < 5) ttlSeconds = 5;
 
-        DnsCacheEntry* e = s_dnsCache + s_dnsCacheNext;
-        s_dnsCacheNext = (s_dnsCacheNext + 1) % DnsCacheEntries;
-        e->Hash = HashName(name, length);
-        e->Ip = ip;
-        e->Expires = now + (ulong)ttlSeconds * 1000;
+        DnsCacheEntry* entry = Cache + _cacheNext;
+        _cacheNext = (_cacheNext + 1) % CacheCapacity;
+        entry->Hash = HashName(name, length);
+        entry->Ip = ip;
+        entry->ExpiresMs = nowMs + (ulong)ttlSeconds * 1000;
     }
 
-    private static bool SendDnsQuery(ClientSession* c)
+    public bool SendQuery(NetworkStackServer* server, ClientSession* session)
     {
-        if (s_dns == 0 || s_localIp == 0) return false;
+        if (server->DnsServer.IsNone || server->LocalIp.IsNone) return false;
 
-        byte* q = s_tx + 42;
-        Put16(q, c->PendAux);
-        Put16(q + 2, 0x0100); // recursion desired
-        Put16(q + 4, 1);
-        Put16(q + 6, 0);
-        Put16(q + 8, 0);
-        Put16(q + 10, 0);
+        byte* dnsPacket = server->TransmitFrame + 42;
+        NetworkEncoding.WriteUInt16(dnsPacket, session->PendingKey);
+        NetworkEncoding.WriteUInt16(dnsPacket + 2, 0x0100); // recursion desired
+        NetworkEncoding.WriteUInt16(dnsPacket + 4, 1);
+        NetworkEncoding.WriteUInt16(dnsPacket + 6, 0);
+        NetworkEncoding.WriteUInt16(dnsPacket + 8, 0);
+        NetworkEncoding.WriteUInt16(dnsPacket + 10, 0);
 
-        byte* name = c->Buffer + c->PendOffset;
-        uint length = c->PendLength;
+        byte* name = session->Buffer + session->PendingOffset;
+        uint length = session->PendingLength;
         if (length > 0 && name[length - 1] == (byte)'.') length--;
         if (length == 0) return false;
 
-        uint pos = 12;
-        uint labelStart = pos++;
+        uint position = 12;
+        uint labelStart = position++;
         uint labelLength = 0;
-        for (uint i = 0; i < length; i++)
+        for (uint index = 0; index < length; index++)
         {
-            byte ch = name[i];
+            byte ch = name[index];
             if (ch == (byte)'.')
             {
                 if (labelLength == 0) return false;
-                q[labelStart] = (byte)labelLength;
-                labelStart = pos++;
+                dnsPacket[labelStart] = (byte)labelLength;
+                labelStart = position++;
                 labelLength = 0;
             }
             else
             {
                 if (labelLength >= 63) return false;
-                q[pos++] = ch;
+                dnsPacket[position++] = ch;
                 labelLength++;
             }
         }
 
         if (labelLength == 0) return false;
-        q[labelStart] = (byte)labelLength;
-        q[pos++] = 0;
-        Put16(q + pos, 1);      // QTYPE A
-        Put16(q + pos + 2, 1);  // QCLASS IN
-        pos += 4;
+        dnsPacket[labelStart] = (byte)labelLength;
+        dnsPacket[position++] = 0;
+        NetworkEncoding.WriteUInt16(dnsPacket + position, 1);      // QTYPE A
+        NetworkEncoding.WriteUInt16(dnsPacket + position + 2, 1);  // QCLASS IN
+        position += 4;
 
-        return SendUdpData(s_dns, DnsLocalPort, 53, pos) >= 0;
+        return server->SendUdpData(server->DnsServer, LocalPort, 53, position) == KernelResult.Ok;
     }
 
-    private static uint SkipDnsName(byte* d, uint length, uint pos)
+    private static uint SkipDnsName(byte* dnsPacket, uint length, uint position)
     {
-        while (pos < length)
+        while (position < length)
         {
-            uint b = d[pos];
-            if (b == 0) return pos + 1;
-            if ((b & 0xC0) == 0xC0) return pos + 2;
-            pos += b + 1;
+            uint labelByte = dnsPacket[position];
+            if (labelByte == 0) return position + 1;
+            if ((labelByte & 0xC0) == 0xC0) return position + 2;
+            position += labelByte + 1;
         }
         return 0xFFFFFFFFu;
     }
 
-    private static void HandleDns(byte* d, uint length)
+    public void HandleResponse(NetworkStackServer* server, byte* dnsPacket, uint length, ulong nowMs)
     {
         if (length < 12) return;
 
-        uint id = Get16(d);
-        uint flags = Get16(d + 2);
+        uint queryId = NetworkEncoding.ReadUInt16(dnsPacket);
+        uint flags = NetworkEncoding.ReadUInt16(dnsPacket + 2);
         if ((flags & 0x8000) == 0) return;
 
-        ClientSession* waiting = null;
-        int waitingIndex = -1;
-        for (int ci = 0; ci < MaxClients; ci++)
+        ClientSession* waitingSession = null;
+        int waitingClientIndex = -1;
+        for (int clientIndex = 0; clientIndex < NetworkStackServer.MaxClients; clientIndex++)
         {
-            ClientSession* c = s_clients + ci;
-            if (c->State == 1 && c->PendOp == (uint)SockOperation.Resolve && c->PendAux == id)
+            ClientSession* session = server->Clients + clientIndex;
+            if (session->State == ClientSessionState.Active &&
+                session->PendingOperation == SocketOperation.Resolve &&
+                session->PendingKey == queryId)
             {
-                waiting = c;
-                waitingIndex = ci;
+                waitingSession = session;
+                waitingClientIndex = clientIndex;
                 break;
             }
         }
 
-        if (waiting == null) return;
+        if (waitingSession == null) return;
 
         if ((flags & 15) != 0)
         {
-            CompletePending(waitingIndex, waiting, ErrNotFound);
+            server->CompletePending(waitingClientIndex, waitingSession, KernelResult.NotFound);
             return;
         }
 
-        uint questions = Get16(d + 4);
-        uint answers = Get16(d + 6);
-        uint pos = 12;
+        uint questionCount = NetworkEncoding.ReadUInt16(dnsPacket + 4);
+        uint answerCount = NetworkEncoding.ReadUInt16(dnsPacket + 6);
+        uint position = 12;
 
-        for (uint q = 0; q < questions; q++)
+        for (uint questionIndex = 0; questionIndex < questionCount; questionIndex++)
         {
-            pos = SkipDnsName(d, length, pos);
-            if (pos > length) return;
-            pos += 4;
+            position = SkipDnsName(dnsPacket, length, position);
+            if (position > length) return;
+            position += 4;
         }
 
-        for (uint a = 0; a < answers; a++)
+        for (uint answerIndex = 0; answerIndex < answerCount; answerIndex++)
         {
-            pos = SkipDnsName(d, length, pos);
-            if (pos == 0xFFFFFFFFu || pos + 10 > length) break;
+            position = SkipDnsName(dnsPacket, length, position);
+            if (position == 0xFFFFFFFFu || position + 10 > length) break;
 
-            uint type = Get16(d + pos);
-            uint cls = Get16(d + pos + 2);
-            uint ttl = Get32(d + pos + 4);
-            uint rdLength = Get16(d + pos + 8);
-            pos += 10;
-            if (pos + rdLength > length) break;
+            uint recordType = NetworkEncoding.ReadUInt16(dnsPacket + position);
+            uint recordClass = NetworkEncoding.ReadUInt16(dnsPacket + position + 2);
+            uint ttlSeconds = NetworkEncoding.ReadUInt32(dnsPacket + position + 4);
+            uint dataLength = NetworkEncoding.ReadUInt16(dnsPacket + position + 8);
+            position += 10;
+            if (position + dataLength > length) break;
 
-            if (type == 1 && cls == 1 && rdLength == 4)
+            if (recordType == 1 && recordClass == 1 && dataLength == 4)
             {
-                uint ip = Get32(d + pos);
-                ulong now = NowMs();
-                DnsCacheStore(waiting->Buffer + waiting->PendOffset, waiting->PendLength, ip, ttl, now);
-                CompletePending(waitingIndex, waiting, 0, ip);
+                var ip = new IPv4Address(NetworkEncoding.ReadUInt32(dnsPacket + position));
+                StoreCache(waitingSession->Buffer + waitingSession->PendingOffset, waitingSession->PendingLength, ip, ttlSeconds, nowMs);
+                server->CompletePending(waitingClientIndex, waitingSession, KernelResult.Ok, ip.RawValue);
                 return;
             }
 
-            pos += rdLength;
+            position += dataLength;
         }
 
-        CompletePending(waitingIndex, waiting, ErrNotFound);
+        server->CompletePending(waitingClientIndex, waitingSession, KernelResult.NotFound);
     }
 }

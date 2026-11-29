@@ -67,7 +67,7 @@ public unsafe struct FileSystemClient
         }
 
         var req = new FileSystemRequest { Tag = ++client.TagSequence };
-        rc = ChannelRPC.Call(channel, (uint)FileSystemOperation.Attach, in req, memHandle, out FileSystemReply rep, out _);
+        rc = ChannelRpc.Call(channel, (uint)FileSystemOperation.Attach, in req, memHandle, out FileSystemReply rep, out _);
         if (rc < 0 || rep.Status < 0)
         {
             Syscall.Close(memHandle);
@@ -100,7 +100,7 @@ public unsafe struct FileSystemClient
             Length = length,
         };
 
-        int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Lookup, in req, out FileSystemReply rep);
+        int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Lookup, in req, out FileSystemReply rep);
         if (rc < 0) return rc;
         if (rep.Status < 0) return rep.Status;
 
@@ -113,7 +113,7 @@ public unsafe struct FileSystemClient
     {
         if (node == 0) return 0;
         var req = new FileSystemRequest { Tag = ++TagSequence, Node = node };
-        int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Close, in req, out FileSystemReply rep);
+        int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Close, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -193,7 +193,7 @@ public unsafe struct FileSystemClient
                 BufferOffset = 0,
             };
 
-            int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Read, in req, out FileSystemReply rep);
+            int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Read, in req, out FileSystemReply rep);
             if (rc < 0) return totalRead > 0 ? (int)totalRead : rc;
 
             // Errors are reported as errors, not as EOF
@@ -227,7 +227,7 @@ public unsafe struct FileSystemClient
             BufferOffset = 0,
         };
 
-        int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.ReadDirectory, in req, out FileSystemReply rep);
+        int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.ReadDirectory, in req, out FileSystemReply rep);
         if (rc < 0) return rc;
         if (rep.Status <= 0) return rep.Status;
 
@@ -250,7 +250,7 @@ public unsafe struct FileSystemClient
             Offset = isDirectory ? 1UL : 0UL,
         };
 
-        int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Create, in req, out FileSystemReply rep);
+        int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Create, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -275,7 +275,7 @@ public unsafe struct FileSystemClient
                 BufferOffset = 0,
             };
 
-            int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Write, in req, out FileSystemReply rep);
+            int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Write, in req, out FileSystemReply rep);
             if (rc < 0) return totalWritten > 0 ? (int)totalWritten : rc;
 
             // A negative status must not be added to the byte count (it used to wrap to a huge uint)
@@ -300,7 +300,7 @@ public unsafe struct FileSystemClient
             Offset = size,
         };
 
-        int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Truncate, in req, out FileSystemReply rep);
+        int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Truncate, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -318,14 +318,14 @@ public unsafe struct FileSystemClient
             Offset = isDirectory ? 1UL : 0UL,
         };
 
-        int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Unlink, in req, out FileSystemReply rep);
+        int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Unlink, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
     public int Sync()
     {
         var req = new FileSystemRequest { Tag = ++TagSequence };
-        int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Sync, in req, out FileSystemReply rep);
+        int rc = ChannelRpc.Call(Channel, (uint)FileSystemOperation.Sync, in req, out FileSystemReply rep);
         return rc < 0 ? rc : rep.Status;
     }
 
@@ -333,7 +333,7 @@ public unsafe struct FileSystemClient
     {
         newClientChannel = -1;
         var req = new FileSystemRequest { Tag = 1 };
-        int rc = ChannelRPC.Call(masterChannel, (uint)FileSystemOperation.Connect, in req, sendHandle: -1, out FileSystemReply rep, out int handle);
+        int rc = ChannelRpc.Call(masterChannel, (uint)FileSystemOperation.Connect, in req, sendHandle: -1, out FileSystemReply rep, out int handle);
         if (rc < 0) return rc;
         if (rep.Status < 0)
         {
