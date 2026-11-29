@@ -398,7 +398,7 @@ internal unsafe struct NetworkStackServer
         if (channelPair < 0) { SendReplyRaw(clientIndex, operation, request->Tag, channelPair); return; }
 
         ClientSession* newSession = Clients + freeIndex;
-        MemoryOperations.Zero(newSession, (ulong)sizeof(ClientSession));
+        MemoryOperations.Zero(newSession);
         newSession->Slot = channelPair & 0xFFFF;
         newSession->State = ClientSessionState.Active;
         newSession->BufferHandle = -1;
@@ -858,7 +858,7 @@ internal unsafe struct NetworkStackServer
 
         if (session->BufferHandle >= 0) Syscall.Close(session->BufferHandle);
         Syscall.Close(session->Slot);
-        MemoryOperations.Zero(session, (ulong)sizeof(ClientSession));
+        MemoryOperations.Zero(session);
     }
 
     // ------------------------------------------------------------ Event loop & Timers

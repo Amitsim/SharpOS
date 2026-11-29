@@ -8,6 +8,14 @@ namespace SharpKernel.Memory;
 /// </summary>
 internal static unsafe class MemoryOperations
 {
+    /// <summary>Zeros the memory at <paramref name="destination"/> for the size of <typeparamref name="T"/>.</summary>
+    public static void Zero<T>(T* destination) where T : unmanaged =>
+        Fill(destination, 0, (ulong)sizeof(T));
+
+    /// <summary>Copies the memory from <paramref name="source"/> to <paramref name="destination"/> for the size of <typeparamref name="T"/>.</summary>
+    public static void Copy<T>(T* destination, T* source) where T : unmanaged =>
+        Copy(destination, source, (ulong)sizeof(T));
+
     /// <summary>Fills <paramref name="byteCount"/> bytes at <paramref name="destination"/> with zeros.</summary>
     public static void Zero(void* destination, ulong byteCount) => Fill(destination, 0, byteCount);
 

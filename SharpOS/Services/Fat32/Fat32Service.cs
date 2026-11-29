@@ -527,7 +527,7 @@ internal static unsafe partial class Program
         }
 
         var record = (DirectoryEntryRecord*)(c->Buffer + request->BufferOffset);
-        MemoryOperations.Zero(record, (ulong)sizeof(DirectoryEntryRecord));
+        MemoryOperations.Zero(record);
 
         uint nameLen = 0;
         while (nameLen < 255 && s_nameBuffer[nameLen] != 0)

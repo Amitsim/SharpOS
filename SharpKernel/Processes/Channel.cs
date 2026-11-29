@@ -312,7 +312,7 @@ internal unsafe struct Channel
             }
 
             ChannelMessage* message = self->OutboundQueue.PeekTail();
-            MemoryOperations.Zero(message, (ulong)sizeof(ChannelMessage));
+            MemoryOperations.Zero(message);
             message->MessageType = messageType;
             message->PayloadLength = wordCount * sizeof(uint);
 
@@ -451,7 +451,7 @@ internal unsafe struct Channel
                 }
 
                 ChannelMessage* message = self->OutboundQueue.PeekTail();
-                MemoryOperations.Zero(message, (ulong)sizeof(ChannelMessage));
+                MemoryOperations.Zero(message);
 
                 if (payloadLength != 0 &&
                     !UserMemory.CopyFromUser(process->PageMapAddress, payloadSource, message->Payload, payloadLength))

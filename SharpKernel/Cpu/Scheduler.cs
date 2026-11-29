@@ -354,7 +354,7 @@ internal static unsafe class Scheduler
         *(ulong*)sp = 0;
 
         InterruptFrame* frame = (InterruptFrame*)(sp - (ulong)sizeof(InterruptFrame));
-        MemoryOperations.Zero(frame, (ulong)sizeof(InterruptFrame));
+        MemoryOperations.Zero(frame);
         frame->Rip = (ulong)(void*)(delegate*<void>)&ThreadTrampoline;
         frame->Cs = 0x08;
         frame->Rflags = 0x202;
@@ -387,7 +387,7 @@ internal static unsafe class Scheduler
         }
 
         InterruptFrame* frame = (InterruptFrame*)(top.Value - (ulong)sizeof(InterruptFrame));
-        MemoryOperations.Zero(frame, (ulong)sizeof(InterruptFrame));
+        MemoryOperations.Zero(frame);
         frame->Rip = rip;
         frame->Cs = 0x23;
         frame->Rflags = 0x202;

@@ -115,7 +115,7 @@ internal unsafe struct TcpEngine
             if (socket->IsInUse) continue;
 
             byte* buffer = SocketBuffers + (ulong)index * 0x4000;
-            MemoryOperations.Zero(socket, (ulong)sizeof(Socket));
+            MemoryOperations.Zero(socket);
             socket->IsInUse = true;
             socket->Kind = kind;
             socket->Owner = owner;

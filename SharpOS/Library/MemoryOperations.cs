@@ -5,6 +5,12 @@ namespace SharpOS;
 /// </summary>
 public static unsafe class MemoryOperations
 {
+    public static void Zero<T>(T* destination) where T : unmanaged =>
+    Fill(destination, 0, (ulong)sizeof(T));
+
+    public static void Copy<T>(T* destination, T* source) where T : unmanaged =>
+    Copy(destination, source, (ulong)sizeof(T));
+
     public static void Zero(void* destination, ulong byteCount) => Fill(destination, 0, byteCount);
 
     public static void Fill(void* destination, byte value, ulong byteCount)
