@@ -315,58 +315,6 @@ internal static unsafe class PciDevices
         return true;
     }
 
-    private static bool ResetNvmeControllerLocked(PciDevice* device)
-    {
-        if (device->BarPhysicalAddresses[0] == 0 || device->BarSizes[0] < 0x2000)
-        {
-            return false;
-        }
-
-        if (device->ResetAlias.IsZero)
-        {
-            device->ResetAlias = PageTables.MapMmioAlias(
-                new PhysicalAddress(device->BarPhysicalAddresses[0]),
-                device->BarSizes[0]);
-        }
-
-        if (device->ResetAlias.IsZero)
-        {
-            return false;
-        }
-
-        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
-        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
-
-        byte* registers = device->ResetAlias.ToPointer<byte>();
-        uint capLow = Mmio.ReadUInt32(registers, 0);
-        bool resetCompleted = false;
-
-        if (capLow != 0xFFFFFFFFu)
-        {
-            ulong timeoutMs = (((capLow >> 24) & 0xFF) + 1) * 500UL;
-            TscDeadline deadline = TscDeadline.AfterMilliseconds(timeoutMs);
-
-            Mmio.WriteUInt32(registers, NvmeRegisterConfig, 0); // CC.EN = 0
-            resetCompleted = true;
-
-            while ((Mmio.ReadUInt32(registers, NvmeRegisterStatus) & NvmeStatusReadyBit) != 0)
-            {
-                if (deadline.IsExpired)
-                {
-                    resetCompleted = false;
-                    break;
-                }
-                Processor.Pause();
-            }
-        }
-
-        device->Address.WriteConfiguration32(
-            PciConfigurationRegister.CommandStatus,
-            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
-
-        return resetCompleted;
-    }
-
     private static bool WaitXhciBits(byte* regs, uint offset, uint mask, uint expected, TscDeadline deadline)
     {
         while ((Mmio.ReadUInt32(regs, offset) & mask) != expected)
@@ -380,132 +328,42 @@ internal static unsafe class PciDevices
         return true;
     }
 
-    private static bool ResetXhciControllerLocked(PciDevice* device)
-    {
-        if (device->BarPhysicalAddresses[0] == 0 || device->BarSizes[0] < 0x1000)
-        {
-            return false;
-        }
-
-        if (device->ResetAlias.IsZero)
-        {
-            device->ResetAlias = PageTables.MapMmioAlias(
-                new PhysicalAddress(device->BarPhysicalAddresses[0]),
-                device->BarSizes[0]);
-        }
-
-        if (device->ResetAlias.IsZero)
-        {
-            return false;
-        }
-
-        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
-        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
-
-        byte* regs = device->ResetAlias.ToPointer<byte>();
-        uint cap0 = Mmio.ReadUInt32(regs, 0);
-        bool resetCompleted = false;
-
-        if (cap0 != 0xFFFFFFFFu && (cap0 & 0xFF) >= 0x20)
-        {
-            uint op = cap0 & 0xFF;
-            TscDeadline deadline = TscDeadline.AfterMilliseconds(2000);
-
-            Mmio.WriteUInt32(regs, op, Mmio.ReadUInt32(regs, op) & ~1u);            // USBCMD.R/S = 0
-            resetCompleted =
-                WaitXhciBits(regs, op + 4, 1, 1, deadline) &&                       // USBSTS.HCH
-                Write(regs, op, 2) &&                                               // USBCMD.HCRST
-                WaitXhciBits(regs, op, 2, 0, deadline) &&
-                WaitXhciBits(regs, op + 4, 1u << 11, 0, deadline);                  // USBSTS.CNR
-        }
-
-        device->Address.WriteConfiguration32(
-            PciConfigurationRegister.CommandStatus,
-            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
-
-        return resetCompleted;
-
-        static bool Write(byte* r, uint offset, uint value)
-        {
-            Mmio.WriteUInt32(r, offset, value);
-            return true;
-        }
-    }
-
-    private static bool ResetVirtioLocked(PciDevice* device)
-    {
-        if ((device->VendorDeviceId & 0xFFFF) != 0x1AF4) return false;
-        if (((device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) >> 16) & 0x10) == 0) return false;
-
-        // Locate the common configuration capability (vendor cap 0x09, cfg_type 1)
-        uint pointer = device->Address.ReadConfiguration32(PciConfigurationRegister.CapabilitiesPointer) & 0xFC;
-        uint bar = 0, offset = 0;
-        bool found = false;
-
-        for (int guard = 0; guard < 48 && pointer >= 0x40; guard++)
-        {
-            uint header = device->Address.ReadConfiguration32(pointer);
-            if ((header & 0xFF) == 0x09 && (header >> 24) == 1)
-            {
-                bar = device->Address.ReadConfiguration32(pointer + 4) & 0xFF;
-                offset = device->Address.ReadConfiguration32(pointer + 8);
-                found = true;
-                break;
-            }
-            pointer = (header >> 8) & 0xFC;
-        }
-
-        if (!found || bar >= PciDevice.BarCount) return false;
-        if (device->BarPhysicalAddresses[bar] == 0 || (ulong)offset + 0x38 > device->BarSizes[bar]) return false;
-
-        if (device->ResetAlias.IsZero)
-        {
-            // Map only the page holding the common cfg (virtio BARs are usually BAR4, not BAR0)
-            device->ResetAlias = PageTables.MapMmioAlias(
-                new PhysicalAddress(device->BarPhysicalAddresses[bar] + (offset & ~0xFFFu)),
-                PhysicalMemoryAllocator.PageSize);
-        }
-
-        if (device->ResetAlias.IsZero) return false;
-
-        uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
-        device->Address.WriteConfiguration32(PciConfigurationRegister.CommandStatus, command | (uint)PciCommandFlags.MemorySpace);
-
-        byte* status = device->ResetAlias.ToPointer<byte>() + (offset & 0xFFF) + 0x14; // device_status
-        *status = 0;
-        Mmio.CompilerBarrier();
-
-        TscDeadline deadline = TscDeadline.AfterMilliseconds(1000);
-        bool resetCompleted = true;
-        while (*status != 0)
-        {
-            if (deadline.IsExpired) { resetCompleted = false; break; }
-            Processor.Pause();
-        }
-
-        device->Address.WriteConfiguration32(
-            PciConfigurationRegister.CommandStatus,
-            (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
-
-        return resetCompleted;
-    }
-
     private static bool QuiesceLocked(PciDevice* device)
     {
+        // Cut the device off first: no bus mastering (DMA and MSI-X writes) and no memory decode.
         uint command = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus) & 0xFFFF;
         device->Address.WriteConfiguration32(
             PciConfigurationRegister.CommandStatus,
             (command & ~(uint)(PciCommandFlags.MemorySpace | PciCommandFlags.BusMaster)) | (uint)PciCommandFlags.InterruptDisable);
 
+        // Best effort: a function-level reset gives the next owner a clean device.
         if (FunctionLevelResetLocked(device))
         {
             return true;
         }
 
-        if (device->ClassCode == PciClassNvme) return ResetNvmeControllerLocked(device);
-        if (device->ClassCode == PciClassXhci) return ResetXhciControllerLocked(device);
-        if ((device->VendorDeviceId & 0xFFFF) == 0x1AF4) return ResetVirtioLocked(device);
-        return false;
+        // No FLR. Verify the write took effect (flushes the posted write and catches a vanished device).
+        uint readback = device->Address.ReadConfiguration32(PciConfigurationRegister.CommandStatus);
+        if ((readback & (uint)PciCommandFlags.BusMaster) != 0)
+        {
+            return false;
+        }
+
+        // PCIe: let requests that were already in flight drain before the pins are released.
+        if (device->Address.TryFindCapability((byte)PciCapabilityId.PciExpress, out uint pcieCap))
+        {
+            for (int attempt = 0; attempt < 100; attempt++)
+            {
+                if ((device->Address.ReadConfiguration32(pcieCap + 0x08) & PcieDevStatusPending) == 0)
+                {
+                    return true;
+                }
+                Scheduler.Sleep(1);
+            }
+            return false;
+        }
+
+        return true;
     }
 
     private static void ReleaseRefCountLocked(PciDevice* device)
