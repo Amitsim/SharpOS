@@ -194,8 +194,16 @@ public unsafe struct FileSystemClient
             };
 
             int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Read, in req, out FileSystemReply rep);
-            if (rc < 0) return rc;
-            if (rep.Status <= 0) break;
+            if (rc < 0) return totalRead > 0 ? (int)totalRead : rc;
+
+            // Errors are reported as errors, not as EOF
+            if (rep.Status < 0) return totalRead > 0 ? (int)totalRead : rep.Status;
+
+            // 0 = real EOF
+            if (rep.Status == 0) break;
+
+            // Never trust the server's byte count: it must fit the request (and therefore the shared buffer)
+            if ((uint)rep.Status > toRead) return (int)KernelResult.Invalid;
 
             for (int i = 0; i < rep.Status; i++)
             {
@@ -269,6 +277,13 @@ public unsafe struct FileSystemClient
 
             int rc = ChannelRPC.Call(Channel, (uint)FileSystemOperation.Write, in req, out FileSystemReply rep);
             if (rc < 0) return totalWritten > 0 ? (int)totalWritten : rc;
+
+            // A negative status must not be added to the byte count (it used to wrap to a huge uint)
+            if (rep.Status < 0) return totalWritten > 0 ? (int)totalWritten : rep.Status;
+
+            // Server can't claim to have written more than we sent
+            if ((uint)rep.Status > toWrite) return totalWritten > 0 ? (int)totalWritten : (int)KernelResult.Invalid;
+
             totalWritten += (uint)rep.Status;
             if ((uint)rep.Status < toWrite) break;
         }
