@@ -327,9 +327,9 @@ internal unsafe struct NetworkStackServer
             return;
         }
 
-        for (int index = 0; index < MaxSockets; index++)
+        for (int i = 0; i < MaxSockets; i++)
         {
-            Socket* socket = Tcp.Sockets + index;
+            Socket* socket = Tcp.Sockets + i;
             if (!socket->IsInUse || socket->Kind != SocketKind.Udp || socket->LocalPort != destinationPort) continue;
             if (!socket->RemoteIp.IsNone && (socket->RemoteIp.RawValue != sourceIp.RawValue || socket->RemotePort != sourcePort)) continue;
 
@@ -849,9 +849,9 @@ internal unsafe struct NetworkStackServer
 
         fixed (NetworkStackServer* self = &this)
         {
-            for (int index = 0; index < MaxSockets; index++)
+            for (int i = 0; i < MaxSockets; i++)
             {
-                Socket* socket = Tcp.Sockets + index;
+                Socket* socket = Tcp.Sockets + i;
                 if (socket->IsInUse && socket->Owner == (uint)clientIndex) Tcp.CloseSocket(self, socket, nowMs);
             }
         }
@@ -889,9 +889,9 @@ internal unsafe struct NetworkStackServer
             Dhcp.Tick(self, nowMs);
             Arp.Tick(nowMs);
 
-            for (int index = 0; index < MaxSockets; index++)
+            for (int i = 0; i < MaxSockets; i++)
             {
-                Socket* socket = Tcp.Sockets + index;
+                Socket* socket = Tcp.Sockets + i;
                 if (socket->IsInUse && socket->Kind == SocketKind.Tcp) Tcp.OnTimer(self, socket, nowMs);
             }
         }
@@ -910,9 +910,9 @@ internal unsafe struct NetworkStackServer
             Soonest(ref earliest, session->PendingNextTryMs);
         }
 
-        for (int index = 0; index < MaxSockets; index++)
+        for (int i = 0; i < MaxSockets; i++)
         {
-            Socket* socket = Tcp.Sockets + index;
+            Socket* socket = Tcp.Sockets + i;
             if (!socket->IsInUse || socket->Kind != SocketKind.Tcp) continue;
             Soonest(ref earliest, socket->RetransmitDeadlineMs);
             Soonest(ref earliest, socket->TimeoutAtMs);
