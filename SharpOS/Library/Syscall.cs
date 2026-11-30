@@ -91,6 +91,18 @@ internal static unsafe class Syscall
     public static int UnmapMemory(int handle) =>
         Call(RingOperation.UnmapMemory, (ulong)handle);
 
+    /// <summary>Maps fresh zeroed pages with no handle. The pages are owned by the process and freed with it.</summary>
+    public static int MapAnonymous(ulong virtualAddress, ulong pageCount, bool writable) =>
+        Call(RingOperation.MapAnonymous, virtualAddress, pageCount, writable ? 1UL : 0UL);
+
+    public static int UnmapAnonymous(ulong virtualAddress, ulong pageCount) =>
+        Call(RingOperation.UnmapAnonymous, virtualAddress, pageCount);
+
+    public static void Print(ref TextBuffer text)
+    {
+        if (text.Length > 0) Write(text.Data, text.Length);
+    }
+
     public static int MapDma(int deviceHandle, int memoryHandle, ulong* busAddresses, ulong capacity) =>
         Call(RingOperation.MapDma, (ulong)deviceHandle, (ulong)memoryHandle, (ulong)busAddresses, capacity);
 
@@ -260,11 +272,16 @@ internal static unsafe class Syscall
     }
 
     [UnmanagedCallersOnly(EntryPoint = "SystemNative_Malloc")]
-    public static void* SystemNative_Malloc(nuint size)
-    {
-        *(byte*)0 = 0;
-        return null;
-    }
+    public static void* SystemNative_Malloc(nuint size) => Heap.Allocate(size);
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Free")]
+    public static void SystemNative_Free(void* pointer) => Heap.Free(pointer);
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Realloc")]
+    public static void* SystemNative_Realloc(void* pointer, nuint size) => Heap.Reallocate(pointer, size);
+
+    [UnmanagedCallersOnly(EntryPoint = "SystemNative_Calloc")]
+    public static void* SystemNative_Calloc(nuint count, nuint size) => Heap.AllocateZeroed(count, size);
 
     [UnmanagedCallersOnly(EntryPoint = "memset")]
     public static void* Memset(void* dst, int c, nuint n)

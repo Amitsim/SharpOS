@@ -111,6 +111,7 @@ public unsafe struct NetworkClient
     public int BufferHandle;
     public byte* BufferVirtualAddress;
     public uint BufferPages;
+    public bool BufferVaOwned;
     public uint RxSlots;
     public uint TxSlots;
     public uint MaxFrame;
@@ -161,28 +162,34 @@ public unsafe struct NetworkClient
         return KernelResult.Ok;
     }
 
-    public KernelResult Attach(uint pages, ulong virtualAddress = DefaultBufferVirtualAddress)
+    public KernelResult Attach(uint pages, ulong virtualAddress = 0)
     {
-        int handle = Syscall.CreateMemory(pages);
-        if (handle < 0) return (KernelResult)handle;
-
-        int rc = Syscall.MapMemory(handle, virtualAddress, writable: true);
-        if (rc < 0)
+        bool owned = virtualAddress == 0;
+        int handle;
+        if (owned)
         {
-            Syscall.Close(handle);
-            return (KernelResult)rc;
+            int mrc = VaSpace.CreateAndMap(pages, writable: true, out handle, out virtualAddress);
+            if (mrc < 0) return (KernelResult)mrc;
+        }
+        else
+        {
+            handle = Syscall.CreateMemory(pages);
+            if (handle < 0) return (KernelResult)handle;
+            int mrc = Syscall.MapMemory(handle, virtualAddress, writable: true);
+            if (mrc < 0) { Syscall.Close(handle); return (KernelResult)mrc; }
         }
 
         var req = new NetworkRequest { Tag = ++_nextTag };
-        rc = ChannelRpc.Call(Channel, (uint)NetworkOperation.Attach, in req, handle, out NetworkReply rep, out int eventChannel);
+        int rc = ChannelRpc.Call(Channel, (uint)NetworkOperation.Attach, in req, handle, out NetworkReply rep, out int eventChannel);
         if (rc < 0 || rep.Status < 0 || eventChannel < 0)
         {
             if (eventChannel >= 0) Syscall.Close(eventChannel);
-            Syscall.Close(handle);
+            VaSpace.CloseAndRelease(handle, virtualAddress, pages, owned);
             return rc < 0 ? (KernelResult)rc : (rep.Status < 0 ? (KernelResult)rep.Status : KernelResult.Invalid);
         }
 
         BufferHandle = handle;
+        BufferVaOwned = owned;
         EventChannel = eventChannel;
         BufferVirtualAddress = (byte*)virtualAddress;
         BufferPages = pages;
@@ -346,7 +353,9 @@ public unsafe struct NetworkClient
     {
         FlushReleases();
         if (EventChannel >= 0) { Syscall.Close(EventChannel); EventChannel = -1; }
-        if (BufferHandle >= 0) { Syscall.Close(BufferHandle); BufferHandle = -1; }
+        VaSpace.CloseAndRelease(BufferHandle, (ulong)BufferVirtualAddress, BufferPages, BufferVaOwned);
+        BufferHandle = -1;
+        BufferVaOwned = false;
         if (Channel >= 0) { Syscall.Close(Channel); Channel = -1; }
         BufferVirtualAddress = null;
         BufferPages = 0;

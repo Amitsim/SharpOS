@@ -288,6 +288,8 @@ internal static unsafe class RingDispatcher
             RingOperation.CreateMemory => MemoryObject.Create(process, sqe.Arg0, sqe.Arg1),
             RingOperation.MapMemory => (int)MemoryObject.Map(process, sqe.Arg0, new VirtualAddress(sqe.Arg1), sqe.Arg2),
             RingOperation.UnmapMemory => (int)MemoryObject.Unmap(process, sqe.Arg0),
+            RingOperation.MapAnonymous => AnonymousMemory.Map(process, sqe.Arg0, sqe.Arg1, sqe.Arg2),
+            RingOperation.UnmapAnonymous => AnonymousMemory.Unmap(process, sqe.Arg0, sqe.Arg1),
             RingOperation.GetHandleInfo => (int)HandleTable.GetInfo(process, sqe.Arg0, new VirtualAddress(sqe.Arg1)),
             RingOperation.SetTls => SetTls(process, new VirtualAddress(sqe.Arg0)),
             RingOperation.SpawnProcess => ProcessReference.Spawn(process, in sqe),

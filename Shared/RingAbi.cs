@@ -52,6 +52,8 @@ public enum RingOperation : uint
     GetDeviceConfig = 45,
     CreateTimer = 46,
     SetTimer = 47,
+    MapAnonymous = 48,      // Arg0 = va, Arg1 = pages, Arg2 = flags (bit0 = writable)
+    UnmapAnonymous = 49,    // Arg0 = va, Arg1 = pages
 }
 
 public static class MemoryLayout

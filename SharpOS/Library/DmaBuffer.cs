@@ -1,14 +1,9 @@
-// Physically-contiguous zeroed memory object mapped into user-space and pinned for bus-mastering PCI devices.
-
 using SharpKernel.Abi;
 
 namespace SharpOS;
 
 public unsafe struct DmaBuffer
 {
-    public const ulong VirtualAddressBase = MemoryLayout.MapRangeStart + (1UL << 32);
-    private static ulong s_virtualOffset;
-
     public int MemoryHandle;
     public uint PageCount;
     public byte* VirtualAddress;
@@ -24,17 +19,9 @@ public unsafe struct DmaBuffer
             return (int)KernelResult.Invalid;
         }
 
-        int memHandle = Syscall.CreateMemory(pageCount, contiguous: true);
-        if (memHandle < 0)
-        {
-            return memHandle;
-        }
-
-        ulong va = VirtualAddressBase + s_virtualOffset;
-        int rc = Syscall.MapMemory(memHandle, va, writable: true);
+        int rc = VaSpace.CreateAndMap(pageCount, writable: true, out int memHandle, out ulong va, contiguous: true);
         if (rc < 0)
         {
-            Syscall.Close(memHandle);
             return rc;
         }
 
@@ -42,18 +29,17 @@ public unsafe struct DmaBuffer
         rc = Syscall.MapDma(deviceHandle, memHandle, &busPhys, 1);
         if (rc < 0)
         {
-            Syscall.Close(memHandle);
+            VaSpace.CloseAndRelease(memHandle, va, pageCount, owned: true);
             return rc;
         }
 
         if ((uint)rc != pageCount || busPhys == 0)
         {
             Syscall.UnmapDma(deviceHandle, memHandle);
-            Syscall.Close(memHandle);
+            VaSpace.CloseAndRelease(memHandle, va, pageCount, owned: true);
             return (int)KernelResult.DeviceError;
         }
 
-        s_virtualOffset += (ulong)pageCount * 4096;
         buffer.MemoryHandle = memHandle;
         buffer.PageCount = pageCount;
         buffer.VirtualAddress = (byte*)va;
@@ -66,7 +52,7 @@ public unsafe struct DmaBuffer
         if (buffer.PageCount == 0) return;
 
         Syscall.UnmapDma(deviceHandle, buffer.MemoryHandle);
-        Syscall.Close(buffer.MemoryHandle);
+        VaSpace.CloseAndRelease(buffer.MemoryHandle, (ulong)buffer.VirtualAddress, buffer.PageCount, owned: true);
 
         buffer.MemoryHandle = -1;
         buffer.PageCount = 0;

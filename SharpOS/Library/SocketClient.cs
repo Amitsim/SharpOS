@@ -73,6 +73,7 @@ public unsafe struct SocketClient
     public int BufferHandle;
     public byte* BufferVirtualAddress;
     public uint BufferBytes;
+    public bool BufferVaOwned;
 
     public IPv4Address LocalIp;
     public IPv4Address Netmask;
@@ -103,28 +104,22 @@ public unsafe struct SocketClient
         client.Channel = channel;
         client.BufferHandle = -1;
 
-        int handle = Syscall.CreateMemory(bufferPages);
-        if (handle < 0) return (KernelResult)handle;
-
-        int rc = Syscall.MapMemory(handle, DefaultBufferVirtualAddress, writable: true);
-        if (rc < 0)
-        {
-            Syscall.Close(handle);
-            return (KernelResult)rc;
-        }
+        int mrc = VaSpace.CreateAndMap(bufferPages, writable: true, out int handle, out ulong va);
+        if (mrc < 0) return (KernelResult)mrc;
 
         var req = new SocketRequest { Tag = ++client._nextTag };
-        rc = ChannelRpc.Call(channel, (uint)SocketOperation.Attach, in req, handle, out SocketReply rep, out int extra);
+        int rc = ChannelRpc.Call(channel, (uint)SocketOperation.Attach, in req, handle, out SocketReply rep, out int extra);
         if (extra >= 0) Syscall.Close(extra);
         if (rc < 0 || rep.Status < 0)
         {
-            Syscall.Close(handle);
+            VaSpace.CloseAndRelease(handle, va, bufferPages, owned: true);
             return rc < 0 ? (KernelResult)rc : (KernelResult)rep.Status;
         }
 
         client.BufferHandle = handle;
-        client.BufferVirtualAddress = (byte*)DefaultBufferVirtualAddress;
+        client.BufferVirtualAddress = (byte*)va;
         client.BufferBytes = bufferPages * 4096;
+        client.BufferVaOwned = true;
         return client.Refresh();
     }
 
@@ -290,7 +285,9 @@ public unsafe struct SocketClient
 
     public void Dispose()
     {
-        if (BufferHandle >= 0) { Syscall.Close(BufferHandle); BufferHandle = -1; }
+        VaSpace.CloseAndRelease(BufferHandle, (ulong)BufferVirtualAddress, BufferBytes / 4096, BufferVaOwned);
+        BufferHandle = -1;
+        BufferVaOwned = false;
         if (Channel >= 0) { Syscall.Close(Channel); Channel = -1; }
         BufferVirtualAddress = null;
         BufferBytes = 0;

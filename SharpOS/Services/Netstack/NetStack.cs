@@ -568,16 +568,16 @@ internal unsafe struct NetworkStackServer
         TryComplete(clientIndex, session, nowMs);
     }
 
-    private void HandleRecv(int clientIndex, ClientSession* session, SocketRequest* request, ulong nowMs)
+    private void HandleRecieve(int clientIndex, ClientSession* session, SocketRequest* request, ulong nowMs)
     {
-        uint operation = (uint)SocketOperation.Recv;
+        uint operation = (uint)SocketOperation.Recieve;
         Socket* socket = GetSocket(clientIndex, request->SocketId, 0);
         if (socket == null) { SendReply(clientIndex, operation, request->Tag, KernelResult.BadObject); return; }
         if (!IsInBuffer(session, request->BufferOffset, request->Length) || request->Length == 0) { SendReply(clientIndex, operation, request->Tag, KernelResult.OutOfRange); return; }
         if (socket->Kind == SocketKind.Tcp && socket->State == TcpState.Listen) { SendReply(clientIndex, operation, request->Tag, KernelResult.Invalid); return; }
         if (socket->Kind == SocketKind.Udp && socket->LocalPort == 0) { SendReply(clientIndex, operation, request->Tag, KernelResult.Invalid); return; }
 
-        session->PendingOperation = SocketOperation.Recv;
+        session->PendingOperation = SocketOperation.Recieve;
         session->PendingTag = request->Tag;
         session->PendingSocket = request->SocketId;
         session->PendingOffset = request->BufferOffset;
@@ -694,7 +694,7 @@ internal unsafe struct NetworkStackServer
             else if (operation == (uint)SocketOperation.Listen) HandleListen(clientIndex, request);
             else if (operation == (uint)SocketOperation.Accept) HandleAccept(clientIndex, session, request, nowMs);
             else if (operation == (uint)SocketOperation.Send) HandleSend(clientIndex, session, request, nowMs);
-            else if (operation == (uint)SocketOperation.Recv) HandleRecv(clientIndex, session, request, nowMs);
+            else if (operation == (uint)SocketOperation.Recieve) HandleRecieve(clientIndex, session, request, nowMs);
             else if (operation == (uint)SocketOperation.Close) HandleClose(clientIndex, request, nowMs);
             else if (operation == (uint)SocketOperation.Resolve) HandleResolve(clientIndex, session, request, nowMs);
             else if (operation == (uint)SocketOperation.Ping) HandlePing(clientIndex, session, request, nowMs);
@@ -760,7 +760,7 @@ internal unsafe struct NetworkStackServer
 
             if (session->PendingLength == 0) { CompletePendingRaw(clientIndex, session, 0); return true; }
         }
-        else if (operation == SocketOperation.Recv)
+        else if (operation == SocketOperation.Recieve)
         {
             Socket* socket = Tcp.Sockets + session->PendingSocket;
             if (socket->Kind == SocketKind.Udp)

@@ -56,6 +56,7 @@ public unsafe struct BlockClient
     public int BufferHandle;
     public byte* BufferVa;
     public uint BufferPages;
+    public bool BufferVaOwned;
 
     public static int Open(int channel, out BlockClient client)
     {
@@ -76,25 +77,35 @@ public unsafe struct BlockClient
         return 0;
     }
 
-    public int RegisterBuffer(uint pages, ulong virtualAddress = DefaultBufferVa)
+    public int RegisterBuffer(uint pages, ulong virtualAddress = 0)
     {
-        int handle = Syscall.CreateMemory(pages);
-        if (handle < 0) return handle;
-
-        int rc = Syscall.MapMemory(handle, virtualAddress, writable: true);
-        if (rc < 0)
+        bool owned = virtualAddress == 0;
+        int handle;
+        if (owned)
         {
-            Syscall.Close(handle);
-            return rc;
+            int mrc = VaSpace.CreateAndMap(pages, writable: true, out handle, out virtualAddress);
+            if (mrc < 0) return mrc;
+        }
+        else
+        {
+            handle = Syscall.CreateMemory(pages);
+            if (handle < 0) return handle;
+
+            int mrc = Syscall.MapMemory(handle, virtualAddress, writable: true);
+            if (mrc < 0)
+            {
+                Syscall.Close(handle);
+                return mrc;
+            }
         }
 
         var req = new BlockRequest { Tag = ++s_nextTag };
-        rc = ChannelRpc.Call(Channel, (uint)BlockOperation.Register, in req, handle, out BlockReply rep, out int extra);
+        int rc = ChannelRpc.Call(Channel, (uint)BlockOperation.Register, in req, handle, out BlockReply rep, out int extra);
         if (extra >= 0) Syscall.Close(extra);
 
         if (rc < 0 || rep.Status < 0)
         {
-            Syscall.Close(handle);
+            VaSpace.CloseAndRelease(handle, virtualAddress, pages, owned);
             return rc < 0 ? rc : rep.Status;
         }
 
@@ -102,6 +113,7 @@ public unsafe struct BlockClient
         BufferId = (int)rep.Arg0;
         BufferVa = (byte*)virtualAddress;
         BufferPages = pages;
+        BufferVaOwned = owned;
         return 0;
     }
 
@@ -114,7 +126,8 @@ public unsafe struct BlockClient
         if (rc < 0) return rc;
         if (rep.Status < 0) return rep.Status;
 
-        Syscall.Close(BufferHandle);
+        VaSpace.CloseAndRelease(BufferHandle, (ulong)BufferVa, BufferPages, BufferVaOwned);
+        BufferVaOwned = false;
         BufferId = -1;
         BufferHandle = -1;
         BufferVa = null;

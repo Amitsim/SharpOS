@@ -14,7 +14,7 @@ public static unsafe class UserGpt
         int rc = BlockClient.Open(diskChannel, out BlockClient client);
         if (rc < 0) return rc;
 
-        rc = client.RegisterBuffer(8, BlockClient.DefaultBufferVa);
+        rc = client.RegisterBuffer(8);
         if (rc < 0) return rc;
 
         int result = ParseHeader(&client, slotIndex, out firstLba, out lastLba);

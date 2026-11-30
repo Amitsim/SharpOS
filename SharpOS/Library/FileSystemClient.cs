@@ -49,6 +49,7 @@ public unsafe struct FileSystemClient
     public uint BufferPages;
     public uint TagSequence;
     public bool IsWritable;
+    public bool BufferVaOwned;
 
     public static int Open(int channel, uint bufferPages, out FileSystemClient client)
     {
@@ -56,29 +57,32 @@ public unsafe struct FileSystemClient
         client.Channel = channel;
         client.BufferHandle = -1;
 
-        int memHandle = Syscall.CreateMemory(bufferPages);
-        if (memHandle < 0) return memHandle;
-
-        int rc = Syscall.MapMemory(memHandle, DefaultBufferVa, writable: true);
-        if (rc < 0)
-        {
-            Syscall.Close(memHandle);
-            return rc;
-        }
+        int rc = VaSpace.CreateAndMap(bufferPages, writable: true, out int memHandle, out ulong va);
+        if (rc < 0) return rc;
 
         var req = new FileSystemRequest { Tag = ++client.TagSequence };
         rc = ChannelRpc.Call(channel, (uint)FileSystemOperation.Attach, in req, memHandle, out FileSystemReply rep, out _);
         if (rc < 0 || rep.Status < 0)
         {
-            Syscall.Close(memHandle);
+            VaSpace.CloseAndRelease(memHandle, va, bufferPages, owned: true);
             return rc < 0 ? rc : rep.Status;
         }
 
         client.BufferHandle = memHandle;
-        client.BufferVa = (byte*)DefaultBufferVa;
+        client.BufferVa = (byte*)va;
         client.BufferPages = bufferPages;
+        client.BufferVaOwned = true;
         client.IsWritable = rep.Arg0 != 0;
         return 0;
+    }
+
+    public void Dispose()
+    {
+        VaSpace.CloseAndRelease(BufferHandle, (ulong)BufferVa, BufferPages, BufferVaOwned);
+        BufferHandle = -1;
+        BufferVa = null;
+        BufferPages = 0;
+        BufferVaOwned = false;
     }
 
     public int Lookup(uint dirNode, byte* name, uint length, out ulong size, out uint attributes)

@@ -20,6 +20,7 @@ internal enum PageResult
     OutOfPages,
     Misaligned,
     NotMapped,
+    NotOwned,
 }
 
 /// <summary>Hardware cache and write flags for kernel page-table mappings.</summary>
@@ -487,6 +488,50 @@ internal static unsafe class PageTables
     }
 
     /// <summary>Maps a 4 KiB user-space page in <paramref name="pml4"/> with the specified <paramref name="flags"/>.</summary>
+    private static ulong* GetUserPte(PhysicalAddress pml4, ulong addr)
+    {
+        if (pml4.IsZero || addr < (1UL << 39) || addr >= (1UL << 47)) return null;
+
+        ulong* pde = GetPageDirectoryEntry(pml4, addr, createMissing: false);
+        if (pde == null) return null;
+
+        ulong entry = *pde;
+        if ((entry & PresentBit) == 0 || (entry & LargePageBit) != 0) return null;
+        return (ulong*)(entry & AddressMask4Kb) + ((addr >> 12) & 511);
+    }
+
+    /// <summary>True if the user page is present and its frame is owned by the process (anonymous memory, ring, image).</summary>
+    public static bool IsUserOwned(PhysicalAddress pml4, VirtualAddress virtualAddress)
+    {
+        using (Locks.PageTable.Enter())
+        {
+            const ulong want = PresentBit | UserBit | OwnedBit;
+            ulong* pte = GetUserPte(pml4, virtualAddress.Value);
+            return pte != null && (*pte & want) == want;
+        }
+    }
+
+    /// <summary>
+    /// Unmaps one owned user page, shoots down remote TLBs, and hands the frame back to the caller to free.
+    /// Never touches pages that are not owned (shared memory objects, BARs).
+    /// </summary>
+    public static PageResult UnmapUserOwned(PhysicalAddress pml4, VirtualAddress virtualAddress, out PhysicalAddress frame)
+    {
+        frame = PhysicalAddress.Zero;
+        using (Locks.PageTable.Enter())
+        {
+            ulong* pte = GetUserPte(pml4, virtualAddress.Value);
+            if (pte == null || (*pte & PresentBit) == 0) return PageResult.NotMapped;
+            if ((*pte & OwnedBit) == 0) return PageResult.NotOwned;
+
+            frame = new PhysicalAddress(*pte & AddressMask4Kb);
+            *pte = 0;
+            Processor.Invlpg(virtualAddress.Value);
+            ShootdownTlb(pml4, virtualAddress.Value);
+            return PageResult.Ok;
+        }
+    }
+
     public static PageResult MapUser(
         PhysicalAddress pml4,
         VirtualAddress virtualAddress,
