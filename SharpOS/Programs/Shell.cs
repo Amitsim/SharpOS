@@ -2,7 +2,7 @@
 
 using SharpKernel.Abi;
 
-namespace SharpOS.Sh;
+namespace SharpOS.Shell;
 
 internal static unsafe class Program
 {
@@ -30,7 +30,7 @@ internal static unsafe class Program
         s_editor.AppendRedraw(ref buffer);
         Syscall.Print(ref buffer);
     }
-
+    /// <summary>Reads a line of input from the user.</summary>
     private static bool ReadLine()
     {
         s_editor.Begin();

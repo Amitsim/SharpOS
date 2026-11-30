@@ -487,8 +487,7 @@ internal static unsafe class PageTables
         }
     }
 
-    /// <summary>Maps a 4 KiB user-space page in <paramref name="pml4"/> with the specified <paramref name="flags"/>.</summary>
-    private static ulong* GetUserPte(PhysicalAddress pml4, ulong addr)
+    private static ulong* GetUserPageTableEntry(PhysicalAddress pml4, ulong addr)
     {
         if (pml4.IsZero || addr < (1UL << 39) || addr >= (1UL << 47)) return null;
 
@@ -506,7 +505,7 @@ internal static unsafe class PageTables
         using (Locks.PageTable.Enter())
         {
             const ulong want = PresentBit | UserBit | OwnedBit;
-            ulong* pte = GetUserPte(pml4, virtualAddress.Value);
+            ulong* pte = GetUserPageTableEntry(pml4, virtualAddress.Value);
             return pte != null && (*pte & want) == want;
         }
     }
@@ -520,7 +519,7 @@ internal static unsafe class PageTables
         frame = PhysicalAddress.Zero;
         using (Locks.PageTable.Enter())
         {
-            ulong* pte = GetUserPte(pml4, virtualAddress.Value);
+            ulong* pte = GetUserPageTableEntry(pml4, virtualAddress.Value);
             if (pte == null || (*pte & PresentBit) == 0) return PageResult.NotMapped;
             if ((*pte & OwnedBit) == 0) return PageResult.NotOwned;
 
