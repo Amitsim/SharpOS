@@ -33,13 +33,12 @@
         <Compile Remove="Tests\**" />
         <None Include="Tests\**" />
     </ItemGroup>
-
+	
     <PropertyGroup Condition="'$(Configuration)' == 'Test'">
         <TestKitTarget>OS</TestKitTarget>
     </PropertyGroup>
     <Import Project="..\TestKit\build\SharpOS.TestKit.props" Condition="'$(Configuration)' == 'Test'" />
     <ItemGroup Condition="'$(Configuration)' == 'Test'">
-        <ProjectReference Include="..\TestKit\SharpOS.TestKit.csproj"
-                          OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+        <ProjectReference Include="..\TestKit\SharpOS.TestKit.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     </ItemGroup>
 </Project>

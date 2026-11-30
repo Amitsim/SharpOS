@@ -248,7 +248,16 @@ internal static unsafe class Program
             handleCount++;
         }
 
-        int processHandle = Syscall.SpawnProcess(imageHandle, argBlock, writePos, handles, handleCount, ChildProcessQuotaPages);
+        bool isUserTests = Ascii.Equals(name, "usertests") || Ascii.Equals(name, "usertests.elf");
+        if (isUserTests)
+        {
+            handles[handleCount].Slot = (uint)imageHandle;
+            handles[handleCount].RightsMask = HandleRights.Read;
+            handleCount++;
+        }
+
+        ulong quota = isUserTests ? 2048UL : ChildProcessQuotaPages;
+        int processHandle = Syscall.SpawnProcess(imageHandle, argBlock, writePos, handles, handleCount, quota);
         Syscall.Close(imageHandle);
 
         if (processHandle < 0)

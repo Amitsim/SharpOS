@@ -41,7 +41,36 @@ $sharedFiles = @(foreach ($d in $sharedDirs) {
         ForEach-Object { $_.FullName }
 })
 
-# Discover all user-space executables regardless of folder layout
+function Build-Elf([string]$Name, [string]$Label, [string[]]$Files) {
+    $o = Join-Path $obj "$Name.o"
+    $elf = Join-Path $Out "$Name.elf"
+    Remove-Item $o, $elf -ErrorAction SilentlyContinue
+
+    Write-Host "bflat: $Name ($Label)" -ForegroundColor Cyan
+    $compileArgs = @("build", "-c", "--os:linux", "--arch:x64", "--stdlib:zero", "--no-pie", "-Os", "-o", $o) + $sharedFiles + $Files
+    & $bflat @compileArgs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $o)) { throw "bflat failed for $Name" }
+
+    Write-Host "link: $Name.elf" -ForegroundColor Cyan
+    $linkArgs = @(
+        "-flavor", "ld",
+        "-static",
+        "--gc-sections",
+        "--image-base=0x8000400000",
+        "-z", "max-page-size=4096",
+        "-z", "norelro",
+        "-z", "noexecstack",
+        "--build-id=none",
+        "-e", "__managed__Main",
+        "-o", $elf,
+        $o
+    )
+    & $lld @linkArgs
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $elf)) { throw "link failed for $Name" }
+    Write-Host "   ok: pure C# static ET_EXEC" -ForegroundColor Green
+}
+
+# Discover all standalone user-space executables regardless of folder layout
 $appFiles = @(Get-ChildItem $root -Filter *.cs -Recurse | Where-Object {
     $rel = $_.FullName.Substring($root.Length).TrimStart('\', '/')
     $rel -notmatch '^(obj|bin|Shared|Lib|Library)(\\|/)' -and
@@ -54,12 +83,13 @@ $entryFiles = @($appFiles | Where-Object {
 
 $targets = @()
 foreach ($group in ($entryFiles | Group-Object DirectoryName)) {
-    if ($group.Count -eq 1) {
+    $inTests = $group.Name -match '(^|[\\/])Tests([\\/]|$)'
+    if ($group.Count -eq 1 -and -not $inTests) {
         # Folder-grouped driver/service (e.g. Drivers\Virtio, Drivers\Nvme, Services\Fat32)
         $csFiles = @($appFiles | Where-Object { $_.DirectoryName -eq $group.Name } | ForEach-Object { $_.FullName })
         $targets += [pscustomobject]@{ Entry = $group.Group[0]; Files = $csFiles }
     } else {
-        # Multiple standalone programs in one folder (e.g. Programs\Init.cs, Programs\NetTool.cs)
+        # Multiple standalone programs in one folder (e.g. Programs\Init.cs, Programs\NetTool.cs) or standalone Tests\*.cs
         foreach ($ef in $group.Group) {
             $targets += [pscustomobject]@{ Entry = $ef; Files = @($ef.FullName) }
         }
@@ -80,32 +110,28 @@ foreach ($t in $targets) {
     }
     $seenNames[$name] = $t.Entry.FullName
 
-    $o = Join-Path $obj "$name.o"
-    $elf = Join-Path $Out "$name.elf"
-    Remove-Item $o, $elf -ErrorAction SilentlyContinue
+    Build-Elf -Name $name -Label $t.Entry.Name -Files $t.Files
+}
 
-    Write-Host "bflat: $name ($($t.Entry.Name))" -ForegroundColor Cyan
-    $compileArgs = @("build", "-c", "--os:linux", "--arch:x64", "--stdlib:zero", "--no-pie", "-Os", "-o", $o) + $sharedFiles + $t.Files
-    & $bflat @compileArgs
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $o)) { throw "bflat failed for $name" }
+# Build usertests.elf from TestKit tests in Tests\ when Configuration == Test
+if ($Config -eq 'Test') {
+    $slnRoot = Split-Path $root -Parent
+    $testKitCore = @(Get-ChildItem (Join-Path $slnRoot "TestKit\Runtime\Core") -Filter *.cs -Recurse | ForEach-Object { $_.FullName })
+    $testKitOs   = @(Get-ChildItem (Join-Path $slnRoot "TestKit\Runtime\OS")   -Filter *.cs -Recurse | ForEach-Object { $_.FullName })
+    $testKitGen  = @(Get-ChildItem (Join-Path $root "obj\$Config") -Filter *.cs -Recurse -ErrorAction SilentlyContinue |
+                     Where-Object { $_.FullName -match '\\testkit\\' } |
+                     ForEach-Object { $_.FullName })
 
-    Write-Host "link: $name.elf" -ForegroundColor Cyan
-    $linkArgs = @(
-        "-flavor", "ld",
-        "-static",
-        "--gc-sections",
-        "--image-base=0x8000400000",
-        "-z", "max-page-size=4096",
-        "-z", "norelro",
-        "-z", "noexecstack",
-        "--build-id=none",
-        "-e", "__managed__Main",
-        "-o", $elf,
-        $o
-    )
-    & $lld @linkArgs
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $elf)) { throw "link failed for $name" }
-    Write-Host "   ok: pure C# static ET_EXEC" -ForegroundColor Green
+    $userTestFiles = @(Get-ChildItem (Join-Path $root "Tests") -Filter *.cs -Recurse -ErrorAction SilentlyContinue |
+                       Where-Object { (Get-Content $_.FullName -Raw) -notmatch '\bstatic\s+void\s+Main\s*\(' } |
+                       ForEach-Object { $_.FullName })
+
+    if ($userTestFiles.Count -gt 0 -and $testKitGen.Count -gt 0) {
+        if ($seenNames.ContainsKey("usertests")) {
+            throw "Duplicate target name 'usertests' conflicts with $($seenNames['usertests'])"
+        }
+        Build-Elf -Name "usertests" -Label "TestKit OS" -Files ($userTestFiles + $testKitCore + $testKitOs + $testKitGen)
+    }
 }
 
 function Get-FatPartitionOffset([string]$ImagePath) {
@@ -146,7 +172,7 @@ if ($Img -ne "") {
     if (-not (Test-Path $Img)) {
         Write-Host "Creating 64MB disk image at $Img..." -ForegroundColor Yellow
         $wslPath = ToWsl $Img
-        
+
         & wsl dd if=/dev/zero of="$wslPath" bs=1M count=64 status=none
         if ($LASTEXITCODE -ne 0) { throw "Failed to create disk image using WSL dd" }
 

@@ -71,12 +71,15 @@ internal static unsafe class TestPlatform
         byte* raw = stackalloc byte[8];
         var handles = (SpawnHandleEntry*)raw;
         handles[0].Slot = 0;
-        handles[0].RightsMask = (uint)(HandleRights.Read | HandleRights.Lookup);
+        handles[0].RightsMask = HandleRights.Read | HandleRights.Lookup;
 
-        int exe = Syscall.OpenAt(0, self, selfLength);
+        int exe = FindExecutableHandle(self, selfLength, out bool closeExe);
         if (exe < 0) { c->Failures++; Out.Str("        # cannot reopen test executable\n"); return true; }
-        int pid = Syscall.SpawnProcess(exe, args, n, handles, 1);
-        Syscall.Close(exe);
+
+        int pid = Syscall.SpawnProcess(exe, args, n, null, 0, quotaPages: 1024);
+        if (closeExe) 
+            Syscall.Close(exe);
+
         if (pid < 0) { c->Failures++; Out.Str("        # spawn failed\n"); return true; }
 
         HandleInfoRecord info = default;
@@ -108,5 +111,33 @@ internal static unsafe class TestPlatform
             else if (info.Data1 != 0) c->Failures++;
         }
         return !timedOut;
+    }
+
+    private static int FindExecutableHandle(byte* self, int selfLength, out bool closeAfter)
+    {
+        closeAfter = false;
+        HandleInfoRecord info = default;
+
+        // 1. Reuse the executable File/Memory handle directly if the launcher (shell.elf) passed it.
+        for (uint slot = 0; slot < Syscall.HandleCount; slot++)
+        {
+            if (Syscall.HandleInfo((int)slot, &info) == 0 &&
+                (info.Kind == HandleKind.File || info.Kind == HandleKind.Memory))
+            {
+                return (int)slot;
+            }
+        }
+
+        // 2. Otherwise reopen self from a passed Directory handle (init.elf built-in shell).
+        for (uint slot = 0; slot < Syscall.HandleCount; slot++)
+        {
+            if (Syscall.HandleInfo((int)slot, &info) == 0 && info.Kind == HandleKind.Directory)
+            {
+                int opened = Syscall.OpenAt((int)slot, self, selfLength);
+                if (opened >= 0) { closeAfter = true; return opened; }
+            }
+        }
+
+        return -1;
     }
 }

@@ -380,7 +380,7 @@ internal static unsafe class Program
         byte* rawHandles = stackalloc byte[16];
         var handles = (SpawnHandleEntry*)rawHandles;
         handles[0].Slot = RootDirectorySlot;
-        handles[0].RightsMask = (uint)(HandleRights.Read | HandleRights.Lookup);
+        handles[0].RightsMask = HandleRights.Read | HandleRights.Lookup;
 
         int inputSlot = Syscall.OpenInput();
         int handleCount = 1;
@@ -676,7 +676,7 @@ internal static unsafe class Program
         }
 
         byte* commandLine = stackalloc byte[16];
-        Ascii.Copy("sh.elf", commandLine, 16);
+        Ascii.Copy("shell.elf", commandLine, 16);
 
         SpawnHandleEntry entry = new() { Slot = (uint)bootstrapChild, RightsMask = 0 };
         int processHandle = SpawnProcess(commandLine, &entry, 1, ShellQuotaPages);
@@ -690,7 +690,7 @@ internal static unsafe class Program
         }
 
         GrantToChild(bootstrapParent, CapabilityRole.Control, controlClient, HandleRights.None, isOwned: true);
-        GrantToChild(bootstrapParent, CapabilityRole.RootDirectory, RootDirectorySlot, HandleRights.Read | HandleRights.Lookup, isOwned: false);
+        GrantToChild(bootstrapParent, CapabilityRole.RootDirectory, RootDirectorySlot, HandleRights.Read | HandleRights.Lookup | HandleRights.Transfer, isOwned: false);
         ProcessBootstrap.Complete(bootstrapParent);
         Syscall.Close(bootstrapParent);
 
@@ -974,7 +974,7 @@ internal static unsafe class Program
 
         while (true)
         {
-            Syscall.Print("# ");
+            Syscall.Print("$ ");
             ReadCommandLine(lineBuffer, 128);
             if (lineBuffer[0] == 0) continue;
 

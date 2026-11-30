@@ -80,7 +80,7 @@ internal unsafe struct ElfLaunch
     public bool AllowAmbientOpen;
     public Process* Parent;
     public uint* ParentSlots;
-    public uint* ParentMasks;
+    public HandleRights* ParentMasks;
     public ulong Quota;
     public bool Trusted;     // only the kernel's init launcher sets this
 }

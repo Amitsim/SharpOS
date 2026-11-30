@@ -16,5 +16,5 @@ public enum ProcessExitKind : uint
 public struct SpawnHandleEntry
 {
     public uint Slot;
-    public uint RightsMask;
+    public HandleRights RightsMask;
 }

@@ -274,7 +274,7 @@ internal unsafe struct ProcessReference
         }
 
         uint* parentSlots = stackalloc uint[64];
-        uint* parentMasks = stackalloc uint[64];
+        HandleRights* parentMasks = stackalloc HandleRights[64];
         byte* handleKinds = stackalloc byte[64];
 
         if (handleCount != 0)
@@ -308,7 +308,7 @@ internal unsafe struct ProcessReference
                 }
 
                 parentSlots[i] = sourceSlot;
-                parentMasks[i] = rawHandles[i].RightsMask == 0 ? (uint)HandleRights.All : rawHandles[i].RightsMask;
+                parentMasks[i] = rawHandles[i].RightsMask == 0 ? HandleRights.All : rawHandles[i].RightsMask;
                 handleKinds[i] = 3;
             }
         }
