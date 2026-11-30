@@ -140,6 +140,21 @@ internal static unsafe class Syscall
     public static int CreateChannel() =>
         Call(RingOperation.CreateChannel);
 
+    public static KernelResult CreateChannelPair(out int endpoint0, out int endpoint1)
+    {
+        int packed = CreateChannel();
+        if (packed < 0)
+        {
+            endpoint0 = -1;
+            endpoint1 = -1;
+            return (KernelResult)packed;
+        }
+
+        endpoint0 = packed & 0xFFFF;
+        endpoint1 = packed >> 16;
+        return KernelResult.Ok;
+    }
+
     public static int SendChannel(int channelHandle, void* payload, int length, uint messageType, int transferredHandle = -1, uint rightsMask = 0) =>
         Call(RingOperation.SendChannel, (ulong)channelHandle, (ulong)payload, (ulong)length, messageType, transferredHandle < 0 ? 0xFFFFUL : (ulong)transferredHandle, rightsMask);
 

@@ -17,8 +17,8 @@ public static unsafe partial class Shell
         while (true)
         {
             KernelConsole.Write("> ");
-            int n = ReadLine(line, MaxLineLength);
-            Execute(line, n);
+            int length = ReadLineWithCursor(line, MaxLineLength);
+            Execute(line, length);
         }
     }
 
@@ -30,33 +30,67 @@ public static unsafe partial class Shell
         KernelConsole.WriteRaw(buffer);
     }
 
-    private static int ReadLine(char* line, int max)
+    private static int ReadLineWithCursor(char* line, int max)
     {
-        int n = 0;
+        int length = 0;
+        int cursor = 0;
+
         while (true)
         {
-            char c = KernelConsole.ReadKeyBlocking().UnicodeChar;
+            EfiInputKey key = KernelConsole.ReadKeyBlocking();
+            char c = key.UnicodeChar;
+
             if (c == '\r' || c == '\n')
             {
                 KernelConsole.Write("\n");
-                line[n] = '\0';
-                return n;
+                line[length] = '\0';
+                return length;
             }
 
             if (c == '\b')
             {
-                if (n > 0)
+                if (cursor > 0)
                 {
-                    n--;
-                    KernelConsole.Write("\b \b");
+                    for (int i = cursor - 1; i < length - 1; i++) line[i] = line[i + 1];
+                    length--;
+                    cursor--;
+                    KernelConsole.Write("\b");
+                    for (int i = cursor; i < length; i++) PutChar(line[i]);
+                    KernelConsole.Write(" \b");
+                    for (int i = cursor; i < length; i++) KernelConsole.Write("\b");
                 }
                 continue;
             }
 
-            if (c >= ' ' && c <= '~' && n < max - 1)
+            if (key.ScanCode == 0x01) // Left arrow
             {
-                line[n++] = c;
-                PutChar(c);
+                if (cursor > 0) { cursor--; KernelConsole.Write("\b"); }
+                continue;
+            }
+            if (key.ScanCode == 0x02) // Right arrow
+            {
+                if (cursor < length) { PutChar(line[cursor++]); }
+                continue;
+            }
+            if (key.ScanCode == 0x05) // Home
+            {
+                while (cursor > 0) { cursor--; KernelConsole.Write("\b"); }
+                continue;
+            }
+            if (key.ScanCode == 0x06) // End
+            {
+                while (cursor < length) PutChar(line[cursor++]);
+                continue;
+            }
+
+            if (c >= ' ' && c <= '~' && length < max - 1)
+            {
+                for (int i = length; i > cursor; i--) line[i] = line[i - 1];
+                line[cursor] = c;
+                length++;
+                for (int i = cursor; i < length; i++) PutChar(line[i]);
+                cursor++;
+                for (int i = cursor; i < length; i++) KernelConsole.Write("\b");
             }
         }
     }
@@ -71,34 +105,30 @@ public static unsafe partial class Shell
         return true;
     }
 
-    private static void Execute(char* line, int n)
+    private static void Execute(char* line, int length)
     {
-        while (n > 0 && line[n - 1] == ' ') n--;
+        while (length > 0 && line[length - 1] == ' ') length--;
         int start = 0;
-        while (start < n && line[start] == ' ') start++;
+        while (start < length && line[start] == ' ') start++;
 
         char* cmd = line + start;
-        n -= start;
-        if (n == 0) return;
+        length -= start;
+        if (length == 0) return;
 
-        if (Equals(cmd, n, "help")) PrintHelp();
-        else if (Equals(cmd, n, "clear")) KernelConsole.Clear();
-        else if (Equals(cmd, n, "gop")) PrintGopInfo();
-        else if (Equals(cmd, n, "apic")) PrintApicInfo();
-        else if (Equals(cmd, n, "stack")) PrintStackInfo();
-        else if (Equals(cmd, n, "scan")) ScanRawScancodes();
-        else if (Equals(cmd, n, "init")) InitLauncher.Run();
-        else if (Equals(cmd, n, "reboot"))
+        if (Equals(cmd, length, "help")) PrintHelp();
+        else if (Equals(cmd, length, "clear")) KernelConsole.Clear();
+        else if (Equals(cmd, length, "gop")) PrintGopInfo();
+        else if (Equals(cmd, length, "apic")) PrintApicInfo();
+        else if (Equals(cmd, length, "stack")) PrintStackInfo();
+        else if (Equals(cmd, length, "init")) InitLauncher.Run();
+        else if (Equals(cmd, length, "reboot"))
         {
             KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
         }
-        else if (Equals(cmd, n, "shutdown"))
+        else if (Equals(cmd, length, "shutdown"))
         {
             KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Shutdown, 0, 0, null);
         }
-#if KTEST
-        else if (Equals(cmd, n, "ktest")) SharpOS.TestKit.KernelBoot.Run();
-#endif
         else
         {
             KernelConsole.Write("  unknown command (try 'help')\n");
@@ -107,7 +137,7 @@ public static unsafe partial class Shell
 
     private static void PrintHelp()
     {
-        KernelConsole.Write("  help  clear  init  apic  stack  gop  scan  reboot  shutdown\n");
+        KernelConsole.Write("  help  clear  init  apic  stack  gop  reboot  shutdown\n");
     }
 
     private static void PrintGopInfo()
@@ -134,32 +164,6 @@ public static unsafe partial class Shell
         KernelConsole.Write("  format : "); KernelConsole.WriteDecimal(mode->Info->PixelFormat); KernelConsole.Write("\n");
         KernelConsole.Write("  base   : "); KernelConsole.WriteHex(mode->FrameBufferBase); KernelConsole.Write("\n");
         KernelConsole.Write("  size   : "); KernelConsole.WriteHex(mode->FrameBufferSize); KernelConsole.Write("\n");
-    }
-
-    private static void ScanRawScancodes()
-    {
-        if (!BootHandoff.HasBootServicesExited || Keyboard.IsIrqMode)
-        {
-            KernelConsole.Write("  (needs polling mode after exit)\n");
-            return;
-        }
-
-        KernelConsole.Write("  raw scancodes, Esc to quit\n");
-        while (true)
-        {
-            byte status = Processor.ReadPortByte(0x64);
-            if ((status & 1) == 0)
-            {
-                Processor.Pause();
-                continue;
-            }
-
-            byte code = Processor.ReadPortByte(0x60);
-            KernelConsole.Write("  ");
-            KernelConsole.WriteHex(code);
-            KernelConsole.Write((status & 0x20) != 0 ? "  (aux)\n" : "\n");
-            if (code == 0x01) return;
-        }
     }
 
     private static void PrintApicInfo()

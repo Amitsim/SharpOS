@@ -15,7 +15,7 @@ namespace SharpKernel.Processes;
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct ProcessReference
 {
-    public const uint MaxProcesses = 32;
+    public const uint MaxProcesses = 64;
     public const ulong DefaultChildQuota = 2048;
     public const ulong MinChildQuota = 64;
 
@@ -192,9 +192,16 @@ internal unsafe struct ProcessReference
             return (int)KernelResult.Invalid;
         }
 
-        if (!process->Handles.TryGet(entry.Arg0, HandleKind.File, HandleRights.Read, out Handle* executableHandle, out KernelResult error))
+        if (!process->Handles.TryGet(entry.Arg0, HandleRights.Read, out Handle* executableHandle, out KernelResult error))
         {
             return (int)error;
+        }
+
+        bool isMemory = executableHandle->IsKind(HandleKind.Memory);
+        if (!isMemory && !executableHandle->IsKind(HandleKind.File)) return (int)KernelResult.WrongType;
+        if (isMemory && (executableHandle->AsMemory()->IsMmio || executableHandle->AsMemory()->IsSurface))
+        {
+            return (int)KernelResult.WrongType;
         }
 
         ulong argBlockLength = entry.Arg2;

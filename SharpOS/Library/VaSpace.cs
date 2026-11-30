@@ -1,8 +1,4 @@
-// Process-wide virtual address manager for the user map range. Replaces the hand-picked "1 << 36" slices.
-//
-// The arena starts above every legacy fixed slice (MapRangeStart + 2^40), so code that still maps at fixed
-// addresses keeps working while you migrate it. The allocator's range table lives in one bootstrap page that is
-// itself mapped anonymously at the arena start.
+// Process-wide virtual address manager for the user map range.
 
 using SharpKernel.Abi;
 
@@ -22,7 +18,7 @@ public static unsafe class VaSpace
         if (s_ready) return true;
         if (Syscall.MapAnonymous(ArenaStart, 1, writable: true) < 0) return false;
 
-        s_allocator.Initialize(ArenaStart + 4096, ArenaEnd, (VaRange*)ArenaStart, TableCapacity);
+        s_allocator.Initialize(ArenaStart + 4096, ArenaEnd, (VirtualAddressRange*)ArenaStart, TableCapacity);
         s_ready = true;
         return true;
     }

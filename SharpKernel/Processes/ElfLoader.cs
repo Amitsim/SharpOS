@@ -126,7 +126,12 @@ internal static unsafe class ElfLoader
         processRef = null;
         error = ElfError.None;
 
-        Handle* file = launch.ExecutableHandle;
+        if (!ElfImage.TryCreate(launch.ExecutableHandle, out ElfImage image))
+        {
+            error = ElfError.CannotOpenFile;
+            return 0;
+        }
+        ElfImage* file = &image;
 
         // ---- ELF Header ----
         byte* elfHeader = stackalloc byte[64];
@@ -247,6 +252,7 @@ internal static unsafe class ElfLoader
 
         process->AllowAmbientOpen = launch.AllowAmbientOpen;
         process->IsTrusted = launch.Trusted;
+        if (launch.Trusted) process->PageQuota = Process.DefaultQuotaPages * 2;   // 128 MiB
 
         if (launch.Parent != null)
         {
@@ -423,21 +429,8 @@ internal static unsafe class ElfLoader
         process->Destroy();
     }
 
-    private static bool ReadExact(Handle* file, ulong fileOffset, byte* destination, uint length)
-    {
-        if (length == 0) return true;
-        if (fileOffset > 0x7FFFFFFF) return false;
-        if (InitrdFiles.SeekTo(file, (long)fileOffset, 0) < 0) return false;
-
-        uint bytesDone = 0;
-        while (bytesDone < length)
-        {
-            int got = InitrdFiles.ReadKernelBuffer(file, destination + bytesDone, length - bytesDone);
-            if (got <= 0) return false;
-            bytesDone += (uint)got;
-        }
-        return true;
-    }
+    private static bool ReadExact(ElfImage* file, ulong fileOffset, byte* destination, uint length) =>
+        length == 0 || file->Read(fileOffset, destination, length);
 
     private static bool GetLoadRange(byte* ph, out ulong low, out ulong high)
     {

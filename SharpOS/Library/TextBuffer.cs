@@ -1,4 +1,4 @@
-namespace SharpKernel.Abi;
+namespace SharpOS;
 
 public unsafe struct TextBuffer
 {
@@ -16,9 +16,9 @@ public unsafe struct TextBuffer
         if (capacity > 0) storage[0] = 0;
     }
 
-    public byte* Data => _data;
-    public int Length => _length;
-    public bool Truncated => _truncated;
+    public readonly byte* Data => _data;
+    public readonly int Length => _length;
+    public readonly bool Truncated => _truncated;
 
     public void Clear()
     {
@@ -58,7 +58,7 @@ public unsafe struct TextBuffer
         if (value < 0)
         {
             AppendChar((byte)'-');
-            AppendUInt((ulong)(-(value + 1)) + 1);   // safe for long.MinValue
+            AppendUInt((ulong)(-(value + 1)) + 1);
         }
         else
         {
@@ -66,7 +66,6 @@ public unsafe struct TextBuffer
         }
     }
 
-    /// <summary>Appends 0x-prefixed uppercase hex. <paramref name="digits"/> = 0 means minimal width.</summary>
     public void AppendHex(ulong value, int digits = 0)
     {
         Append("0x");
@@ -84,7 +83,6 @@ public unsafe struct TextBuffer
         }
     }
 
-    /// <summary>Right-aligns a decimal number in <paramref name="width"/> columns.</summary>
     public void AppendPadded(ulong value, int width)
     {
         int digits = 1;

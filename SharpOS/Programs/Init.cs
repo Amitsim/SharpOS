@@ -27,6 +27,21 @@ internal static unsafe class Program
     private static bool s_isSupervising;
     private static int s_supervisionFailures;
 
+    private const int MaxXhci = 4;
+    private const ulong ShellQuotaPages = 6144;     // sh reserves 512 per running tool, plus its own images and heap
+
+    private static ServiceRegistry s_registry;
+    private static int s_controlChannel = -1;
+    private static int s_shellHandle = -1;
+    private static ulong s_shellStartTicks;
+    private static int s_shellFailures;
+    private static bool s_isSessionBroken;
+    private static int s_inputSink = -1;
+    private static int* s_xhciHandles;
+    private static int s_xhciFailures;
+    private static int s_netDevIndex;
+    private static int s_netFailures;
+
     private static uint ReadKey()
     {
         ChannelMessageRecord record = default;
@@ -44,16 +59,13 @@ internal static unsafe class Program
                 s_hasInput = true;
             }
 
-            if (s_isSupervising)
+            ulong supervised = SupervisionMask();
+            if (supervised != 0)
             {
-                ulong mask = 1UL << (int)s_inputSlot;
-                if (s_blkdPid >= 0) mask |= 1UL << s_blkdPid;
-                if (s_fatdPid >= 0) mask |= 1UL << s_fatdPid;
-
-                int readySlot = Syscall.WaitAny(mask);
-                if (readySlot == s_blkdPid || readySlot == s_fatdPid)
+                int readySlot = Syscall.WaitAny((1UL << (int)s_inputSlot) | supervised);
+                if (readySlot >= 0 && readySlot != (int)s_inputSlot)
                 {
-                    CheckSupervisor();
+                    SuperviseAll();
                     continue;
                 }
             }
@@ -530,31 +542,285 @@ internal static unsafe class Program
 
     private const uint XhciClassCode = 0x0C0330;
 
+    private static void InitializeState()
+    {
+        ServiceEntry* storage = (ServiceEntry*)Heap.AllocateZeroed(ServiceRegistry.Capacity, (ulong)sizeof(ServiceEntry));
+        s_registry.Initialize(storage);
+
+        s_xhciHandles = (int*)Heap.Allocate(MaxXhci * sizeof(int));
+        for (int i = 0; i < MaxXhci; i++) s_xhciHandles[i] = -1;
+    }
+
+    private static void SyncRegistry()
+    {
+        SyncService("fs", s_fsMaster, ServiceKind.FileSystem);
+        SyncService("net", s_netMaster, ServiceKind.Network);
+        SyncService("sock", s_sockMaster, ServiceKind.Socket);
+    }
+
+    private static void SyncService(string name, int masterHandle, ServiceKind kind)
+    {
+        if (masterHandle >= 0) s_registry.Register(name, masterHandle, kind);
+        else s_registry.Unregister(name);
+    }
+
+    private static KernelResult ConnectService(byte* name, out int channel)
+    {
+        channel = -1;
+        if (!s_registry.Find(name, out int masterHandle, out ServiceKind kind)) return KernelResult.NotFound;
+
+        return kind switch
+        {
+            ServiceKind.FileSystem => (KernelResult)FileSystemClient.Connect(masterHandle, out channel),
+            ServiceKind.Network => NetworkClient.Connect(masterHandle, out channel),
+            _ => SocketClient.Connect(masterHandle, out channel),
+        };
+    }
+
+    private static KernelResult ExecuteAdminCommand(byte* line)
+    {
+        if (Ascii.Equals(line, "devs")) CommandDevices();
+        else if (Ascii.Equals(line, "stackdown")) TeardownStack();
+        else if (Ascii.StartsWith(line, "stack ")) CommandStack(line + 6);
+        else if (Ascii.Equals(line, "netup")) { s_netFailures = 0; CommandNetUp(line + 5); }
+        else if (Ascii.StartsWith(line, "netup ")) { s_netFailures = 0; CommandNetUp(line + 6); }
+        else if (Ascii.Equals(line, "netdown")) CommandNetDown();
+        else if (Ascii.Equals(line, "netrestart")) CommandNetRestart();
+        else if (Ascii.StartsWith(line, "parts ")) CommandPartitionList(line + 6);
+        else return KernelResult.NotFound;
+        return KernelResult.Ok;
+    }
+
+    private static void SendControlReply(ControlOperation operation, uint tag, int status, ulong arg0, ulong arg1, int handle)
+    {
+        ControlReply reply = new() { Tag = tag, Status = status, Arg0 = arg0, Arg1 = arg1 };
+        int rc = Syscall.SendChannel(s_controlChannel, &reply, sizeof(ControlReply), (uint)operation | ChannelRpc.ReplyFlag, handle);
+        if (rc < 0 && handle >= 0) Syscall.Close(handle);
+    }
+
+    private static void HandleControlRequest(ControlOperation operation, ControlRequest* request)
+    {
+        request->Text[31] = 0;
+
+        switch (operation)
+        {
+            case ControlOperation.Connect:
+            {
+                KernelResult status = ConnectService(request->Text, out int channel);
+                SendControlReply(operation, request->Tag, (int)status, 0, 0, status == KernelResult.Ok ? channel : -1);
+                break;
+            }
+            case ControlOperation.AcquireInput:
+            {
+                int inputHandle = Syscall.OpenInput();
+                SendControlReply(operation, request->Tag, inputHandle < 0 ? inputHandle : 0, 0, 0, inputHandle);
+                break;
+            }
+            case ControlOperation.ExecuteAdmin:
+                SendControlReply(operation, request->Tag, (int)ExecuteAdminCommand(request->Text), 0, 0, -1);
+                break;
+
+            case ControlOperation.ListService:
+            {
+                byte* name = stackalloc byte[16];
+                if (s_registry.TryGetNth(request->Arg0, name, out ServiceKind kind, out _))
+                    SendControlReply(operation, request->Tag, (int)kind, *(ulong*)name, *(ulong*)(name + 8), -1);
+                else
+                    SendControlReply(operation, request->Tag, (int)KernelResult.NotFound, 0, 0, -1);
+                break;
+            }
+            default:
+                SendControlReply(operation, request->Tag, (int)KernelResult.Invalid, 0, 0, -1);
+                break;
+        }
+    }
+
+    private static void ServeControl()
+    {
+        SyncRegistry();
+
+        ChannelMessageRecord record = default;
+        for (int budget = 0; budget < 8; budget++)
+        {
+            int status = Syscall.ReceiveChannel(s_controlChannel, &record);
+            if (status == 0) return;
+            if (status < 0) { Syscall.Sleep(1); return; }
+
+            if (record.HandleSlot >= 0) Syscall.Close(record.HandleSlot);
+            if (record.Length < (uint)sizeof(ControlRequest)) continue;
+
+            ControlRequest request = *(ControlRequest*)record.Data;
+            HandleControlRequest((ControlOperation)record.Type, &request);
+        }
+    }
+
+    private static void GrantToChild(int bootstrapChannel, string roleName, int handle, HandleRights rightsMask, bool isOwned)
+    {
+        if (ProcessBootstrap.GrantCapability(bootstrapChannel, roleName, handle, rightsMask) != KernelResult.Ok && isOwned)
+        {
+            Syscall.Close(handle);
+        }
+    }
+
+    private static int LaunchShell()
+    {
+        if (Syscall.CreateChannelPair(out int bootstrapParent, out int bootstrapChild) != KernelResult.Ok)
+        {
+            return (int)KernelResult.Busy;
+        }
+        if (Syscall.CreateChannelPair(out int controlServer, out int controlClient) != KernelResult.Ok)
+        {
+            Syscall.Close(bootstrapParent);
+            Syscall.Close(bootstrapChild);
+            return (int)KernelResult.Busy;
+        }
+
+        byte* commandLine = stackalloc byte[16];
+        Ascii.Copy("sh.elf", commandLine, 16);
+
+        SpawnHandleEntry entry = new() { Slot = (uint)bootstrapChild, RightsMask = 0 };
+        int processHandle = SpawnProcess(commandLine, &entry, 1, ShellQuotaPages);
+        if (processHandle < 0)
+        {
+            Syscall.Close(bootstrapParent);
+            Syscall.Close(bootstrapChild);
+            Syscall.Close(controlServer);
+            Syscall.Close(controlClient);
+            return processHandle;
+        }
+
+        GrantToChild(bootstrapParent, CapabilityRole.Control, controlClient, HandleRights.None, isOwned: true);
+        GrantToChild(bootstrapParent, CapabilityRole.RootDirectory, RootDirectorySlot, HandleRights.Read | HandleRights.Lookup, isOwned: false);
+        ProcessBootstrap.Complete(bootstrapParent);
+        Syscall.Close(bootstrapParent);
+
+        s_controlChannel = controlServer;
+        s_shellHandle = processHandle;
+        s_shellStartTicks = Deadline.CurrentTicks;
+        return 0;
+    }
+
+    private static void AddSlot(ref ulong mask, int slot)
+    {
+        if (slot >= 0 && slot < 64) mask |= 1UL << slot;
+    }
+
+    private static ulong SupervisionMask()
+    {
+        ulong mask = 0;
+        if (s_isSupervising) { AddSlot(ref mask, s_blkdPid); AddSlot(ref mask, s_fatdPid); }
+        AddSlot(ref mask, s_netdPid);
+        AddSlot(ref mask, s_netstackPid);
+        AddSlot(ref mask, s_shellHandle);
+        if (s_xhciHandles != null) for (int n = 0; n < MaxXhci; n++) AddSlot(ref mask, s_xhciHandles[n]);
+        return mask;
+    }
+
+    private static void SuperviseAll()
+    {
+        if (s_isSupervising) CheckSupervisor();
+        CheckNetwork();
+        CheckUsb();
+        CheckShell();
+    }
+
+    private static void CheckNetwork()
+    {
+        bool netdDead = IsProcessDead(s_netdPid);
+        bool stackDead = IsProcessDead(s_netstackPid);
+        if (!netdDead && !stackDead) return;
+
+        if (s_netFailures >= 3)
+        {
+            Syscall.Print("supervisor: giving up on the network after 3 restart failures\n");
+            CommandNetDown();
+            return;
+        }
+
+        s_netFailures++;
+        if (netdDead)
+        {
+            Syscall.Print("supervisor: netd died, restarting the network\n");
+            int device = s_netDevIndex;
+            CommandNetDown();
+
+            byte* arg = stackalloc byte[12];
+            TextBuffer text = new TextBuffer(arg, 12);
+            text.AppendUInt((uint)device);
+            CommandNetUp(arg);
+        }
+        else
+        {
+            Syscall.Print("supervisor: netstack died, restarting it\n");
+            CommandNetRestart();
+        }
+    }
+
+    private static int LaunchXhci(uint index)
+    {
+        int dev = Syscall.OpenDevice(XhciClassCode, index);
+        if (dev < 0) return dev;
+
+        int processHandle = SpawnWithHandles("xhcid.elf", dev, s_inputSink);
+        if (processHandle < 0) { Syscall.Close(dev); return processHandle; }
+
+        s_xhciHandles[index] = processHandle;
+        return 0;
+    }
+
     private static void LaunchUsbDrivers()
     {
-        int sink = Syscall.OpenInputSink();
-        if (sink < 0)
+        s_inputSink = Syscall.OpenInputSink();
+        if (s_inputSink < 0)
         {
             Syscall.Print("init: input sink unavailable, no USB keyboard\n");
             return;
         }
 
-        for (uint n = 0; n < 4; n++)
+        for (uint n = 0; n < MaxXhci; n++)
         {
-            int dev = Syscall.OpenDevice(XhciClassCode, n);
-            if (dev < 0) break;
-
-            int pid = SpawnWithHandles("xhcid.elf", dev, sink); // sink is copied; device is moved
-            if (pid < 0)
-            {
-                Syscall.Close(dev);
-                continue;
-            }
-
-            Syscall.Close(pid); // fire and forget; the process keeps running
+            if (LaunchXhci(n) == (int)KernelResult.NotFound) break;
         }
+    }
 
-        Syscall.Close(sink);
+    private static void CheckUsb()
+    {
+        if (s_xhciHandles == null) return;
+        for (uint n = 0; n < MaxXhci; n++)
+        {
+            int processHandle = s_xhciHandles[n];
+            if (processHandle < 0 || !IsProcessDead(processHandle)) continue;
+
+            Syscall.Close(processHandle);
+            s_xhciHandles[n] = -1;
+            if (s_xhciFailures++ >= 3) { Syscall.Print("supervisor: xhcid keeps dying, leaving it down\n"); continue; }
+
+            Syscall.Print("supervisor: xhcid died, restarting it\n");
+            Syscall.Sleep(100);
+            LaunchXhci(n);
+        }
+    }
+
+    private static void CheckShell()
+    {
+        if (s_shellHandle < 0 || !IsProcessDead(s_shellHandle)) return;
+
+        HandleInfoRecord info = default;
+        Syscall.HandleInfo(s_shellHandle, &info);
+        bool cleanExit = info.Data0 == (uint)ProcessExitKind.Exited && info.Data1 == 0;
+
+        Syscall.Close(s_shellHandle);
+        s_shellHandle = -1;
+        if (s_controlChannel >= 0) { Syscall.Close(s_controlChannel); s_controlChannel = -1; }
+
+        if (cleanExit) { Syscall.Print("init: shell exited\n"); Syscall.Exit(0); }
+
+        if (Deadline.CurrentTicks - s_shellStartTicks > 300) s_shellFailures = 0;
+        if (++s_shellFailures > 5) { s_isSessionBroken = true; return; }
+
+        Syscall.Print("init: shell died, restarting\n");
+        Syscall.Sleep(200);
+        if (LaunchShell() < 0) s_isSessionBroken = true;
     }
 
     private static void CommandNet(byte* args)
@@ -647,6 +913,7 @@ internal static unsafe class Program
 
         s_netMaster = m0;
         s_netdPid = netd;
+        s_netDevIndex = (int)devIndex;
 
         if (LaunchNetStack() < 0)
         {
@@ -701,10 +968,8 @@ internal static unsafe class Program
         WaitAndReportExit(pid);
     }
 
-    private static void Main()
+    private static void RunBuiltinShell()
     {
-        Syscall.Print("init: online, type help for available commands\n");
-        LaunchUsbDrivers();
         byte* lineBuffer = stackalloc byte[128];
 
         while (true)
@@ -741,5 +1006,38 @@ internal static unsafe class Program
                 Syscall.Print("\n");
             }
         }
+    }
+    private static void RunSession()
+    {
+        while (true)
+        {
+            if (s_isSessionBroken)
+            {
+                Syscall.Print("init: shell unavailable, built-in console\n");
+                RunBuiltinShell();
+                return;
+            }
+
+            ulong mask = SupervisionMask();
+            AddSlot(ref mask, s_controlChannel);
+
+            int ready = Syscall.WaitAny(mask);
+            if (ready < 0) { Syscall.Sleep(20); continue; }
+
+            if (ready == s_controlChannel) ServeControl();
+            SuperviseAll();       // always: a dead shell also leaves its ctl channel "ready" forever
+        }
+    }
+
+    private static void Main()
+    {
+        Syscall.Print("init: online\n");
+        InitializeState();
+        LaunchUsbDrivers();
+
+        if (LaunchShell() >= 0) { RunSession(); return; }
+
+        Syscall.Print("init: no sh.elf, built-in console (type help)\n");
+        RunBuiltinShell();
     }
 }

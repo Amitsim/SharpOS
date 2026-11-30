@@ -1,11 +1,7 @@
-// First-fit boundary-tag heap with an explicit doubly linked free list. Pure logic over caller-supplied regions.
-//
-// Block:  [ size | inUse (8) | previousBlockSize (8) | payload... ]   payload is 16-byte aligned, min block 32.
-// Region: [ block ... block ][ sentinel header: size 0, in use ]      the sentinel stops coalescing at the end;
-//         the first block has previousBlockSize 0 and stops it at the start.
-// Not thread safe (user processes have one thread today).
+// First-fit boundary-tag heap with an explicit doubly linked free list.
+// Block: [ size | inUse (8) | previousBlockSize (8) | payload... ]
 
-namespace SharpKernel.Abi;
+namespace SharpOS;
 
 public unsafe struct FreeListHeap
 {
@@ -28,7 +24,6 @@ public unsafe struct FreeListHeap
     public ulong InvalidFreeCount { get; private set; }
     public uint RegionCount { get; private set; }
 
-    /// <summary>Donates memory to the heap. Regions need not be adjacent.</summary>
     public bool AddRegion(void* start, ulong size)
     {
         if (!Align(start, ref size, out ulong begin)) return false;
@@ -70,7 +65,7 @@ public unsafe struct FreeListHeap
                 ulong tailSize = blockSize - need;
                 ((ulong*)tail)[0] = tailSize;
                 ((ulong*)tail)[1] = need;
-                ((ulong*)(tail + tailSize))[1] = tailSize;   // block after the tail (or the sentinel)
+                ((ulong*)(tail + tailSize))[1] = tailSize;
                 Link((FreeNode*)(tail + HeaderSize));
                 blockSize = need;
             }
@@ -111,7 +106,7 @@ public unsafe struct FreeListHeap
             if ((previousHeader[0] & InUse) == 0)
             {
                 Unlink((FreeNode*)((byte*)previousHeader + HeaderSize));
-                header[0] = 0;                      // stale header must never look "in use" again (double-free detection)
+                header[0] = 0;
                 size += previousSize;
                 block = (byte*)previousHeader;
                 header = previousHeader;
@@ -127,7 +122,6 @@ public unsafe struct FreeListHeap
     public static ulong GetPayloadSize(void* pointer) =>
         (((ulong*)((byte*)pointer - HeaderSize))[0] & ~InUse) - HeaderSize;
 
-    /// <summary>Grows by allocate-copy-free; shrinking keeps the block. Returns null (original untouched) on failure.</summary>
     public void* Reallocate(void* pointer, ulong newSize)
     {
         if (pointer == null) return Allocate(newSize);
@@ -148,9 +142,9 @@ public unsafe struct FreeListHeap
 
     public readonly uint FreeBlockCount()
     {
-        uint n = 0;
-        for (FreeNode* node = _head; node != null; node = node->Next) n++;
-        return n;
+        uint count = 0;
+        for (FreeNode* node = _head; node != null; node = node->Next) count++;
+        return count;
     }
 
     public readonly ulong LargestFreeBlock()
@@ -162,36 +156,6 @@ public unsafe struct FreeListHeap
             if (payload > best) best = payload;
         }
         return best;
-    }
-
-    /// <summary>Walks one region (same arguments as <see cref="AddRegion"/>) and checks every boundary-tag invariant.</summary>
-    public static bool VerifyRegion(void* start, ulong size)
-    {
-        if (!Align(start, ref size, out ulong begin)) return false;
-
-        byte* cursor = (byte*)begin;
-        byte* end = cursor + size - HeaderSize;
-        ulong expectedPrevious = 0;
-        bool previousFree = false;
-
-        while (cursor < end)
-        {
-            ulong* header = (ulong*)cursor;
-            ulong blockSize = header[0] & ~InUse;
-            bool free = (header[0] & InUse) == 0;
-
-            if (blockSize < MinBlockSize || (blockSize & 15) != 0 || blockSize > (ulong)(end - cursor)) return false;
-            if (header[1] != expectedPrevious) return false;
-            if (free && previousFree) return false;     // two adjacent free blocks: coalescing missed
-
-            expectedPrevious = blockSize;
-            previousFree = free;
-            cursor += blockSize;
-        }
-
-        if (cursor != end) return false;
-        ulong* sentinel = (ulong*)end;
-        return sentinel[0] == InUse && sentinel[1] == expectedPrevious;
     }
 
     private static bool Align(void* start, ref ulong size, out ulong begin)
