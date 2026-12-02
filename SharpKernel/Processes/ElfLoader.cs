@@ -6,6 +6,7 @@
 //   StackLow .. StackTop     64 KiB stack (RW + NX, guard page below)
 //   SystemVa ..              Shared stub / rings / info page
 
+using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 using SharpKernel.Cpu;
 using SharpKernel.FileSystem;
@@ -64,6 +65,61 @@ public static class ElfErrorExtensions
         ElfError.TlsSegmentInvalid => "TLS segment too large or misaligned",
         _ => "unknown error",
     };
+}
+
+[StructLayout(LayoutKind.Sequential, Size = 64)]
+internal struct Elf64Header
+{
+    public uint Magic;                    // 0x464C457Fu ("\x7FELF")
+    public byte Class;                    // 2 = ELFCLASS64
+    public byte Data;                     // 1 = ELFDATA2LSB
+    public byte Version;                  // 1 = EV_CURRENT
+    public byte OsAbi;
+    public ulong AbiPadding;
+    public ushort Type;                   // 2 = ET_EXEC
+    public ushort Machine;                // 0x3E = EM_X86_64
+    public uint ElfVersion;
+    public ulong EntryPoint;
+    public ulong ProgramHeaderOffset;
+    public ulong SectionHeaderOffset;
+    public uint Flags;
+    public ushort HeaderSize;
+    public ushort ProgramHeaderEntrySize;
+    public ushort ProgramHeaderCount;
+    public ushort SectionHeaderEntrySize;
+    public ushort SectionHeaderCount;
+    public ushort StringTableIndex;
+
+    public readonly bool IsElf64LittleEndian =>
+        Magic == 0x464C457Fu && Class == 2 && Data == 1 && Version == 1;
+
+    public readonly bool IsX64Executable =>
+        Type == 2 && Machine == 0x3E;
+}
+
+[StructLayout(LayoutKind.Sequential, Size = 56)]
+internal struct Elf64ProgramHeader
+{
+    public const uint TypeLoad    = 1;
+    public const uint TypeDynamic = 2;
+    public const uint TypeInterp  = 3;
+    public const uint TypeTls     = 7;
+
+    public const uint FlagExec    = 1;
+    public const uint FlagWrite   = 2;
+
+    public uint Type;
+    public uint Flags;
+    public ulong FileOffset;
+    public ulong VirtualAddress;
+    public ulong PhysicalAddress;
+    public ulong FileSize;
+    public ulong MemorySize;
+    public ulong Alignment;
+
+    public readonly bool IsLoad => Type == TypeLoad;
+    public readonly bool IsWritable => (Flags & FlagWrite) != 0;
+    public readonly bool IsExecutable => (Flags & FlagExec) != 0;
 }
 
 internal unsafe struct ElfLaunch
@@ -134,41 +190,36 @@ internal static unsafe class ElfLoader
         ElfImage* file = &image;
 
         // ---- ELF Header ----
-        byte* elfHeader = stackalloc byte[64];
-        if (file->Size < 64) { error = ElfError.NotStaticElf64; return 0; }
-        if (!ReadExact(file, 0, elfHeader, 64)) { error = ElfError.FileReadFailed; return 0; }
+        Elf64Header elfHeader = default;
+        if (file->Size < (ulong)sizeof(Elf64Header)) { error = ElfError.NotStaticElf64; return 0; }
+        if (!ReadExact(file, 0, (byte*)&elfHeader, (uint)sizeof(Elf64Header))) { error = ElfError.FileReadFailed; return 0; }
 
-        if (*(uint*)elfHeader != 0x464C457Fu || elfHeader[4] != 2 || elfHeader[5] != 1 || elfHeader[6] != 1)
+        if (!elfHeader.IsElf64LittleEndian || !elfHeader.IsX64Executable)
         {
             error = ElfError.NotStaticElf64;
             return 0;
         }
 
-        if (*(ushort*)(elfHeader + 16) != 2 || *(ushort*)(elfHeader + 18) != 0x3E)
-        {
-            error = ElfError.NotStaticElf64;
-            return 0;
-        }
+        ulong entryPoint = elfHeader.EntryPoint;
+        ulong phOffset = elfHeader.ProgramHeaderOffset;
+        uint phEntrySize = elfHeader.ProgramHeaderEntrySize;
+        uint phCount = elfHeader.ProgramHeaderCount;
 
-        ulong entryPoint = *(ulong*)(elfHeader + 24);
-        ulong phOffset = *(ulong*)(elfHeader + 32);
-        uint phEntrySize = *(ushort*)(elfHeader + 54);
-        uint phCount = *(ushort*)(elfHeader + 56);
-
-        if (phEntrySize != 56 || phCount == 0 || phCount > MaxProgramHeaders)
+        if (phEntrySize != (uint)sizeof(Elf64ProgramHeader) || phCount == 0 || phCount > MaxProgramHeaders)
         {
             error = ElfError.BadProgramHeaderTable;
             return 0;
         }
 
-        if (phOffset > file->Size || phOffset + (ulong)phCount * 56 > file->Size)
+        if (phOffset > file->Size || phOffset + (ulong)phCount * (ulong)sizeof(Elf64ProgramHeader) > file->Size)
         {
             error = ElfError.BadProgramHeaderTable;
             return 0;
         }
 
-        byte* phTable = stackalloc byte[(int)(MaxProgramHeaders * 56)];
-        if (!ReadExact(file, phOffset, phTable, phCount * 56))
+        byte* rawPhTable = stackalloc byte[(int)MaxProgramHeaders * sizeof(Elf64ProgramHeader)];
+        var phTable = (Elf64ProgramHeader*)rawPhTable;
+        if (!ReadExact(file, phOffset, (byte*)phTable, phCount * (uint)sizeof(Elf64ProgramHeader)))
         {
             error = ElfError.FileReadFailed;
             return 0;
@@ -183,48 +234,44 @@ internal static unsafe class ElfLoader
 
         for (uint i = 0; i < phCount; i++)
         {
-            byte* ph = phTable + i * 56;
-            uint type = *(uint*)ph;
-            if (type == 2 || type == 3) { error = ElfError.NotStaticElf64; return 0; } // PT_DYNAMIC / PT_INTERP
-
-            if (type == 7) // PT_TLS
+            Elf64ProgramHeader* ph = phTable + i;
+            if (ph->Type == Elf64ProgramHeader.TypeDynamic || ph->Type == Elf64ProgramHeader.TypeInterp)
             {
-                ulong toff = *(ulong*)(ph + 8);
-                ulong tfsz = *(ulong*)(ph + 32);
-                ulong tmsz = *(ulong*)(ph + 40);
-                ulong tal = *(ulong*)(ph + 48);
+                error = ElfError.NotStaticElf64;
+                return 0;
+            }
 
+            if (ph->Type == Elf64ProgramHeader.TypeTls)
+            {
                 if (hasTls) { error = ElfError.BadProgramHeaderTable; return 0; }
-                if (tmsz < tfsz || tmsz > (TlsPages - 1) * 4096) { error = ElfError.TlsSegmentInvalid; return 0; }
-                if (tal > 4096 || (tal & (tal - 1)) != 0) { error = ElfError.TlsSegmentInvalid; return 0; }
-                if (toff > file->Size || tfsz > file->Size - toff) { error = ElfError.BadProgramHeaderTable; return 0; }
+                if (ph->MemorySize < ph->FileSize || ph->MemorySize > (TlsPages - 1) * 4096) { error = ElfError.TlsSegmentInvalid; return 0; }
+                if (ph->Alignment > 4096 || (ph->Alignment & (ph->Alignment - 1)) != 0) { error = ElfError.TlsSegmentInvalid; return 0; }
+                if (ph->FileOffset > file->Size || ph->FileSize > file->Size - ph->FileOffset) { error = ElfError.BadProgramHeaderTable; return 0; }
 
                 hasTls = true;
-                tlsOffset = toff;
-                tlsFileSize = tfsz;
-                tlsMemSize = tmsz;
-                tlsAlignment = tal == 0 ? 1 : tal;
+                tlsOffset = ph->FileOffset;
+                tlsFileSize = ph->FileSize;
+                tlsMemSize = ph->MemorySize;
+                tlsAlignment = ph->Alignment == 0 ? 1 : ph->Alignment;
                 continue;
             }
 
-            if (type != 1) continue; // PT_LOAD only
+            if (!ph->IsLoad) continue;
 
-            uint flags = *(uint*)(ph + 4);
-            ulong pOff = *(ulong*)(ph + 8);
-            ulong vAddr = *(ulong*)(ph + 16);
-            ulong fSize = *(ulong*)(ph + 32);
-            ulong mSize = *(ulong*)(ph + 40);
-
-            if (mSize < fSize) { error = ElfError.BadProgramHeaderTable; return 0; }
-            if (mSize == 0) continue;
-            if (pOff > file->Size || fSize > file->Size - pOff) { error = ElfError.BadProgramHeaderTable; return 0; }
-            if (vAddr < ImageLow || vAddr >= ImageHigh || mSize > ImageHigh - vAddr) { error = ElfError.SegmentOutsideUserArea; return 0; }
-            if ((flags & 3) == 3) { error = ElfError.SegmentWritableAndExecutable; return 0; }
+            if (ph->MemorySize < ph->FileSize) { error = ElfError.BadProgramHeaderTable; return 0; }
+            if (ph->MemorySize == 0) continue;
+            if (ph->FileOffset > file->Size || ph->FileSize > file->Size - ph->FileOffset) { error = ElfError.BadProgramHeaderTable; return 0; }
+            if (ph->VirtualAddress < ImageLow || ph->VirtualAddress >= ImageHigh || ph->MemorySize > ImageHigh - ph->VirtualAddress)
+            {
+                error = ElfError.SegmentOutsideUserArea;
+                return 0;
+            }
+            if (ph->IsWritable && ph->IsExecutable) { error = ElfError.SegmentWritableAndExecutable; return 0; }
 
             GetLoadRange(ph, out ulong lo, out ulong hi);
             for (uint j = 0; j < i; j++)
             {
-                if (GetLoadRange(phTable + j * 56, out ulong prevLo, out ulong prevHi) && lo < prevHi && prevLo < hi)
+                if (GetLoadRange(phTable + j, out ulong prevLo, out ulong prevHi) && lo < prevHi && prevLo < hi)
                 {
                     error = ElfError.SegmentsOverlapOrSharePage;
                     return 0;
@@ -233,7 +280,10 @@ internal static unsafe class ElfLoader
 
             totalPages += (uint)((hi - lo) / 4096);
             if (totalPages > MaxImagePages) { error = ElfError.ImageTooLarge; return 0; }
-            if ((flags & 1) != 0 && entryPoint >= vAddr && entryPoint - vAddr < mSize) entryPointValid = true;
+            if (ph->IsExecutable && entryPoint >= ph->VirtualAddress && entryPoint - ph->VirtualAddress < ph->MemorySize)
+            {
+                entryPointValid = true;
+            }
             loadCount++;
         }
 
@@ -279,29 +329,22 @@ internal static unsafe class ElfLoader
         // Map loadable segments
         for (uint i = 0; i < phCount; i++)
         {
-            byte* ph = phTable + i * 56;
+            Elf64ProgramHeader* ph = phTable + i;
             if (!GetLoadRange(ph, out ulong lo, out ulong hi)) continue;
-
-            uint flags = *(uint*)(ph + 4);
-            ulong pOff = *(ulong*)(ph + 8);
-            ulong vAddr = *(ulong*)(ph + 16);
-            ulong fSize = *(ulong*)(ph + 32);
-            bool writable = (flags & 2) != 0;
-            bool executable = (flags & 1) != 0;
 
             for (ulong pageVa = lo; pageVa < hi; pageVa += PhysicalMemoryAllocator.PageSize)
             {
-                PhysicalAddress frame = process->MapNewPage(new VirtualAddress(pageVa), writable, executable);
+                PhysicalAddress frame = process->MapNewPage(new VirtualAddress(pageVa), ph->IsWritable, ph->IsExecutable);
                 if (frame.IsZero) { error = ElfError.OutOfMemory; DestroyAndReturnHandles(process, in launch, savedHandles); return 0; }
 
-                ulong chunkStart = pageVa > vAddr ? pageVa : vAddr;
+                ulong chunkStart = pageVa > ph->VirtualAddress ? pageVa : ph->VirtualAddress;
                 ulong chunkEnd = pageVa + PhysicalMemoryAllocator.PageSize;
-                if (chunkEnd > vAddr + fSize) chunkEnd = vAddr + fSize;
+                if (chunkEnd > ph->VirtualAddress + ph->FileSize) chunkEnd = ph->VirtualAddress + ph->FileSize;
 
                 if (chunkStart < chunkEnd)
                 {
                     byte* dest = frame.ToPointer<byte>() + (chunkStart - pageVa);
-                    if (!ReadExact(file, pOff + (chunkStart - vAddr), dest, (uint)(chunkEnd - chunkStart)))
+                    if (!ReadExact(file, ph->FileOffset + (chunkStart - ph->VirtualAddress), dest, (uint)(chunkEnd - chunkStart)))
                     {
                         error = ElfError.FileReadFailed;
                         DestroyAndReturnHandles(process, in launch, savedHandles);
@@ -432,18 +475,14 @@ internal static unsafe class ElfLoader
     private static bool ReadExact(ElfImage* file, ulong fileOffset, byte* destination, uint length) =>
         length == 0 || file->Read(fileOffset, destination, length);
 
-    private static bool GetLoadRange(byte* ph, out ulong low, out ulong high)
+    private static bool GetLoadRange(Elf64ProgramHeader* ph, out ulong low, out ulong high)
     {
         low = 0;
         high = 0;
-        if (*(uint*)ph != 1) return false; // PT_LOAD only
+        if (!ph->IsLoad || ph->MemorySize == 0) return false;
 
-        ulong va = *(ulong*)(ph + 16);
-        ulong memSize = *(ulong*)(ph + 40);
-        if (memSize == 0) return false;
-
-        low = va & ~0xFFFUL;
-        high = (va + memSize + 0xFFFUL) & ~0xFFFUL;
+        low = ph->VirtualAddress & ~0xFFFUL;
+        high = (ph->VirtualAddress + ph->MemorySize + 0xFFFUL) & ~0xFFFUL;
         return true;
     }
 }

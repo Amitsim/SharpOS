@@ -32,7 +32,7 @@ internal static unsafe class Syscall
     {
         unchecked
         {
-            uint* ringHeader = (uint*)MemoryLayout.RingVa;
+            RingHeader* ringHeader = (RingHeader*)MemoryLayout.RingVa;
             SubmissionQueueEntry* sqe = (SubmissionQueueEntry*)(MemoryLayout.RingVa + 0x1000) + (s_sqTail & 63);
 
             sqe->Op = op;
@@ -46,7 +46,7 @@ internal static unsafe class Syscall
             sqe->Arg5 = a5;
 
             s_sqTail++;
-            ringHeader[1] = s_sqTail;
+            ringHeader->SubmissionQueueTail = s_sqTail;
 
             // Doorbell 0x101: submit and block until the batch completes or parks
             ((delegate* unmanaged<ulong, ulong>)(MemoryLayout.StubVa + 0x10))(0x101);
@@ -55,7 +55,7 @@ internal static unsafe class Syscall
             int result = cqe->Result;
 
             s_cqHead++;
-            ringHeader[2] = s_cqHead;
+            ringHeader->CompletionQueueHead = s_cqHead;
             return result;
         }
     }

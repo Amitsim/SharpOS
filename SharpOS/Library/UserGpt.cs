@@ -1,8 +1,58 @@
 // GUID Partition Table (GPT) parser running over a BlockClient disk slice.
 
+using System.Runtime.InteropServices;
 using SharpKernel.Abi;
 
 namespace SharpOS;
+
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public unsafe struct GptHeader
+{
+    public const ulong ExpectedSignature = 0x5452415020494645UL; // "EFI PART"
+
+    public ulong Signature;
+    public uint Revision;
+    public uint HeaderSize;
+    public uint HeaderCrc32;
+    public uint Reserved;
+    public ulong CurrentLba;
+    public ulong BackupLba;
+    public ulong FirstUsableLba;
+    public ulong LastUsableLba;
+    public fixed byte DiskGuid[16];
+    public ulong PartitionEntryLba;
+    public uint PartitionEntryCount;
+    public uint PartitionEntrySize;
+    public uint PartitionArrayCrc32;
+
+    public readonly bool IsValid => Signature == ExpectedSignature;
+}
+
+[StructLayout(LayoutKind.Sequential, Size = 128)]
+public unsafe struct GptPartitionEntry
+{
+    public fixed byte TypeGuid[16];
+    public fixed byte PartitionGuid[16];
+    public ulong StartingLba;
+    public ulong EndingLba;
+    public ulong Attributes;
+    public fixed ushort Name[36];
+
+    public readonly bool IsEmpty
+    {
+        get
+        {
+            fixed (byte* p = TypeGuid)
+            {
+                for (int i = 0; i < 16; i++)
+                {
+                    if (p[i] != 0) return false;
+                }
+            }
+            return true;
+        }
+    }
+}
 
 public static unsafe class UserGpt
 {
@@ -31,15 +81,15 @@ public static unsafe class UserGpt
         int rc = client->Read(lba: 1, count: 1, byteOffset: 0);
         if (rc != 0) return rc;
 
-        byte* header = client->BufferVa;
-        if (*(ulong*)header != 0x5452415020494645UL) // "EFI PART"
+        GptHeader* header = (GptHeader*)client->BufferVa;
+        if (!header->IsValid)
         {
             return (int)KernelResult.Invalid;
         }
 
-        ulong entryLba = *(ulong*)(header + 72);
-        uint entryCount = *(uint*)(header + 80);
-        uint entrySize = *(uint*)(header + 84);
+        ulong entryLba = header->PartitionEntryLba;
+        uint entryCount = header->PartitionEntryCount;
+        uint entrySize = header->PartitionEntrySize;
 
         if (entryCount == 0 || entryCount > 1024 || entrySize < 128 || entrySize > 512 || (entrySize & 7) != 0)
         {
@@ -64,20 +114,14 @@ public static unsafe class UserGpt
         rc = client->Read(block, blocksToRead, byteOffset: 0);
         if (rc != 0) return rc;
 
-        byte* entry = client->BufferVa + intraBlockOffset;
-        bool isUsed = false;
-        for (int i = 0; i < 16; i++)
-        {
-            if (entry[i] != 0) { isUsed = true; break; }
-        }
-
-        if (!isUsed)
+        GptPartitionEntry* entry = (GptPartitionEntry*)(client->BufferVa + intraBlockOffset);
+        if (entry->IsEmpty)
         {
             return (int)KernelResult.NotFound;
         }
 
-        firstLba = *(ulong*)(entry + 32);
-        lastLba = *(ulong*)(entry + 40);
+        firstLba = entry->StartingLba;
+        lastLba = entry->EndingLba;
 
         if (lastLba < firstLba || lastLba >= client->BlockCount)
         {

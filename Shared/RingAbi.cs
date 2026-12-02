@@ -74,6 +74,26 @@ public static class MemoryLayout
     public const int WaitAnyParked = 64;
 }
 
+public enum RingFlags : uint
+{
+    None = 0,
+    NeedsWakeup = 1 << 0,
+}
+
+/// <summary>
+/// Shared ring control header mapped at <see cref="MemoryLayout.RingVa"/> (64 bytes).
+/// </summary>
+[StructLayout(LayoutKind.Sequential, Size = 64)]
+public unsafe struct RingHeader
+{
+    public uint SubmissionQueueHead;
+    public uint SubmissionQueueTail;
+    public uint CompletionQueueHead;
+    public uint CompletionQueueTail;
+    public RingFlags Flags;
+    private fixed uint _reserved[11];
+}
+
 /// <summary>
 /// Ring submission queue entry (64 bytes).
 /// </summary>

@@ -78,7 +78,7 @@ internal static unsafe class RingDispatcher
         }
 
         process->RingPhysical = ringPages;
-        ((uint*)ringPages.Value)[4] = 1; // Flags.NEEDS_WAKEUP
+        ringPages.ToPointer<RingHeader>()->Flags = RingFlags.NeedsWakeup;
 
         using (Locks.Registry.Enter())
         {
@@ -153,8 +153,8 @@ internal static unsafe class RingDispatcher
         Process* process = currentThread->Process;
         if (process == null || process->RingPhysical.IsZero) return 0xFFFFFFFFFFFFFFFFUL;
 
-        uint* ringHeader = process->RingPhysical.ToPointer<uint>();
-        if (process->SubmissionQueueHead == ringHeader[1]) return 0; // Nothing queued
+        RingHeader* ringHeader = process->RingPhysical.ToPointer<RingHeader>();
+        if (process->SubmissionQueueHead == ringHeader->SubmissionQueueTail) return 0; // Nothing queued
 
         if (!Scheduler.BeginKernelOperation(currentThread))
         {
@@ -169,8 +169,8 @@ internal static unsafe class RingDispatcher
         if (!selfKill)
         {
             Processor.Xadd(s_stats, 1UL);
-            uint tail = ringHeader[1];
-            uint cqHead = ringHeader[2];
+            uint tail = ringHeader->SubmissionQueueTail;
+            uint cqHead = ringHeader->CompletionQueueHead;
 
             if (tail - process->SubmissionQueueHead > SubmissionQueueEntries)
             {
@@ -182,8 +182,8 @@ internal static unsafe class RingDispatcher
             else
             {
                 RunBatch(process, tail, cqHead, &action, &sleepTicks);
-                ringHeader[0] = process->SubmissionQueueHead;
-                ringHeader[3] = process->CompletionQueueTail;
+                ringHeader->SubmissionQueueHead = process->SubmissionQueueHead;
+                ringHeader->CompletionQueueTail = process->CompletionQueueTail;
             }
         }
 
