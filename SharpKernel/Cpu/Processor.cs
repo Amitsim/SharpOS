@@ -584,6 +584,7 @@ internal static unsafe class Processor
                 tick = true;
             }
             else if (vector == 33) Keyboard.OnIrq();
+            else if (vector == 35) Mouse.OnIrq();
             else if (vector == RescheduleVector) { RescheduleIpis++; tick = true; }
             else if (vector == TlbShootdownVector) { TlbIpis++; PageTables.ServiceShootdownIpi(); }
             else if (vector == HaltVector) { LocalApic.SignalEndOfInterrupt(); Cli(); while (true) Hlt(); }
@@ -657,6 +658,7 @@ internal static unsafe class Processor
         }
 
         IsPanicking = true;
+        FramebufferConsole.ResumeForPanic();
         HaltOthers();
         KernelConsole.ForegroundColor = FramebufferConsole.PackColor(255, 80, 80);
         KernelConsole.Write("\n*** CPU EXCEPTION ***\n");

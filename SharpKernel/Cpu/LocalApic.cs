@@ -11,6 +11,7 @@ internal static unsafe class LocalApic
 {
     private const byte KeyboardVector = 33;
     private const byte TimerVector = 34;
+    private const byte MouseVector = 35;
     private const byte SpuriousVector = 47;
 
     private static byte* s_lapicBase;
@@ -85,6 +86,7 @@ internal static unsafe class LocalApic
         }
 
         bool kbdRouted = RouteIsaIrq(1, KeyboardVector);
+        bool mouseRouted = Mouse.IsPresent && RouteIsaIrq(12, MouseVector);
 
         Processor.WritePortByte(0xA1, 0xFF);
         Processor.WritePortByte(0x21, 0xFF); // Disable legacy 8259 PIC
@@ -102,6 +104,8 @@ internal static unsafe class LocalApic
             Keyboard.SetIrqEnabled(true);
             IsKeyboardIrqActive = true;
         }
+
+        if (Mouse.IsPresent) Mouse.Start(mouseRouted);
 
         Processor.Sti();
         return true;

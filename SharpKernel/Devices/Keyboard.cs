@@ -154,7 +154,15 @@ internal static unsafe class Keyboard
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
             IrqByteCount++;
-            ProcessScanCode(Processor.ReadPortByte(0x60));
+            DrainControllerLocked(fromPoll: false);
+        }
+    }
+
+    internal static void OnMouseIrq()
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            DrainControllerLocked(fromPoll: false);
         }
     }
 
@@ -164,16 +172,29 @@ internal static unsafe class Keyboard
 
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
-            for (int i = 0; i < 16; i++)
-            {
-                byte status = Processor.ReadPortByte(0x64);
-                if ((status & 1) == 0) break;
-                byte scanCode = Processor.ReadPortByte(0x60);
-                if ((status & 0x20) != 0) continue;
+            DrainControllerLocked(fromPoll: true);
+        }
+    }
 
-                PollByteCount++;
-                ProcessScanCode(scanCode);
+    // Keyboard and mouse share one output buffer: status bit 5 says which device the byte came from.
+    private static void DrainControllerLocked(bool fromPoll)
+    {
+        for (int i = 0; i < 16; i++)
+        {
+            byte status = Processor.ReadPortByte(0x64);
+            if ((status & 1) == 0) break;
+
+            byte data = Processor.ReadPortByte(0x60);
+            if ((status & 0xC0) != 0) continue;          // parity / timeout
+
+            if ((status & 0x20) != 0)
+            {
+                if (Mouse.IsPresent) Mouse.ProcessByte(data);
+                continue;
             }
+
+            if (fromPoll) PollByteCount++;
+            ProcessScanCode(data);
         }
     }
 
@@ -219,7 +240,7 @@ internal static unsafe class Keyboard
         while (true)
         {
             Scheduler.Reap();
-            bool poll = IsPresent && (!IsIrqMode || IrqByteCount == 0);
+            bool poll = IsPresent && (!IsIrqMode || IrqByteCount == 0 || (Mouse.IsPresent && !Mouse.IsIrqMode));
             if (poll)
             {
                 Poll();
@@ -329,22 +350,22 @@ internal static unsafe class Keyboard
         _ => 0,
     };
 
-    private static bool CanWrite()
+    internal static bool CanWrite()
     {
         for (int i = 0; i < 200000; i++) if ((Processor.ReadPortByte(0x64) & 2) == 0) return true;
         return false;
     }
 
-    private static int ReadData()
+    internal static int ReadData()
     {
         for (int i = 0; i < 400000; i++) if ((Processor.ReadPortByte(0x64) & 1) != 0) return Processor.ReadPortByte(0x60);
         return -1;
     }
 
-    private static void SendCommand(byte cmd) { if (CanWrite()) Processor.WritePortByte(0x64, cmd); }
-    private static void PutByte(byte data) { if (CanWrite()) Processor.WritePortByte(0x60, data); }
+    internal static void SendCommand(byte cmd) { if (CanWrite()) Processor.WritePortByte(0x64, cmd); }
+    internal static void PutByte(byte data) { if (CanWrite()) Processor.WritePortByte(0x60, data); }
 
-    private static void DrainController()
+    internal static void DrainController()
     {
         for (int i = 0; i < 256 && (Processor.ReadPortByte(0x64) & 1) != 0; i++) Processor.ReadPortByte(0x60);
     }
@@ -361,6 +382,6 @@ internal static unsafe class Keyboard
         return false;
     }
 
-    private static int ReadConfig() { SendCommand(0x20); return ReadData(); }
-    private static void WriteConfig(int cfg) { SendCommand(0x60); PutByte((byte)cfg); }
+    internal static int ReadConfig() { SendCommand(0x20); return ReadData(); }
+    internal static void WriteConfig(int cfg) { SendCommand(0x60); PutByte((byte)cfg); }
 }

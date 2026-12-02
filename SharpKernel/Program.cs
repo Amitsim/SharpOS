@@ -87,6 +87,9 @@ unsafe class Program
             KernelConsole.HaltForever();
         }
 
+        Serial.Initialize();
+        if (Serial.IsPresent) KernelConsole.Write("serial: COM1 115200 8N1\n");
+
         if (!KernelHeap.Initialize(4096)) // 16 MiB
         {
             KernelConsole.Write("kernel heap initialization FAILED\n");
@@ -153,6 +156,11 @@ unsafe class Program
         KernelConsole.Write(Keyboard.IsResetSuccessful ? "ok" : "fail");
         KernelConsole.Write(" translated=");
         KernelConsole.Write(Keyboard.IsTranslated ? "yes" : "NO");
+        KernelConsole.Write("\n");
+
+        Mouse.InitializeHardware();
+        KernelConsole.Write("i8042 aux: mouse=");
+        KernelConsole.Write(Mouse.IsPresent ? (Mouse.HasWheel ? "yes (wheel)" : "yes") : "NO");
         KernelConsole.Write("\n");
 
         Processor.Sti();
@@ -222,6 +230,12 @@ unsafe class Program
         else
         {
             KernelConsole.Write("apic init failed, staying on PIC\n");
+        }
+
+        if (Mouse.IsPresent)
+        {
+            if (!Mouse.IsStarted) Mouse.Start(useIrq: false);
+            KernelConsole.Write(Mouse.IsStarted ? (Mouse.IsIrqMode ? "mouse: IRQ12 via IOAPIC\n" : "mouse: polling\n") : "mouse: start failed\n");
         }
 
         if (!Scheduler.Initialize())

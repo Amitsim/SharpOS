@@ -121,6 +121,8 @@ public static unsafe partial class Shell
         else if (Equals(cmd, length, "apic")) PrintApicInfo();
         else if (Equals(cmd, length, "stack")) PrintStackInfo();
         else if (Equals(cmd, length, "init")) InitLauncher.Run();
+        else if (Equals(cmd, length, "mouse")) PrintMouseInfo();
+        else if (Equals(cmd, length, "gfx")) GraphicsSuspendTest();
         else if (Equals(cmd, length, "reboot"))
         {
             KernelConsole.SystemTable->RuntimeServices->ResetSystem(EfiResetType.Cold, 0, 0, null);
@@ -137,7 +139,7 @@ public static unsafe partial class Shell
 
     private static void PrintHelp()
     {
-        KernelConsole.Write("  help  clear  init  apic  stack  gop  reboot  shutdown\n");
+        KernelConsole.Write("  help  clear  init  apic  stack  gop  mouse  gfx  reboot  shutdown\n");
     }
 
     private static void PrintGopInfo()
@@ -193,5 +195,30 @@ public static unsafe partial class Shell
         KernelConsole.Write("  sp      : "); KernelConsole.WriteHex(sp);
         KernelConsole.Write(sp >= KernelStack.BootBase.Value && sp < KernelStack.BootTop.Value ? "  (on kernel stack)\n" : "  (NOT on kernel stack!)\n");
         KernelConsole.Write("  used    : "); KernelConsole.WriteDecimal((uint)(KernelStack.BootTop.Value - sp)); KernelConsole.Write(" bytes\n");
+    }
+
+    private static void PrintMouseInfo()
+    {
+        if (!Mouse.IsPresent) { KernelConsole.Write("  no PS/2 mouse\n"); return; }
+
+        KernelConsole.Write("  mode    : "); KernelConsole.Write(Mouse.IsIrqMode ? "IRQ12\n" : "polling\n");
+        KernelConsole.Write("  wheel   : "); KernelConsole.Write(Mouse.HasWheel ? "yes\n" : "no\n");
+        KernelConsole.Write("  pos     : "); KernelConsole.WriteDecimal((uint)Mouse.X);
+        KernelConsole.Write(", "); KernelConsole.WriteDecimal((uint)Mouse.Y); KernelConsole.Write("\n");
+        KernelConsole.Write("  buttons : "); KernelConsole.WriteDecimal(Mouse.Buttons); KernelConsole.Write("\n");
+        KernelConsole.Write("  packets : "); KernelConsole.WriteDecimal((uint)Mouse.PacketCount);
+        KernelConsole.Write("  resyncs "); KernelConsole.WriteDecimal((uint)Mouse.ResyncCount);
+        KernelConsole.Write("  irqs "); KernelConsole.WriteDecimal((uint)Mouse.IrqCount); KernelConsole.Write("\n");
+    }
+
+    private static void GraphicsSuspendTest()
+    {
+        KernelConsole.Write("  screen console off for 3 s; output goes to COM1 only\n");
+        FramebufferConsole.Suspend();
+        KernelConsole.Write("[gfx] suspended\n");
+        Scheduler.Sleep(3000);
+        KernelConsole.Write("[gfx] resuming\n");
+        FramebufferConsole.Resume();
+        KernelConsole.Write("  console restored\n");
     }
 }

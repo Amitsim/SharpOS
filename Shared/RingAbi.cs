@@ -142,4 +142,8 @@ public struct SharedSystemInfo
     public ulong RingOperations;
     public ulong PixelFormat;
     public uint WriterLock;
+    private uint _pad1;
+    public ulong MouseButtons;  // bit0 left, bit1 right, bit2 middle
+    public ulong MouseWheel;    // accumulated, signed (cast to long)
+    public ulong MousePackets;  // increments on every decoded packet
 }

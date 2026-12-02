@@ -37,6 +37,7 @@ internal static unsafe class KernelConsole
     {
         using (EnterLockIfReady())
         {
+            Serial.WriteRaw(utf16NullTerminated);
             if (FramebufferConsole.IsEnabled)
             {
                 FramebufferConsole.WriteRaw(utf16NullTerminated);

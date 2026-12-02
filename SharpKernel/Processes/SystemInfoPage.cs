@@ -46,6 +46,11 @@ internal static unsafe class SystemInfoPage
         info->ContextSwitches = Scheduler.Switches;
         info->Doorbells = RingDispatcher.TotalDoorbells;
         info->RingOperations = RingDispatcher.TotalOperations;
+        info->MouseX = (ulong)Devices.Mouse.X;
+        info->MouseY = (ulong)Devices.Mouse.Y;
+        info->MouseButtons = Devices.Mouse.Buttons;
+        info->MouseWheel = (ulong)Devices.Mouse.Wheel;
+        info->MousePackets = Devices.Mouse.PacketCount;
 
         Mmio.CompilerBarrier();
         info->Sequence++;

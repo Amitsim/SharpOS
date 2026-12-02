@@ -887,6 +887,7 @@ internal static unsafe class Scheduler
     {
         Processor.Cli();
         Processor.IsPanicking = true;
+        FramebufferConsole.ResumeForPanic();
         Processor.IrqEnter();
         Processor.HaltOthers();
         KernelConsole.ForegroundColor = FramebufferConsole.PackColor(255, 80, 80);

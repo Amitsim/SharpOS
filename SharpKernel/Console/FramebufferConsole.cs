@@ -22,6 +22,7 @@ internal static unsafe class FramebufferConsole
     public static PhysicalAddress FrameBufferBase { get; private set; }
     public static ulong FrameBufferSize { get; private set; }
     public static bool IsEnabled { get; private set; }
+    public static bool IsSuspended { get; private set; }
     public static int Columns { get; private set; }
     public static int Rows { get; private set; }
     public static int CursorColumn { get; set; }
@@ -148,6 +149,7 @@ internal static unsafe class FramebufferConsole
     /// <summary>Fills the framebuffer with <see cref="BackgroundColor"/> and resets the cursor to (0, 0).</summary>
     public static void Clear()
     {
+        if (IsSuspended) return;
         s_cursorVisible = false;
         FillRectangle(0, 0, (int)Width, (int)Height, BackgroundColor);
         CursorColumn = 0;
@@ -159,11 +161,57 @@ internal static unsafe class FramebufferConsole
     /// <summary>Writes a null-terminated UTF-16 string to the framebuffer console.</summary>
     public static void WriteRaw(char* utf16NullTerminated)
     {
+        if (IsSuspended) return;
         SetCursorVisibility(false);
         while (*utf16NullTerminated != '\0')
         {
             PutChar(*utf16NullTerminated);
             utf16NullTerminated++;
+        }
+        SetCursorVisibility(true);
+        FlushDirtyRect();
+    }
+
+    /// <summary>Stops all text output to the screen (graphics mode). Kernel logs continue on serial.</summary>
+    public static void Suspend()
+    {
+        if (!IsEnabled || IsSuspended) return;
+
+        using (Locks.Console.Enter())
+        {
+            SetCursorVisibility(false);
+            FlushDirtyRect();
+            IsSuspended = true;
+        }
+    }
+
+    /// <summary>Leaves graphics mode and repaints the text console from the RAM shadow buffer.</summary>
+    public static void Resume()
+    {
+        if (!IsEnabled || !IsSuspended) return;
+
+        using (Locks.Console.Enter())
+        {
+            IsSuspended = false;
+            RefreshFromShadow();
+        }
+    }
+
+    /// <summary>Lock-free resume for panic paths, so the panic message is visible.</summary>
+    public static void ResumeForPanic()
+    {
+        if (!IsEnabled || !IsSuspended) return;
+        IsSuspended = false;
+        RefreshFromShadow();
+    }
+
+    private static void RefreshFromShadow()
+    {
+        if (s_shadowBuffer != s_framebuffer)
+        {
+            s_dirtyLineStart = 0;
+            s_dirtyLineEnd = (int)Height;
+            FlushDirtyRect();
         }
         SetCursorVisibility(true);
         FlushDirtyRect();
@@ -243,6 +291,7 @@ internal static unsafe class FramebufferConsole
 
     private static void SetCursorVisibility(bool visible)
     {
+        if (IsSuspended) return;
         if (visible == s_cursorVisible) return;
         s_cursorVisible = visible;
 
