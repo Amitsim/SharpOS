@@ -207,14 +207,19 @@ internal static unsafe class Syscall
     public static int KillProcess(int processHandle) =>
         Call(RingOperation.KillProcess, (ulong)processHandle);
 
-    public static int OpenInput() =>
-        Call(RingOperation.OpenInput);
+    public static int OpenInput(uint flags = 0) =>
+        Call(RingOperation.OpenInput, flags);
 
     public static int OpenInputSink() =>
         Call(RingOperation.OpenInputSink);
 
     public static int PostInputEvent(int sinkHandle, uint type, uint key, uint modifiers) =>
         Call(RingOperation.PostInputEvent, (ulong)sinkHandle, type, key, modifiers);
+
+    /// <summary>kind = InputPostKind.MouseRelative (a=dx, b=dy) or MouseAbsolute (a=x, b=y, 0..32767). wheel: + = up.</summary>
+    public static int PostMouseEvent(int sinkHandle, uint kind, int a, int b, uint buttons, int wheel) =>
+        Call(RingOperation.PostInputEvent, (ulong)sinkHandle, kind,
+             unchecked((ulong)(long)a), unchecked((ulong)(long)b), buttons, unchecked((ulong)(long)wheel));
 
     public static int ClearConsole() =>
         Call(RingOperation.ClearConsole);

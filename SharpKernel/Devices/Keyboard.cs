@@ -49,6 +49,18 @@ internal static unsafe class Keyboard
     private static KeyEvent* s_eventBuffer;
     private static uint s_eventWrite, s_eventRead;
     private static bool s_isShift, s_isExtended, s_isCtrl, s_isAlt;
+    private static uint s_postedModifiers;   // USB keyboards, via the input sink
+
+    public static uint CurrentModifiers =>
+        (s_isShift ? ModifierShift : 0u) | (s_isCtrl ? ModifierControl : 0u) | (s_isAlt ? ModifierAlt : 0u) | s_postedModifiers;
+
+    internal static void SetPostedModifiers(uint mods)
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            s_postedModifiers = mods;
+        }
+    }
 
     public static bool IsPresent { get; private set; }
     public static bool IsResetSuccessful { get; private set; }
@@ -117,6 +129,7 @@ internal static unsafe class Keyboard
     {
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
+            s_postedModifiers = mods;
             EmitEventLocked(isDown, key, mods);
         }
     }
@@ -146,6 +159,7 @@ internal static unsafe class Keyboard
         using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
         {
             s_eventRead = s_eventWrite;
+            Mouse.FlushQueueLocked();
         }
     }
 
@@ -261,7 +275,7 @@ internal static unsafe class Keyboard
 
         WaitQueue* q = Locks.KeyboardQueue;
         ulong flags = SpinLock.Acquire(&q->Guard);
-        if (s_eventRead == s_eventWrite && Scheduler.ServicePending == 0)
+        if (s_eventRead == s_eventWrite && !Mouse.HasQueuedEvents && Scheduler.ServicePending == 0)
         {
             if ((flags & 0x200) != 0)
             {

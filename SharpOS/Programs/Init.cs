@@ -612,7 +612,7 @@ internal static unsafe class Program
             }
             case ControlOperation.AcquireInput:
             {
-                int inputHandle = Syscall.OpenInput();
+                int inputHandle = Syscall.OpenInput(request->Arg0);
                 SendControlReply(operation, request->Tag, inputHandle < 0 ? inputHandle : 0, 0, 0, inputHandle);
                 break;
             }

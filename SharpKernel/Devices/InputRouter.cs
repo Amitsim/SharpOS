@@ -16,9 +16,10 @@ internal static unsafe class InputRouter
 
     public static Channel* FocusChannel { get; private set; }
     public static bool IsActive { get; private set; }
+    public static bool WantsMouse { get; private set; }
 
     /// <summary>Transfers keyboard input focus to <paramref name="channel"/> and closes the previous focused channel if any.</summary>
-    public static void SetFocus(Channel* channel)
+    public static void SetFocus(Channel* channel, bool wantsMouse = false)
     {
         using (Locks.Input.Enter())
         {
@@ -26,6 +27,7 @@ internal static unsafe class InputRouter
             Channel* oldFocus = FocusChannel;
             FocusChannel = channel;
             IsActive = true;
+            WantsMouse = wantsMouse;
 
             if (oldFocus != null)
             {
@@ -40,6 +42,7 @@ internal static unsafe class InputRouter
         using (Locks.Input.Enter())
         {
             IsActive = false;
+            WantsMouse = false;
             Channel* oldFocus = FocusChannel;
             FocusChannel = null;
 
@@ -60,11 +63,16 @@ internal static unsafe class InputRouter
         }
     }
 
-    internal static int Open(Process* process)
+    internal static int Open(Process* process, ulong flags)
     {
         if (!process->IsTrusted)
         {
             return (int)KernelResult.NoCapability;
+        }
+
+        if ((flags & ~(ulong)InputOpenFlags.Mouse) != 0)
+        {
+            return (int)KernelResult.Invalid;
         }
 
         if (!process->Handles.TryAllocateSlot(out int slot))
@@ -79,7 +87,7 @@ internal static unsafe class InputRouter
         }
 
         process->Handles[slot].Rights |= HandleRights.Transfer;
-        SetFocus(channel);
+        SetFocus(channel, (flags & InputOpenFlags.Mouse) != 0);
         return slot;
     }
 
@@ -106,13 +114,46 @@ internal static unsafe class InputRouter
             return error;
         }
 
-        if ((entry.Arg1 != InputEventType.KeyDown && entry.Arg1 != InputEventType.KeyUp) ||
+        ulong kind = entry.Arg1;
+        if (kind == InputPostKind.MouseRelative || kind == InputPostKind.MouseAbsolute)
+        {
+            return PostMouse(kind, in entry);
+        }
+
+        if (kind == InputPostKind.Modifiers)
+        {
+            if (entry.Arg2 > 7) return KernelResult.Invalid;
+            Keyboard.SetPostedModifiers((uint)entry.Arg2);
+            return KernelResult.Ok;
+        }
+
+        if ((kind != InputEventType.KeyDown && kind != InputEventType.KeyUp) ||
             entry.Arg2 == 0 || entry.Arg2 > 0x1FF || entry.Arg3 > 7)
         {
             return KernelResult.Invalid;
         }
 
-        Keyboard.RecordEvent(entry.Arg1 == InputEventType.KeyDown, (uint)entry.Arg2, (uint)entry.Arg3);
+        Keyboard.RecordEvent(kind == InputEventType.KeyDown, (uint)entry.Arg2, (uint)entry.Arg3);
+        return KernelResult.Ok;
+    }
+
+    private static KernelResult PostMouse(ulong kind, in SubmissionQueueEntry entry)
+    {
+        long wheel = (long)entry.Arg5;
+        if (entry.Arg4 > 7 || wheel < -0xFFFF || wheel > 0xFFFF) return KernelResult.Invalid;
+
+        if (kind == InputPostKind.MouseRelative)
+        {
+            long dx = (long)entry.Arg2, dy = (long)entry.Arg3;
+            if (dx < -0xFFFF || dx > 0xFFFF || dy < -0xFFFF || dy > 0xFFFF) return KernelResult.Invalid;
+            Mouse.InjectRelative((int)dx, (int)dy, (uint)entry.Arg4, (int)wheel);
+        }
+        else
+        {
+            if (entry.Arg2 > 32767 || entry.Arg3 > 32767) return KernelResult.Invalid;
+            Mouse.InjectAbsolute((uint)entry.Arg2, (uint)entry.Arg3, (uint)entry.Arg4, (int)wheel);
+        }
+
         return KernelResult.Ok;
     }
 
@@ -127,6 +168,7 @@ internal static unsafe class InputRouter
             {
                 FocusChannel = null;
                 IsActive = false;
+                WantsMouse = false;
                 Channel.CloseKernelEndpoint(target);
                 target = null;
             }
@@ -151,6 +193,23 @@ internal static unsafe class InputRouter
                         continue;
                     }
                     target->SendFromKernel(side: 0, evt->Type, &evt->Key, 4);
+                }
+
+                if (WantsMouse)
+                {
+                    uint* rawMouse = stackalloc uint[8 * 16];       // 16 x 32-byte QueuedMouseEvent
+                    var mouseEvents = (QueuedMouseEvent*)rawMouse;
+                    uint mouseCount = 0;
+                    while (mouseCount < 16 && Mouse.TryPopEvent(out mouseEvents[mouseCount]))
+                    {
+                        mouseCount++;
+                    }
+
+                    for (uint i = 0; i < mouseCount; i++)
+                    {
+                        QueuedMouseEvent* m = mouseEvents + i;
+                        target->SendFromKernel(side: 0, m->Type, (uint*)&m->Record, 7);   // 28 bytes
+                    }
                 }
             }
         }

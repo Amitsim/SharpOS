@@ -42,10 +42,11 @@ public static unsafe class ControlClient
     }
 
     /// <summary>Requests a fresh keyboard input channel from init (retiring the previous one).</summary>
-    public static KernelResult AcquireInput(out int inputHandle)
+    public static KernelResult AcquireInput(out int inputHandle, bool mouse = false)
     {
         inputHandle = -1;
         ControlRequest request = default;
+        request.Arg0 = mouse ? InputOpenFlags.Mouse : 0u;
         KernelResult status = Call(ControlOperation.AcquireInput, ref request, out _, out int handle);
         if (status != KernelResult.Ok)
         {

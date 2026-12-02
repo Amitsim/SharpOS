@@ -15,12 +15,51 @@ internal static unsafe class Program
     private static FileSystemClient s_fileSystem;
     private static LineEditor s_editor;
 
-    private static bool AcquireInput()
+    private static bool AcquireInput(bool mouse = false)
     {
-        if (ControlClient.AcquireInput(out int handle) != KernelResult.Ok) return false;
+        if (ControlClient.AcquireInput(out int handle, mouse) != KernelResult.Ok) return false;
         if (s_inputHandle >= 0) Syscall.Close(s_inputHandle);
         s_inputHandle = handle;
         return true;
+    }
+
+    private static void CommandMouseEvents(byte* args)
+    {
+        uint seconds = *args != 0 ? Ascii.ParseUInt32(args) : 10;
+        if (seconds == 0) seconds = 10;
+
+        if (!AcquireInput(mouse: true)) { Syscall.Print("sh: cannot acquire input\n"); return; }
+        Syscall.Print("mouseev: move, click, scroll\n");
+
+        Deadline end = Deadline.AfterMilliseconds(seconds * 1000UL);
+        byte* storage = stackalloc byte[96];
+
+        while (!end.IsExpired)
+        {
+            ChannelMessageRecord record = default;
+            int status = Syscall.ReceiveChannel(s_inputHandle, &record);
+            if (status == 0) { Syscall.Sleep(5); continue; }
+            if (status < 0) break;
+
+            if (record.HandleSlot >= 0) Syscall.Close(record.HandleSlot);
+            if (record.Type < InputEventType.MouseMove || record.Type > InputEventType.MouseWheel) continue;
+
+            MouseEventRecord* e = (MouseEventRecord*)record.Data;
+            TextBuffer text = new TextBuffer(storage, 96);
+            text.Append(record.Type == InputEventType.MouseMove ? "move" :
+                        record.Type == InputEventType.MouseButton ? "button" : "wheel");
+            text.Append(" x="); text.AppendUInt((uint)e->X);
+            text.Append(" y="); text.AppendUInt((uint)e->Y);
+            text.Append(" dx="); text.AppendInt(e->DeltaX);
+            text.Append(" dy="); text.AppendInt(e->DeltaY);
+            text.Append(" btn="); text.AppendUInt(e->Buttons);
+            text.Append(" detail="); text.AppendInt(e->Detail);
+            text.Append(" mod="); text.AppendUInt(e->Modifiers);
+            text.Append("\n");
+            Syscall.Print(ref text);
+        }
+
+        AcquireInput(mouse: false);   // retire the mouse channel, back to keyboard-only
     }
 
     private static void Redraw()
@@ -350,7 +389,7 @@ internal static unsafe class Program
 
         if (Ascii.Equals(line, "help"))
         {
-            Syscall.Print("  built-in: help  clear  svc  ls [path]  cat <path>  run <prog>  exit\n  admin:    devs  parts <n>  stack <n> <part> [w]  stackdown  netup [n]  netdown\n  tools:    fs <cmd>  sock <cmd>\n");
+            Syscall.Print("  built-in: help  clear  svc  ls [path]  cat <path>  run <prog>  mouseev [s]  exit\n  admin:    devs  parts <n>  stack <n> <part> [w]  stackdown  netup [n]  netdown\n  tools:    fs <cmd>  sock <cmd>\n");
         }
         else if (Ascii.Equals(line, "clear")) Syscall.ClearConsole();
         else if (Ascii.Equals(line, "svc")) CommandServices();
@@ -361,6 +400,8 @@ internal static unsafe class Program
         else if (Ascii.StartsWith(line, "run ")) CommandRun(line + 4);
         else if (Ascii.StartsWith(line, "fs ")) CommandForwardService("fs", "fstool.elf", line + 3);
         else if (Ascii.StartsWith(line, "sock ")) CommandForwardService("sock", "socktool.elf", line + 5);
+        else if (Ascii.Equals(line, "mouseev")) CommandMouseEvents(line + 7);
+        else if (Ascii.StartsWith(line, "mouseev ")) CommandMouseEvents(line + 8);
         else if (Ascii.Equals(line, "devs") || Ascii.Equals(line, "stackdown") ||
                  Ascii.StartsWith(line, "stack ") || Ascii.Equals(line, "netup") ||
                  Ascii.StartsWith(line, "netup ") || Ascii.Equals(line, "netdown") ||

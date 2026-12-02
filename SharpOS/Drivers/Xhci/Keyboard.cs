@@ -13,6 +13,7 @@ internal static unsafe partial class Program
     private static bool s_keyboardActive;
     private static bool s_keyboardFailed;
     private static uint s_transferErrors;
+    private static uint s_lastModifiers;
 
     private static void PostKey(bool isDown, uint key, uint modifiers) =>
         Syscall.PostInputEvent(
@@ -71,6 +72,12 @@ internal static unsafe partial class Program
         uint mods = (shift ? InputModifiers.Shift : 0u) |
                     ((modifierByte & 0x11) != 0 ? InputModifiers.Control : 0u) |
                     ((modifierByte & 0x44) != 0 ? InputModifiers.Alt : 0u);
+
+        if (mods != s_lastModifiers)
+        {
+            s_lastModifiers = mods;
+            Syscall.PostInputEvent(InputSinkHandle, InputPostKind.Modifiers, mods, 0);
+        }
 
         for (int i = 2; i < 8; i++)
         {

@@ -8,11 +8,23 @@
 //   InitializeHardware()  after Keyboard.InitializeHardware(), interrupts still off. Reporting stays disabled.
 //   Start(useIrq)         once the IOAPIC route exists (LocalApic.Initialize), or Start(false) to poll.
 
+using System.Runtime.InteropServices;
+using SharpKernel.Abi;
 using SharpKernel.Console;
 using SharpKernel.Cpu;
+using SharpKernel.Memory;
 using SharpKernel.Processes;
+using SharpKernel.Synchronization;
 
 namespace SharpKernel.Devices;
+
+/// <summary>Kernel-side queue entry: channel message type + MouseEventRecord payload (32 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct QueuedMouseEvent
+{
+    public uint Type;
+    public MouseEventRecord Record;
+}
 
 internal static unsafe class Mouse
 {
@@ -28,6 +40,62 @@ internal static unsafe class Mouse
     private static int s_packetSize = 3;
     private static ulong s_lastByteTsc;
     private static ulong s_packets, s_resyncs, s_irqs;
+
+    private const uint EventQueueCapacity = 64;     // power of two
+    private static QueuedMouseEvent* s_events;
+    private static uint s_eventRead, s_eventWrite;
+
+    /// <summary>Caller holds Locks.KeyboardQueue->Guard.</summary>
+    public static bool HasQueuedEvents => s_eventRead != s_eventWrite;
+    internal static void FlushQueueLocked() => s_eventRead = s_eventWrite;
+
+    internal static bool TryPopEvent(out QueuedMouseEvent mouseEvent)
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            if (s_events == null || s_eventRead == s_eventWrite)
+            {
+                mouseEvent = default;
+                return false;
+            }
+            mouseEvent = s_events[s_eventRead & (EventQueueCapacity - 1)];
+            s_eventRead++;
+            return true;
+        }
+    }
+
+    /// <summary>Caller holds Locks.KeyboardQueue->Guard.</summary>
+    private static void QueueEvent(uint type, int deltaX, int deltaY, uint buttons, int detail, uint modifiers)
+    {
+        if (s_events == null) return;
+
+        // Coalesce into the newest event when it is the same kind in the same button/modifier state.
+        if (s_eventRead != s_eventWrite && (type == InputEventType.MouseMove || type == InputEventType.MouseWheel))
+        {
+            QueuedMouseEvent* last = s_events + ((s_eventWrite - 1) & (EventQueueCapacity - 1));
+            if (last->Type == type && last->Record.Buttons == buttons && last->Record.Modifiers == modifiers)
+            {
+                last->Record.X = s_x;
+                last->Record.Y = s_y;
+                last->Record.DeltaX += deltaX;
+                last->Record.DeltaY += deltaY;
+                last->Record.Detail += detail;
+                return;
+            }
+        }
+
+        if (s_eventWrite - s_eventRead >= EventQueueCapacity) s_eventRead++;   // full: drop the oldest
+
+        QueuedMouseEvent* slot = s_events + (s_eventWrite & (EventQueueCapacity - 1));
+        slot->Type = type;
+        slot->Record = new MouseEventRecord
+        {
+            X = s_x, Y = s_y,
+            DeltaX = deltaX, DeltaY = deltaY,
+            Buttons = buttons, Detail = detail, Modifiers = modifiers,
+        };
+        s_eventWrite++;
+    }
 
     public static bool IsPresent { get; private set; }
     public static bool HasWheel { get; private set; }
@@ -69,6 +137,11 @@ internal static unsafe class Mouse
     public static bool InitializeHardware()
     {
         SetBounds(FramebufferConsole.Width, FramebufferConsole.Height);
+        if (s_events == null)
+        {
+            s_events = KernelHeap.AllocateZeroed<QueuedMouseEvent>(EventQueueCapacity);
+            s_eventRead = s_eventWrite = 0;
+        }
         if (!Keyboard.IsPresent) return false;
 
         Keyboard.SendCommand(0xA8);         // enable aux port
@@ -186,12 +259,70 @@ internal static unsafe class Mouse
             if (wheel >= 8) wheel -= 16;
         }
 
-        s_buttons = flags & 7;
+        // PS/2: Y is up-positive, wheel packet value is positive = toward the user.
+        // ApplyMotion uses screen orientation (+y down) and ABI orientation (+wheel = away/up).
+        ApplyMotion(dx, -dy, flags & 7, -wheel);
+    }
+
+    /// <summary>One motion/button/wheel step from any source. Caller holds Locks.KeyboardQueue->Guard.</summary>
+    private static void ApplyMotion(int dx, int dy, uint buttons, int wheel)
+    {
+        int oldX = s_x, oldY = s_y;
+        uint oldButtons = s_buttons;
+
         s_x = Clamp(s_x + dx, 0, s_maxX);
-        s_y = Clamp(s_y - dy, 0, s_maxY);   // PS/2 Y is up-positive
+        s_y = Clamp(s_y + dy, 0, s_maxY);
+        s_buttons = buttons & 7;
         s_wheel += wheel;
         s_packets++;
 
+        if (InputRouter.WantsMouse)
+        {
+            uint modifiers = Keyboard.CurrentModifiers;
+            int appliedX = s_x - oldX, appliedY = s_y - oldY;
+            uint changed = oldButtons ^ s_buttons;
+            bool any = false;
+
+            // Motion happened under the old button state; press/release happens at the new position.
+            if (appliedX != 0 || appliedY != 0)
+            {
+                QueueEvent(InputEventType.MouseMove, appliedX, appliedY, oldButtons, 0, modifiers);
+                any = true;
+            }
+            if (changed != 0)
+            {
+                QueueEvent(InputEventType.MouseButton, 0, 0, s_buttons, (int)changed, modifiers);
+                any = true;
+            }
+            if (wheel != 0)
+            {
+                QueueEvent(InputEventType.MouseWheel, 0, 0, s_buttons, wheel, modifiers);
+                any = true;
+            }
+
+            if (any) Scheduler.WakeAllLocked(Locks.KeyboardQueue);
+        }
+
         SystemInfoPage.Update(); // publish now: a tickless idle CPU may not take a timer tick for a while
+    }
+
+    /// <summary>Relative injection from a driver. dy: + = down, wheel: + = up.</summary>
+    internal static void InjectRelative(int dx, int dy, uint buttons, int wheel)
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            ApplyMotion(dx, dy, buttons, wheel);
+        }
+    }
+
+    /// <summary>Absolute injection (tablet). x/y are 0..32767 over the whole screen.</summary>
+    internal static void InjectAbsolute(uint x, uint y, uint buttons, int wheel)
+    {
+        using (SpinLock.Enter(&Locks.KeyboardQueue->Guard))
+        {
+            int targetX = (int)((ulong)x * (ulong)s_maxX / 32767UL);
+            int targetY = (int)((ulong)y * (ulong)s_maxY / 32767UL);
+            ApplyMotion(targetX - s_x, targetY - s_y, buttons, wheel);
+        }
     }
 }
